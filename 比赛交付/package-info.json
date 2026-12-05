@@ -1,0 +1,25 @@
+{
+  "format": "ascll-hackathon-package-info/1",
+  "created": "2026-12-05",
+  "artifact": "Ascll-DeepSea-Hackathon.zip",
+  "bytes": 2056591,
+  "sha256": "0e5d40b7372204024b960effcb8de8aac7b9cd525c129645c711c049079c4ce9",
+  "entries": 114,
+  "contents": "clean runtime engine, submission docs, ASCAI samples, offline media, verifier and launcher",
+  "verification": {
+    "source_tree_no_launch": true,
+    "extracted_package_no_launch": true,
+    "full_test_suite": "77 passed, 9 skipped, 20 subtests passed",
+    "headless_vector_validation": {
+      "grid": [304, 77],
+      "core_gpu_cells": 2502,
+      "core_cpu_cells": 2502,
+      "coordinate_differences": 0,
+      "source_character_conflicts": 0,
+      "temporal_glyph_changes": 11,
+      "temporal_color_changes": 19,
+      "temporal_component_changes": 2
+    }
+  }
+}
+

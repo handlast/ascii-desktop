@@ -1,0 +1,144 @@
+import math
+import os
+import random
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import aquarium_scene  # noqa: E402
+import vector_scene  # noqa: E402
+
+
+class VectorSceneTest(unittest.TestCase):
+    def test_performance_uses_last_120_frames_and_reports_at_five_seconds(self):
+        monitor = vector_scene.AquariumPerformance()
+        for index in range(125):
+            self.assertIsNone(monitor.record(index / 25, (1, 2, 3, index), 5000))
+        report = monitor.record(5.0, (1, 2, 3, 125), 5000)
+        self.assertEqual(len(monitor.frames), 120)
+        self.assertIn("fps=25.00", report)
+        self.assertIn("scene_ms median=65.50 p95=119.00", report)
+        self.assertIn("surface_draw_ms=null", report)
+        self.assertIn("visible_cells=5000", report)
+        self.assertIsNone(monitor.record(9.99, (1, 2, 3, 4), 5000, 6.0))
+        self.assertIn("surface_draw_ms median=7.00 p95=8.00",
+                      monitor.record(10.0, (1, 2, 3, 4), 5000, 8.0))
+
+    def test_colossal_squid_scene_renders_and_changes_over_time(self):
+        scene = vector_scene.ColossalSquidScene(
+            160, 60, random.Random(13), 2.1
+        )
+        first = aquarium_scene.CompactGrid(160, 60)
+        second = aquarium_scene.CompactGrid(160, 60)
+        scene.frame(first, 0.0, 0.03)
+        scene.frame(second, 1.0, 0.03)
+        first_text = "".join(first._chars)
+        second_text = "".join(second._chars)
+        self.assertTrue(first_text.strip())
+        self.assertNotEqual(first_text, second_text)
+        self.assertTrue(any(first._colors))
+        self.assertTrue(any(first._depth))
+        first_center = sum(
+            index % first.cols for index, char in enumerate(first._chars)
+            if char != " "
+        ) / max(1, sum(char != " " for char in first._chars))
+        second_center = sum(
+            index % second.cols for index, char in enumerate(second._chars)
+            if char != " "
+        ) / max(1, sum(char != " " for char in second._chars))
+        self.assertGreater(abs(first_center - second_center), 0.75)
+
+    def test_colossal_squid_click_hits_rendered_glyphs(self):
+        scene = vector_scene.ColossalSquidScene(
+            160, 60, random.Random(14), 2.1
+        )
+        grid = aquarium_scene.CompactGrid(160, 60)
+        scene.frame(grid, 0.0, 0.03)
+        x, y = next(iter(scene.last_cells))
+        self.assertTrue(scene.handle_click(x, y, 1.0))
+        self.assertFalse(scene.handle_click(0, 0, 1.0))
+
+    def test_colossal_vector_uses_silhouette_depth_and_normals(self):
+        entity, width, height = vector_scene.build_colossal_entity()
+        self.assertEqual((width, height), (184, 64))
+        self.assertGreater(len(entity.glyphs), 500)
+        self.assertEqual(entity.bones, ())
+        for glyph in entity.glyphs[::97]:
+            self.assertAlmostEqual(sum(value * value for value in glyph.normal), 1.0)
+        z_values = [glyph.position[2] for glyph in entity.glyphs]
+        self.assertLess(min(z_values), -12.0)
+        self.assertGreater(max(z_values), 12.0)
+
+    def test_colossal_squid_keeps_a_three_dimensional_side_silhouette(self):
+        scene = vector_scene.ColossalSquidScene(
+            320, 120, random.Random(15), 2.1
+        )
+        grid = aquarium_scene.CompactGrid(320, 120)
+        scene.frame(grid, math.pi / (2.0 * 0.20), 0.03)
+        columns = [column for column, _row in scene.last_cells]
+        self.assertGreater(max(columns) - min(columns), 60)
+
+    def test_anatomical_colossal_shell_curves_around_its_axis(self):
+        entity, _, _ = vector_scene.build_anatomical_colossal_entity()
+        section = [glyph for glyph in entity.glyphs if -12 <= glyph.position[0] <= -10]
+        self.assertTrue(any(y > 15 and z > 12 for _, y, z in
+                            (glyph.position for glyph in section)))
+        self.assertTrue(any(y < -15 and z < -12 for _, y, z in
+                            (glyph.position for glyph in section)))
+        # Both meridians taper toward the opposite axis, closing the rounded shell.
+        self.assertLess(max(abs(z) for _, y, z in (g.position for g in section)
+                            if abs(y) > 22), 13)
+        self.assertGreater(max(abs(z) for _, y, z in (g.position for g in section)
+                               if abs(y) < 10), 20)
+
+    def test_anatomical_glyphs_follow_their_own_fin_and_arm_bones(self):
+        entity, _, _ = vector_scene.build_anatomical_colossal_entity()
+        self.assertEqual(sum(b.identifier.startswith("tip-") for b in entity.bones), 10)
+        poses, joints = vector_scene.glyph_vectors._prepare_bones(
+            entity.bones, {"fin-1": (0.4, 0, 0), "tip-8": (0, 0.3, 0)},
+        )
+        for bone, should_move in (("fin-1", True), ("fin--1", False),
+                                  ("tip-8", True), ("tip-9", False)):
+            glyph = next(g for g in entity.glyphs
+                         if any(name == bone and weight > 0.5 for name, weight in g.weights))
+            position, normal = vector_scene.glyph_vectors._skin_glyph(glyph, poses, joints)
+            self.assertEqual(math.dist(position, glyph.position) > 0.01, should_move)
+            self.assertAlmostEqual(math.hypot(*normal), 1)
+
+    def test_wallpaper_baseline_does_not_select_the_anatomy_candidate(self):
+        expected, _, _ = vector_scene.build_colossal_entity()
+        with patch.object(aquarium_scene, "RELEASE_BASELINE", True):
+            for scene_type in (vector_scene.ColossalAquarium, vector_scene.ColossalSquidScene):
+                scene = scene_type(160, 60, random.Random(16), 2.1)
+                self.assertEqual(scene.entity, expected)
+
+    def test_colossal_aquarium_keeps_the_formal_scene_and_adds_the_squid(self):
+        scene = vector_scene.ColossalAquarium(
+            160, 60, random.Random(16), 2.1
+        )
+        grid = aquarium_scene.CompactGrid(160, 60)
+        scene.frame(grid, 0.0, 0.03)
+        self.assertTrue(scene.fish)
+        self.assertTrue(scene.vector_last_cells)
+        self.assertTrue(scene.handle_click(0, 0, 1.0))
+
+    def test_over_budget_aquarium_translates_once_and_reprojects_during_turns(self):
+        scene = vector_scene.ColossalAquarium(512, 152, random.Random(16), 2.1)
+        scene._over_budget = True
+        initial = scene._aquarium_trace(0.0)
+        translated = scene._aquarium_trace(0.05)
+        self.assertTrue(scene._projection_reused)
+        self.assertEqual(len(initial), len(translated))
+        self.assertEqual(translated[0][0] - initial[0][0], 2)
+        scene._aquarium_trace(0.10)
+        self.assertFalse(scene._projection_reused)
+        turn = math.pi / 0.4
+        scene._aquarium_trace(turn)
+        scene._aquarium_trace(turn + 0.05)
+        self.assertFalse(scene._projection_reused)
+
+
+if __name__ == "__main__":
+    unittest.main()

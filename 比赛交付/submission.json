@@ -1,0 +1,29 @@
+{
+  "title": "ASCAI DeepSea",
+  "tagline": "Character life that AI can read without losing the source.",
+  "status": "generic-hackathon-ready",
+  "event_rules_url": null,
+  "repo_url": null,
+  "video_url": null,
+  "primary_artifact": "Ascll-DeepSea.ascai.md",
+  "secondary_artifact": "Ascll-Vector-Demo.ascai.md",
+  "poster": "demo-poster.png",
+  "offline_animation": "demo-loop.gif",
+  "launch": "START-DEMO.cmd",
+  "verify": "verify_submission.py",
+  "built_with": [
+    "Python",
+    "Pillow",
+    "Win32 GDI",
+    "ASCAI/1",
+    "glyph-field/1"
+  ],
+  "known_limits": [
+    "native wallpaper renderer is not the production entry point",
+    "Pillow is required for full alpha and subcell composition",
+    "vector scenes are sparse glyph fields rather than triangle meshes",
+    "ASCAI frames are deterministic key samples"
+  ],
+  "network_required": false
+}
+

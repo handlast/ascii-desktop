@@ -1,1 +1,71 @@
-ascii桌面
+# ASCAI DeepSea
+
+AI-native character animation for Windows: editable fish and other creatures are
+composed from colored glyphs, animated with scene semantics, and exported as one
+self-describing ASCAI file that a text model can inspect without screenshots or OCR.
+
+## Run the hackathon demo
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\比赛交付\START-DEMO.ps1 -NoLaunch
+.\比赛交付\START-DEMO.cmd
+```
+
+The first command runs deterministic artifact verification. The second launches a
+normal-window preview without installing a startup task or changing the wallpaper.
+
+For the native glyph-vector player, double-click
+`启动字符向量实时预览.cmd`. It opens a separate live ASCII window; every frame is
+projected from source glyph vectors and painted by the character surface. The GPU
+environment in `tmp/vector-engine-research/venv` enables batched OpenGL rendering;
+without it the same window falls back to the CPU renderer.
+
+## Submission package
+
+- Overview: [比赛交付/README.md](比赛交付/README.md)
+- 120-second runbook: [比赛交付/RUNBOOK.md](比赛交付/RUNBOOK.md)
+- Primary AI-readable scene: [比赛交付/Ascll-DeepSea.ascai.md](比赛交付/Ascll-DeepSea.ascai.md)
+- Vector, normals and bone demo: [比赛交付/Ascll-Vector-Demo.ascai.md](比赛交付/Ascll-Vector-Demo.ascai.md)
+- Text-only review proof: [比赛交付/AI_REVIEW_PROOF.md](比赛交付/AI_REVIEW_PROOF.md)
+- Offline runnable zip: [比赛交付/Ascll-DeepSea-Hackathon.zip](比赛交付/Ascll-DeepSea-Hackathon.zip)
+- Package checksum and smoke-test record: [比赛交付/package-info.json](比赛交付/package-info.json)
+
+## Core features
+
+- 20 species with separate near, middle and far character models.
+- Procedural deep-sea lighting, particles, bubbles, kelp, coral and depth compositing.
+- Desktop click-to-feed behavior for nearby fish.
+- Editable per-glyph color, alpha, offsets, layers and scene controls.
+- Optional `glyph-field/1` vectors with normals, depth, bone weights, occlusion and
+  source-glyph traces.
+- Native live ASCII preview with `source` coverage for exact model splats and
+  `detail` coverage for dense source samples plus multi-round engine-level
+  interior-hole closure and sparse-glyph ink normalization.
+- Anatomical component IDs keep limbs separate during coverage repair; sparse
+  tentacle surfaces remain editable glyphs instead of being flattened.
+- ASCAI/1 direct export from the renderer's scene and grid, never from a screenshot.
+
+## Requirements
+
+- Windows 10 or 11 for desktop placement and the production GDI character surface.
+- Python 3.9+ with tkinter.
+- Pillow for transparent multi-layer glyph composition.
+- pytest for the full development suite; the standalone submission verifier does not
+  require it.
+
+## Verification
+
+```powershell
+python .\比赛交付\verify_submission.py
+python -m pytest -q .\engine
+```
+
+See [比赛交付/verification.json](比赛交付/verification.json) for artifact hashes,
+frame health and the current verification result.
+
+## License and disclosure
+
+The local engine is MIT licensed. See [比赛交付/THIRD_PARTY.md](比赛交付/THIRD_PARTY.md)
+and [比赛交付/AI_DISCLOSURE.md](比赛交付/AI_DISCLOSURE.md) for research-input,
+prior-work and AI-use boundaries.
+

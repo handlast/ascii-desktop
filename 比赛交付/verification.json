@@ -1,0 +1,115 @@
+{
+  "ok": true,
+  "network_required": false,
+  "artifacts": {
+    "deep_sea": {
+      "path": "Ascll-DeepSea.ascai.md",
+      "bytes": 408569,
+      "sha256": "2bb96a8f77fe44df1a6be656ace9ee15fdf2c2cdf4867ccb2bad6e0f570f1e2b",
+      "frames": 4,
+      "cast": 21,
+      "frames_detail": [
+        {
+          "timestamp_seconds": 0.0,
+          "visible_cells": 2109,
+          "stacked_cells": 487,
+          "on_canvas_by_depth": {
+            "near": 3,
+            "mid": 10,
+            "far": 7
+          },
+          "off_canvas_ids": [],
+          "inactive_ids": [
+            "e21-pig"
+          ]
+        },
+        {
+          "timestamp_seconds": 8.0,
+          "visible_cells": 2185,
+          "stacked_cells": 444,
+          "on_canvas_by_depth": {
+            "near": 3,
+            "mid": 10,
+            "far": 7
+          },
+          "off_canvas_ids": [],
+          "inactive_ids": [
+            "e21-pig"
+          ]
+        },
+        {
+          "timestamp_seconds": 16.0,
+          "visible_cells": 2213,
+          "stacked_cells": 471,
+          "on_canvas_by_depth": {
+            "near": 3,
+            "mid": 10,
+            "far": 7
+          },
+          "off_canvas_ids": [],
+          "inactive_ids": [
+            "e21-pig"
+          ]
+        },
+        {
+          "timestamp_seconds": 24.0,
+          "visible_cells": 2101,
+          "stacked_cells": 468,
+          "on_canvas_by_depth": {
+            "near": 4,
+            "mid": 10,
+            "far": 7
+          },
+          "off_canvas_ids": [],
+          "inactive_ids": []
+        }
+      ]
+    },
+    "vector_demo": {
+      "path": "Ascll-Vector-Demo.ascai.md",
+      "bytes": 368944,
+      "sha256": "b8641d137bbf04bda29149f078f2769163ee0737cb24e8b74e7698d8b16f9542",
+      "frames": 4,
+      "entities": 2
+    },
+    "media": {
+      "poster": {
+        "path": "demo-poster.png",
+        "bytes": 121432,
+        "sha256": "a740ff0e00c1c8e927cd6949cd525115f803f8586a8108744508cfbef836f862"
+      },
+      "animation": {
+        "path": "demo-loop.gif",
+        "bytes": 1198158,
+        "sha256": "fc08745ba4ac7e7600b5c5baceddeebfb3a67eed609c9ba7b38202c67bcf4b19"
+      },
+      "contact_sheet": {
+        "path": "demo-contact-sheet.jpg",
+        "bytes": 214033,
+        "sha256": "0d5c6ac1a4e64c466a81afc2a8a79cde4c54b2f2e50fbabd85207161db7892e0"
+      },
+      "documents": [
+        "README.md",
+        "RUNBOOK.md",
+        "AI_DISCLOSURE.md",
+        "JUDGING_MAP.md",
+        "THIRD_PARTY.md",
+        "AI_REVIEW_PROOF.md"
+      ]
+    }
+  },
+  "checks": [
+    "deterministic regeneration",
+    "submitted files match current exporters",
+    "all required ASCAI sections and dimensions",
+    "all 20 species represented",
+    "each deep-sea frame has a near-field subject",
+    "every cast member is explicitly active or inactive in every frame",
+    "full color/alpha/depth runs present",
+    "vector geometry and motion sections present",
+    "vector projection, bone, skinning, tie-break and interpolation contracts present",
+    "no screenshot or OCR payload embedded in ASCAI",
+    "offline poster, animation and contact sheet present",
+    "submission runbook, disclosure and judging docs present"
+  ]
+}

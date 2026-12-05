@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.log
+
+tmp/
+参考资料/
+工具与模板/
+
+engine/model_drafts/
+engine/approved_models/history/
+比赛交付/*.zip
+!比赛交付/Ascll-DeepSea-Hackathon.zip
+engine/.git-upstream/
+native/build/*.pdb
+
