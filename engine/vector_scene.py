@@ -241,63 +241,100 @@ def build_colossal_entity(path=MODEL_PATH, surface_step=2):
     return entity, width, height
 
 
-def build_anatomical_colossal_entity():
-    """Sample independently shaped mantle, head, fins and arms as glyphs."""
+def build_anatomical_colossal_entity(*, candidate=True):
+    """Sample the released v1 collar, mantle, fins and independently moving arms."""
     glyphs = []
     bones = [glyph_vectors.Bone("body", None, (0, 0, 0))]
 
-    def point(x, y, z, normal, char, color, alpha, weights=()):
+    def point(x, y, z, normal, char, color, alpha, weights=(), *, part):
         glyphs.append(glyph_vectors.GlyphVector(
-            (x, y, z), glyph_vectors._normalize(normal), char, color, alpha, weights,
+            (x, y, z), glyph_vectors._normalize(normal), char, color, alpha, weights, part,
         ))
 
-    # Elliptical cross-sections. Radii change along the long axis, with
-    # the broadest cross-section near the head and a tapered rear tip.
-    for i in range(54):
+    # Elliptical cross-sections. The candidate is shorter and deeper so the
+    # mantle reads as a muscular colossal-squid body rather than a narrow fish.
+    mantle_rows = 50 if candidate else 54
+    mantle_start = -84.0 if candidate else -89.0
+    mantle_length = 110.0 if candidate else 116.0
+    for i in range(mantle_rows):
         for j in range(24):
             # Stagger adjacent surface samples to avoid visible straight
             # seams between rings when the mantle is enlarged.
-            t = min(1.0, (i + (j % 3) / 3) / 53)
-            profile = math.sin(math.pi * 0.86 * t) ** 0.68
-            dy = 2.0 + 23.0 * profile
-            dz = 1.7 + 21.0 * profile
+            t = min(1.0, (i + (j % 3) / 3) / (mantle_rows - 1))
+            profile = math.sin(math.pi * 0.84 * t) ** (0.58 if candidate else 0.68)
+            dy = (2.5 if candidate else 2.0) + (25.5 if candidate else 23.0) * profile
+            dz = (2.1 if candidate else 1.7) + (23.0 if candidate else 21.0) * profile
             theta = math.tau * (j + 0.5 * (i % 2)) / 24
             c, s = math.cos(theta), math.sin(theta)
-            highlight = (i + j * 3) % 11 == 0
-            char = "░" if highlight or j % 3 == 0 else "▒"
-            color = "#ec9d87" if highlight else "#b95056" if c > -0.3 else "#d77266"
-            point(-89 + 116 * t, dy * c, dz * s,
+            if candidate:
+                highlight = c > 0.72 and (i + j) % 9 == 0
+                char = "▒" if highlight or c > -0.38 else "▓"
+                color = (
+                    "#f0b09a" if highlight else
+                    "#c45f67" if c > -0.48 else
+                    "#8d3d4b"
+                )
+            else:
+                highlight = (i + j * 3) % 11 == 0
+                char = "░" if highlight or j % 3 == 0 else "▒"
+                color = "#ec9d87" if highlight else "#b95056" if c > -0.3 else "#d77266"
+            point(mantle_start + mantle_length * t, dy * c, dz * s,
                   (-(1 - 1.4 * t) * 0.22, c / dy * 24, s / dz * 24),
-                  char, color, 255)
+                  char, color, 255, part="mantle")
 
     # Rounded head separates the mantle collar from the arm crown.
-    for i in range(13):
-        x = 22 + i * 25 / 12
-        radius = 16 * math.sqrt(1 - ((x - 32) / 19) ** 2)
+    head_start = 19.0 if candidate else 22.0
+    head_length = 27.0 if candidate else 25.0
+    head_radius = 18.0 if candidate else 16.0
+    head_center = 31.5 if candidate else 32.0
+    head_rows = 15 if candidate else 13
+    for i in range(head_rows):
+        x = head_start + i * head_length / (head_rows - 1)
+        radius = head_radius * math.sqrt(1 - ((x - head_center) / 19) ** 2)
         for j in range(20):
             theta = math.tau * j / 20
             c, s = math.cos(theta), math.sin(theta)
+            if candidate:
+                char = "▓" if c < 0.2 else "▒"
+                color = "#6d2b39" if i <= 1 else "#c56567"
+            else:
+                char = "▓" if i <= 2 else "▒"
+                color = "#713640" if i <= 2 else "#bb5d5a"
             point(x, radius * c, radius * 0.93 * s,
-                  ((x - 32) / 19, c, s), "▓" if i <= 2 else "▒",
-                  "#713640" if i <= 2 else "#bb5d5a", 250)
+                  ((x - head_center) / 19, c, s), char, color, 250, part="head")
 
     for side in (-1, 1):
-        # Tapered triangular membrane from a longitudinal root to a swept tip.
+        # Broad terminal fin membrane with a rounded free edge.
         fin = f"fin-{side}"
-        bones.append(glyph_vectors.Bone(fin, "body", (-70, side * 5, 5)))
+        bones.append(glyph_vectors.Bone(
+            fin, "body", (-70, side * 5, 5),
+        ))
         for i in range(15):
             along = i / 14
             for j in range(8):
-                out = (1 - abs(2 * along - 1)) * j / 7
-                x = -88 + 38 * along - 8 * out
-                y = side * (5 + 31 * out) + 2 * math.sin(math.pi * out)
-                z = 5 + 20 * out - 7 * out * out
+                fin_profile = math.sin(math.pi * along) ** (0.65 if candidate else 1.0)
+                out = (0.22 + 0.78 * fin_profile) * j / 7 if candidate else (
+                    (1 - abs(2 * along - 1)) * j / 7
+                )
+                x = (-88 + 43 * along - 10 * out) if candidate else (-88 + 38 * along - 8 * out)
+                y = side * ((4.5 + 32.5 * out) if candidate else (5 + 31 * out))
+                y += (2.2 if candidate else 2.0) * math.sin(math.pi * out)
+                z = (4.8 + 21 * out - 5.5 * out * out) if candidate else (
+                    5 + 20 * out - 7 * out * out
+                )
                 edge = j == 7
-                membrane = "·" if out > 0.62 and j % 2 else "░"
+                membrane = (
+                    ("▒" if out < 0.72 else "░") if candidate else
+                    ("·" if out > 0.62 and j % 2 else "░")
+                )
                 point(x, y, z, (0.08, -side * 0.5, 1),
                       ("/" if side > 0 else "\\") if edge else membrane,
-                      "#cf897a" if edge else "#a65f61", 242 if edge else round(235 - 42 * out),
-                      (("body", 1 - out), (fin, out)) if out else ())
+                      "#e6a08d" if candidate and edge else
+                      "#cf897a" if edge else
+                      "#b86569" if candidate else "#a65f61",
+                      248 if candidate and edge else
+                      242 if edge else round(235 - 42 * out),
+                      (("body", 1 - out), (fin, out)) if out else (), part=fin)
 
         # Two distinct lateral eyes sit just outside the head surface.
         for dx, dy, char, color in (
@@ -305,17 +342,29 @@ def build_anatomical_colossal_entity():
             (2, 0, ")", "#d68a79"), (0, 2, "─", "#efb6a0"),
             (0, -2, "─", "#91605a"),
         ):
-            point(33 + dx, 4 + dy, side * 17.3, (0, 0.2, side), char, color, 255)
+            point(
+                (35 if candidate else 33) + dx,
+                (3 if candidate else 4) + dy,
+                side * (18.1 if candidate else 17.3),
+                (0, 0.2, side), char, color, 255, part=f"eye-{side}",
+            )
 
     for arm in range(10):
         long = arm >= 8
         angle = math.tau * arm / 8 + 0.18 if not long else (0.64 if arm == 8 else 3.75)
-        steps = 30 if long else 18
-        length = 47 if long else 27 + (arm % 4) * 3
+        steps = 32 if candidate and long else 30 if long else 18
+        length = (
+            (53 if candidate else 47) if long else
+            (27 + (arm % 4) * 3) + (4 if candidate else 0)
+        )
 
         def centerline(t):
-            curl = angle + (0.42 if arm % 2 else -0.42) * t * t
-            spread = 8 + (35 if long else 23 + arm % 3 * 3) * math.sin(1.75 * t)
+            curl_strength = (0.58 if candidate else 0.42)
+            curl = angle + (curl_strength if arm % 2 else -curl_strength) * t * t
+            arm_spread = (39 if candidate else 35) if long else (
+                (25 + arm % 3 * 3) if candidate else (23 + arm % 3 * 3)
+            )
+            spread = 8 + arm_spread * math.sin(1.75 * t)
             return (43 + length * t - 5 * t ** 4,
                     spread * math.cos(curl), spread * 0.85 * math.sin(curl), curl)
 
@@ -333,39 +382,58 @@ def build_anatomical_colossal_entity():
             elif blend > 0:
                 weights = ((base, 1 - blend), (tip, blend))
             club = long and t > 0.70
-            radius = (2.4 if long else 3.9) * (1 - 0.94 * t)
+            radius = ((2.7 if candidate else 2.4) if long else 3.9) * (1 - 0.94 * t)
             if club:
-                radius += 2.6 * math.sin(math.pi * (t - 0.70) / 0.30)
+                radius += (3.2 if candidate else 2.6) * math.sin(
+                    math.pi * (t - 0.70) / 0.30,
+                )
             for j in range(5):
                 theta = math.tau * j / 5
                 ny, nz = math.cos(theta), math.sin(theta)
                 inner = ny * c + nz * s < -0.5
                 hook = inner and i % 3 == 1
-                char = "o" if hook else "▒" if long or radius > 0.95 else "░"
-                color = "#efbe94" if hook else "#d58572" if long else "#ad5057"
+                if candidate:
+                    char = "o" if hook else "▓" if club else "▒"
+                    color = (
+                        "#f6d2aa" if hook else
+                        "#e6a47f" if club else
+                        "#d47772"
+                    )
+                else:
+                    char = "o" if hook else "▒" if long or radius > 0.95 else "░"
+                    color = "#efbe94" if hook else "#d58572" if long else "#ad5057"
                 point(x, y + radius * ny, z + radius * nz,
-                      (0.15, ny, nz), char, color, 250 if club else round(251 - 22 * t), weights)
+                      (0.15, ny, nz), char, color, 250 if club else round(251 - 22 * t),
+                      weights, part=f"tentacle-{arm}" if long else base)
 
+    description = (
+        "加粗的椭圆胴体、圆润端鳍、成对大眼和十根可动腕足；"
+        "胴体与鳍由连续字符表面组织，触腕保留开放轮廓与钩棒。"
+        if candidate else
+        "椭圆截面胴体、成对三角鳍和独立卷曲腕足的字符表面。"
+    )
     entity = glyph_vectors.VectorEntity(
         identifier="v03-colossal-squid", name="大王酸浆鱿", kind="soft-body-creature",
         material="deep-red muscular mantle", glyphs=tuple(glyphs),
         bones=tuple(bones), splat_radius=1,
-        description="椭圆截面胴体、成对三角鳍和独立卷曲腕足的字符表面。",
+        description=description,
     )
     glyph_vectors._validate_entity(entity)
     return entity, 184, 64
 
 
-def _anatomical_motion():
+def _anatomical_motion(*, candidate=True):
     tracks = [
         {"target": ["bones", f"fin-{side}", 0], "mode": "sine",
          "amplitude": side * 0.29, "omega": 2.3, "phase": side * 0.28}
         for side in (-1, 1)
     ]
     for arm in range(10):
-        omega = 1.55 if arm >= 8 else 2.15
+        omega = (1.38 if candidate else 1.55) if arm >= 8 else (1.92 if candidate else 2.15)
         phase = arm * 0.71
-        tip_swing = 0.32 if arm >= 8 else 0.20
+        tip_swing = (0.28 if candidate else 0.32) if arm >= 8 else (
+            0.16 if candidate else 0.20
+        )
         tracks.extend(
             {"target": ["bones", f"{part}-{arm}", axis], "mode": "sine",
              "amplitude": amplitude, "omega": omega, "phase": phase + offset}
@@ -378,19 +446,31 @@ def _anatomical_motion():
 
 
 class _ColossalSquidMotion:
+    MODEL_V1 = True
+
     def _setup_geometry(self):
-        build = (build_colossal_entity if aquarium_scene.RELEASE_BASELINE
-                 else build_anatomical_colossal_entity)
+        build = (
+            build_colossal_entity
+            if aquarium_scene.RELEASE_BASELINE
+            else lambda: build_anatomical_colossal_entity(candidate=self.MODEL_V1)
+        )
         self.entity, self.source_width, self.source_height = build()
-        self.motion = _anatomical_motion() if self.entity.bones else None
+        self.motion = _anatomical_motion(candidate=self.MODEL_V1) if self.entity.bones else None
 
     def _pose(self, timestamp):
         pulse = max(0.0, 1.0 - (timestamp - self.clicked_at) / 2.2)
         base_scale = min(1.25, self.cols * 0.70 / self.source_width)
+        if self.MODEL_V1:
+            base_scale *= 1.08
         breathe = 1.0 + 0.025 * math.sin(timestamp * 1.1) + 0.08 * pulse
         swim_phase = timestamp * 0.20
-        direction = math.tanh(4.0 * math.cos(swim_phase))
-        yaw = math.pi * (1.0 - direction) / 2.0
+        if self.MODEL_V1:
+            # Keep a readable lateral silhouette through the whole patrol. A
+            # full yaw turn made the squid collapse into a few columns twice a lap.
+            yaw = 0.56 * math.sin(timestamp * 0.31 + 0.4)
+        else:
+            direction = math.tanh(4.0 * math.cos(swim_phase))
+            yaw = math.pi * (1.0 - direction) / 2.0
         return {
             "anchor": [
                 self.cols * (0.50 + 0.32 * math.sin(swim_phase)),
@@ -412,8 +492,12 @@ class _ColossalSquidMotion:
     def _deformer(self, timestamp):
         direction = math.tanh(4.0 * math.cos(timestamp * 0.20))
         turning = max(0.0, 1.0 - abs(direction))
-        curve_slope = 0.06 + 0.30 * turning
-        curve_amplitude = 2.0 + 10.0 * turning
+        if self.MODEL_V1:
+            curve_slope = 0.05 + 0.19 * turning
+            curve_amplitude = 1.5 + 6.5 * turning
+        else:
+            curve_slope = 0.06 + 0.30 * turning
+            curve_amplitude = 2.0 + 10.0 * turning
         bend_phase = timestamp * 0.38
         if self.entity.bones:
             breath = 0.035 * math.sin(timestamp * 1.1)
@@ -468,11 +552,18 @@ class _ColossalSquidMotion:
 
         return deform
 
-    def _render_colossal(self, timestamp, pose=None):
+    def _sample_colossal_pose(self, timestamp, pose=None):
         if pose is None:
             pose = self._pose(timestamp)
         if self.motion is not None:
             pose = glyph_vectors.sample_motion(self.motion, timestamp, base_pose=pose)
+        return pose
+
+    def _render_colossal(self, timestamp, pose=None):
+        pose = self._sample_colossal_pose(timestamp, pose)
+        return self._project_colossal(timestamp, pose)
+
+    def _project_colossal(self, timestamp, pose):
         return glyph_vectors.render_frame(
             (self.entity,),
             {self.entity.identifier: pose},
@@ -570,6 +661,19 @@ class ColossalAquarium(_ColossalSquidMotion, aquarium_scene.SharkAquarium):
         self._projection = None
         self._over_budget = False
         self._projection_reused = False
+        self._displayed_sample = None
+
+    def capture_squid_snapshot(self):
+        """Freeze the last painted projection on demand, not in the frame loop."""
+        if self._displayed_sample is None:
+            raise RuntimeError("先绘制一帧，再导出鱿鱼快照")
+        from squid_snapshot import capture
+
+        projected_at, displayed_at, pose, dx, dy = self._displayed_sample
+        return capture(self.entity, pose, self._deformer(projected_at),
+                       columns=self.cols, rows=self.rows, cell_aspect=self.aspect,
+                       projected_at=projected_at, displayed_at=displayed_at,
+                       dx=dx, dy=dy)
 
     def _aquarium_trace(self, timestamp):
         pose = self._pose(timestamp)
@@ -584,7 +688,7 @@ class ColossalAquarium(_ColossalSquidMotion, aquarium_scene.SharkAquarium):
         previous, self._projection = self._projection, None
         self._projection_reused = False
         if straight and previous is not None:
-            then, old_x, old_y, bounds, trace = previous
+            then, old_x, old_y, bounds, trace, sampled_pose = previous
             dx, dy = round(ax - old_x), round(ay - old_y)
             left, top, right, bottom = bounds
             if (
@@ -593,15 +697,20 @@ class ColossalAquarium(_ColossalSquidMotion, aquarium_scene.SharkAquarium):
                 and 1 < top + dy <= bottom + dy < self.rows - 2
             ):
                 self._projection_reused = True
+                self._displayed_sample = (then, timestamp, sampled_pose, dx, dy)
                 return [(x + dx, y + dy, z, char, color, alpha)
                         for x, y, z, char, color, alpha in trace]
-        trace = self._render_colossal(timestamp, pose)["trace"]
+        sampled_pose = self._sample_colossal_pose(timestamp, pose)
+        trace = self._project_colossal(timestamp, sampled_pose)["trace"]
+        self._displayed_sample = (timestamp, timestamp, sampled_pose, 0, 0)
         if straight and trace:
             left = min(cell[0] for cell in trace)
             right = max(cell[0] for cell in trace)
             top, bottom = trace[0][1], trace[-1][1]
             if 1 < left <= right < self.cols - 2 and 1 < top <= bottom < self.rows - 2:
-                self._projection = (timestamp, ax, ay, (left, top, right, bottom), trace)
+                self._projection = (
+                    timestamp, ax, ay, (left, top, right, bottom), trace, sampled_pose,
+                )
         return trace
 
     def frame(self, g, timestamp, dt):

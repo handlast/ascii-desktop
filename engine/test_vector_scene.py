@@ -107,6 +107,41 @@ class VectorSceneTest(unittest.TestCase):
             self.assertEqual(math.dist(position, glyph.position) > 0.01, should_move)
             self.assertAlmostEqual(math.hypot(*normal), 1)
 
+    def test_v1_strengthens_the_mantle_and_labels_every_appendage(self):
+        baseline, _, _ = vector_scene.build_anatomical_colossal_entity(candidate=False)
+        v1, _, _ = vector_scene.build_anatomical_colossal_entity()
+        baseline_mantle = [glyph.position for glyph in baseline.glyphs
+                           if glyph.part == "mantle"]
+        v1_mantle = [glyph.position for glyph in v1.glyphs
+                     if glyph.part == "mantle"]
+
+        def span(points, axis):
+            return max(point[axis] for point in points) - min(point[axis] for point in points)
+
+        self.assertLess(span(v1_mantle, 0), span(baseline_mantle, 0))
+        self.assertGreater(span(v1_mantle, 1), span(baseline_mantle, 1))
+        self.assertGreater(span(v1_mantle, 2), span(baseline_mantle, 2))
+        self.assertEqual(
+            {glyph.part for glyph in v1.glyphs},
+            {
+                "mantle", "head", "fin--1", "fin-1", "eye--1", "eye-1",
+                *(f"arm-{index}" for index in range(8)),
+                "tentacle-8", "tentacle-9",
+            },
+        )
+        self.assertNotEqual(v1.description, baseline.description)
+
+    def test_v1_keeps_a_wide_silhouette_through_the_patrol(self):
+        scene = vector_scene.ColossalSquidScene(
+            320, 120, random.Random(15), 2.1,
+        )
+        self.assertTrue(scene.MODEL_V1)
+        for timestamp in (0, 5, 10, 15, 20, 25, 30):
+            grid = aquarium_scene.CompactGrid(320, 120)
+            scene.frame(grid, timestamp, 0.03)
+            columns = [column for column, _row in scene.last_cells]
+            self.assertGreater(max(columns) - min(columns), 150)
+
     def test_wallpaper_baseline_does_not_select_the_anatomy_candidate(self):
         expected, _, _ = vector_scene.build_colossal_entity()
         with patch.object(aquarium_scene, "RELEASE_BASELINE", True):

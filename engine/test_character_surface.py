@@ -81,7 +81,7 @@ class CharacterSurfaceTest(unittest.TestCase):
         import aquarium_scene
         import vector_live_preview
 
-        source = vector_live_preview.ColossalSquidLive(128, 40, "cpu")
+        source = vector_live_preview.ColossalSquidLive(128, 40, "cpu", v1=False)
         cells = source.cells(1.0)
         grid = aquarium_scene.CompactGrid(source.columns, source.rows)
         vector_live_preview.compose_cells(grid, cells)

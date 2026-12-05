@@ -31,6 +31,13 @@ class VectorLivePreviewTest(unittest.TestCase):
             {(cell[0], cell[1], cell[3]) for cell in second},
         )
 
+    def test_live_preview_defaults_to_v1_without_a_front_on_collapse(self):
+        source = vector_live_preview.ColossalSquidLive(263, 73, "cpu")
+        self.assertTrue(source.v1)
+        for timestamp in (0, 5, 10, 15, 20, 25, 30):
+            yaw = source.pose(timestamp)["rotation"][1]
+            self.assertLessEqual(abs(yaw), 0.9)
+
     def test_engine_hole_repair_keeps_silhouette_open(self):
         ring = [
             (x, y, 1.0, "#ffffff", "#ff0000", 255)

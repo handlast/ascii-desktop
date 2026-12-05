@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import math
 from collections import Counter
+from itertools import combinations
 from pathlib import Path
 
 import glyph_vectors as gv
@@ -85,7 +87,7 @@ def _read_entities(source):
     return entities
 
 
-def render_source(source, timestamp):
+def render_source(source, timestamp, *, on_world_glyph=None):
     """Render a parsed JSON source at any time using its declared tracks."""
     entities = _read_entities(source)
     render = source["render"]
@@ -105,7 +107,98 @@ def render_source(source, timestamp):
     return gv.render_frame(
         entities, poses, canvas["columns"], canvas["rows"], cell_aspect=canvas["cell_aspect"],
         light=render["light"], ambient=render["ambient"], diffuse=render["diffuse"],
+        on_world_glyph=on_world_glyph,
     )
+
+
+class _Bounds:
+    def __init__(self):
+        self.minimum = [math.inf] * 3
+        self.maximum = [-math.inf] * 3
+        self.count = 0
+
+    def add(self, position):
+        for axis, value in enumerate(position):
+            self.minimum[axis] = min(self.minimum[axis], value)
+            self.maximum[axis] = max(self.maximum[axis], value)
+        self.count += 1
+
+    def as_dict(self, padding=0.0):
+        return {
+            "min": [value - padding for value in self.minimum],
+            "max": [value + padding for value in self.maximum],
+        }
+
+
+def inspect_source(source, timestamp, *, padding=0.0):
+    """Describe posed entities and broad-phase collision candidates from one render."""
+    if not math.isfinite(timestamp) or not math.isfinite(padding) or padding < 0:
+        raise ValueError("时间必须有限，碰撞边距必须有限且非负")
+    bounds = {}
+    parts = {}
+
+    def observe(entity, index, position):
+        if not all(math.isfinite(value) for value in position):
+            raise ValueError("字符变形后坐标必须有限")
+        identifier = entity.identifier
+        if identifier not in bounds:
+            bounds[identifier] = _Bounds()
+            parts[identifier] = {}
+        bounds[identifier].add(position)
+        part = entity.glyphs[index].part or None
+        if part not in parts[identifier]:
+            parts[identifier][part] = _Bounds()
+        parts[identifier][part].add(position)
+
+    frame = render_source(source, timestamp, on_world_glyph=observe)
+    visible = Counter(cell["entity"] for cell in frame["trace"])
+    entities = [
+        {
+            "id": info["id"],
+            "name": info["name"],
+            "kind": info["kind"],
+            "material": info["material"],
+            "description": info["description"],
+            "world_bounds": bounds[info["id"]].as_dict(),
+            "collider": bounds[info["id"]].as_dict(padding),
+            "glyph_count": bounds[info["id"]].count,
+            "visible_cells": visible[info["id"]],
+            "parts": [
+                {"part": name, "glyph_count": box.count, "world_bounds": box.as_dict()}
+                for name, box in parts[info["id"]].items()
+            ],
+        }
+        for info in source["entities"]
+    ]
+    overlaps = []
+    for a, b in combinations(entities, 2):
+        left, right = a["collider"], b["collider"]
+        low = [max(x, y) for x, y in zip(left["min"], right["min"])]
+        high = [min(x, y) for x, y in zip(left["max"], right["max"])]
+        if all(x <= y for x, y in zip(low, high)):
+            overlaps.append({
+                "entities": [a["id"], b["id"]],
+                "kind": "volume_overlap" if all(x < y for x, y in zip(low, high))
+                        else "boundary_contact",
+                "intersection": {"min": low, "max": high},
+            })
+    return {
+        "format": "glyph-inspection/1",
+        "timestamp_seconds": timestamp,
+        "semantics": {
+            "axes": ["x_right", "y_up", "z_toward_viewer"],
+            "origin": "top_left_canvas_at_depth_zero",
+            "units": "glyph_units (one column horizontally)",
+            "bounds": "transformed glyph centers, including hidden and off-screen glyphs",
+            "parts": "unlabeled vectors are grouped under null; labels come from the source",
+            "visible_cells": "cells won after projection and depth testing, not source glyph count",
+            "collider": "world-space AABB expanded by padding on every side; excludes render splats",
+            "overlaps": "broad-phase candidates only; not proof of solid contact or a physics response",
+        },
+        "collision_padding": padding,
+        "entities": entities,
+        "overlaps": overlaps,
+    }
 
 
 def describe_glyph(source, entity_id, glyph_index):
@@ -184,12 +277,25 @@ def main():
     mode.add_argument("--glyph", type=int)
     mode.add_argument("--part")
     mode.add_argument("--time", type=float)
+    mode.add_argument("--inspect-at", type=float, metavar="SECONDS")
+    mode.add_argument("--shape-at", type=float, metavar="SECONDS")
+    parser.add_argument("--anonymous", action="store_true")
+    parser.add_argument("--padding", type=float, metavar="GLYPH_UNITS")
     args = parser.parse_args()
+    if args.anonymous and args.shape_at is None:
+        parser.error("--anonymous requires --shape-at")
+    if args.padding is not None and args.inspect_at is None:
+        parser.error("--padding requires --inspect-at")
     source = json.loads(args.source.read_text(encoding="utf-8"))
     if args.time is not None:
         print("\n".join(render_source(source, args.time)["ascii"]))
         return
-    if args.glyph is not None:
+    if args.shape_at is not None:
+        from glyph_shape import describe_source
+        result = describe_source(source, args.shape_at, anonymous=args.anonymous)
+    elif args.inspect_at is not None:
+        result = inspect_source(source, args.inspect_at, padding=args.padding or 0.0)
+    elif args.glyph is not None:
         if args.entity is None:
             parser.error("--glyph requires --entity")
         result = describe_glyph(source, args.entity, args.glyph)

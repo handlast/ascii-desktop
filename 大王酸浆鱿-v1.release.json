@@ -1,0 +1,28 @@
+{
+  "format": "ascii-desktop-model-release/1",
+  "version": "v1",
+  "approved_at": "2026-12-05T22:56:41+08:00",
+  "approved_by": "operator",
+  "default": true,
+  "model_source": "engine/vector_scene.py",
+  "model_sha256": "47fbb1fbcc61bc85782eb6029e1d643106362ff05a78c0c3c97c76276cc35d90",
+  "renderer_sha256": "20a030c959ada680f4e04b86c6e92665f04d907dadde8dbbc82e7fc84b76e498",
+  "preview": "预览-大王酸浆鱿-v1.png",
+  "preview_sha256": "230c5a533a4ac7e52a4893e7e8ddb054ef1e2bb85534fd25ed7d6a6c3e5f2169",
+  "integration_preview": "预览-大王酸浆鱿-v1-整屏.png",
+  "integration_preview_sha256": "9108d50df8d002da8e1830bedc042f7d436a4adc29d9d670f392c55bbaf55033",
+  "scenarios": [
+    "near/profile",
+    "near/three-quarter",
+    "near/opposite-turn",
+    "near/top",
+    "mid/profile",
+    "far/profile"
+  ],
+  "verification": {
+    "tests_passed": 93,
+    "tests_skipped": 9,
+    "subtests_passed": 20,
+    "ruff": "pass"
+  }
+}

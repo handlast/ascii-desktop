@@ -63,7 +63,6 @@ def compose_batch(grid, batch, glyph_chars) -> int:
     """Fill a grid from compact GPU arrays without per-cell Python objects."""
     grid.clear()
     columns = grid.cols
-    rows = grid.rows
     xs_array = batch.xs.astype("i8")
     ys_array = batch.ys.astype("i8")
     colors_array = batch.colors.copy()
@@ -91,11 +90,12 @@ def compose_batch(grid, batch, glyph_chars) -> int:
 class ColossalSquidLive:
     """Evaluate the existing squid rig and return direct character cells."""
 
-    def __init__(self, columns: int, rows: int, backend: str = "auto"):
+    def __init__(self, columns: int, rows: int, backend: str = "auto", *, v1=True):
         self.entity, self.source_width, self.source_height = (
-            vector_scene.build_anatomical_colossal_entity()
+            vector_scene.build_anatomical_colossal_entity(candidate=v1)
         )
-        self.motion = vector_scene._anatomical_motion()
+        self.motion = vector_scene._anatomical_motion(candidate=v1)
+        self.v1 = v1
         self.columns = columns
         self.rows = rows
         self.source_chars = tuple(glyph.char for glyph in self.entity.glyphs)
@@ -107,11 +107,12 @@ class ColossalSquidLive:
             available, reason = gpu_vector_engine.availability()
         if backend == "gpu" and not available:
             raise RuntimeError(f"GPU 后端不可用: {reason}")
+        coverage = "source" if v1 else "detail"
         if backend in ("auto", "gpu") and available:
             self.engine = gpu_vector_engine.GpuVectorEngine(
                 columns,
                 rows,
-                coverage="detail",
+                coverage=coverage,
                 temporal_smoothing=0.90,
                 glyph_hold_frames=3,
                 component_hold_frames=3,
@@ -127,10 +128,15 @@ class ColossalSquidLive:
             self.columns * 0.75 / self.source_width,
             self.rows * 0.72 / self.source_height,
         )
+        if self.v1:
+            base_scale *= 1.08
         breathe = 1.0 + 0.025 * math.sin(timestamp * 1.1) + 0.08 * pulse
         swim_phase = timestamp * 0.20
-        direction = math.tanh(4.0 * math.cos(swim_phase))
-        yaw = math.pi * (1.0 - direction) / 2.0
+        if self.v1:
+            yaw = 0.56 * math.sin(timestamp * 0.31 + 0.4)
+        else:
+            direction = math.tanh(4.0 * math.cos(swim_phase))
+            yaw = math.pi * (1.0 - direction) / 2.0
         base_pose = {
             "anchor": [
                 self.columns * (0.50 + 0.32 * math.sin(swim_phase)),
@@ -168,7 +174,7 @@ class ColossalSquidLive:
             self.columns,
             self.rows,
             cells_only=True,
-            coverage="detail",
+            coverage="source" if self.v1 else "detail",
         )
         return frame["trace"]
 
@@ -228,6 +234,11 @@ def main() -> None:
         choices=("auto", "gpu", "cpu"),
         default="auto",
     )
+    parser.add_argument(
+        "--legacy-squid",
+        action="store_true",
+        help="preview the previous squid silhouette instead of the released v1",
+    )
     parser.add_argument("--seconds", type=float, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -260,7 +271,9 @@ def main() -> None:
         preview=True,
         preview_size=preview_size,
     )
-    source = ColossalSquidLive(surface.cols, surface.rows, args.backend)
+    source = ColossalSquidLive(
+        surface.cols, surface.rows, args.backend, v1=not args.legacy_squid,
+    )
     logging.info(
         "live preview backend=%s glyphs=%d bones=%d grid=%dx%d",
         source.backend,

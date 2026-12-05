@@ -447,8 +447,13 @@ def _splat_offsets(radius):
 
 def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                  light=DEFAULT_LIGHT, ambient=DEFAULT_AMBIENT, diffuse=DEFAULT_DIFFUSE,
-                 deformer=None, *, cells_only=False, coverage="source"):
-    """Project glyphs into a z-buffer. Live draws only need the winning cells."""
+                 deformer=None, *, cells_only=False, coverage="source",
+                 on_world_glyph=None):
+    """Project glyphs into a z-buffer. An optional observer sees all glyphs before clipping.
+
+    Observer coordinates are +x right, +y up, +z toward the viewer, in
+    glyph units (one column horizontally). The canvas top-left is x=y=0.
+    """
     if columns < 8 or rows < 6:
         raise ValueError("画布至少为 8 × 6")
     if coverage not in ("source", "detail"):
@@ -498,9 +503,11 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                 position, normal = deformer(glyph, position, normal)
             px, py, pz = position
             wx, wy, wz = _matrix_vector(rotation, (px * sx, py * sy, pz * sz))
+            z = az + wz
+            if on_world_glyph is not None:
+                on_world_glyph(entity, glyph_index, (ax + wx, wy - ay * cell_aspect, z))
             x = floor(ax + wx + 0.5)
             y = floor(ay - wy / cell_aspect + 0.5)
-            z = az + wz
             if not (0 <= x < columns and 0 <= y < rows):
                 continue
             if y - radius < top:

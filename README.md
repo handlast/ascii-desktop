@@ -43,6 +43,11 @@ without it the same window falls back to the CPU renderer.
   interior-hole closure and sparse-glyph ink normalization.
 - Anatomical component IDs keep limbs separate during coverage repair; sparse
   tentacle surfaces remain editable glyphs instead of being flattened.
+- Released colossal-squid v1: weighted mantle, rounded terminal fins, two eyes,
+  eight arms, two hooked tentacles, and a bounded side-on patrol that avoids
+  front-on silhouette collapse. Preview: [squid](预览-大王酸浆鱿-v1.png),
+  [integrated desktop](预览-大王酸浆鱿-v1-整屏.png); release record:
+  [大王酸浆鱿-v1.release.json](大王酸浆鱿-v1.release.json).
 - ASCAI/1 direct export from the renderer's scene and grid, never from a screenshot.
 
 ## Requirements

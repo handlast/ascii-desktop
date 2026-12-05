@@ -32,13 +32,40 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--aquarium", action="store_true", help="preview the integrated scene")
+    parser.add_argument(
+        "--legacy-squid",
+        action="store_true",
+        help="preview the previous squid silhouette instead of the released v1",
+    )
     args = parser.parse_args()
     if args.aquarium and not args.preview:
         parser.error("--aquarium requires --preview")
     wallpaper = _load_wallpaper_app()
-    scenes.SCENES["vector_squid"] = vector_scene.ColossalSquidScene
-    scenes.SCENE_LABELS["vector_squid"] = "Pseudo-3D Colossal Squid"
-    wallpaper.ALL_SCENES["vector_squid"] = vector_scene.ColossalSquidScene
+    standalone_type = vector_scene.ColossalSquidScene
+    aquarium_type = vector_scene.ColossalAquarium
+    if args.legacy_squid:
+        standalone_type = type(
+            "LegacyColossalSquidScene",
+            (vector_scene.ColossalSquidScene,),
+            {"MODEL_V1": False},
+        )
+        aquarium_type = type(
+            "LegacyColossalAquarium",
+            (vector_scene.ColossalAquarium,),
+            {"MODEL_V1": False},
+        )
+    scenes.SCENES["vector_squid"] = standalone_type
+    scenes.SCENES["shark"] = aquarium_type
+    scenes.SCENE_LABELS["vector_squid"] = (
+        "Pseudo-3D Colossal Squid - Legacy" if args.legacy_squid
+        else "Pseudo-3D Colossal Squid v1"
+    )
+    scenes.SCENE_LABELS["shark"] = (
+        "Sharks, Whales & Fish - Squid Legacy" if args.legacy_squid
+        else "Sharks, Whales & Fish - Squid v1"
+    )
+    wallpaper.ALL_SCENES["vector_squid"] = standalone_type
+    wallpaper.ALL_SCENES["shark"] = aquarium_type
     logging.basicConfig(
         filename=str(HERE / "vector_squid_wallpaper.log"),
         level=logging.INFO,

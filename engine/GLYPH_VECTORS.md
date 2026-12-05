@@ -155,3 +155,44 @@ python engine\glyph_scene_io.py tmp\glyph-engine-source.json --time 0.25
 - 线性混合权重适合轻量动画，不替代完整物理求解或碰撞。
 - 字符泼溅和深度缓冲生成的是可见表面；逐格轨迹只证明本次正交投影的结果。
 - 正式鱼群壁纸已使用向量字符渲染鱿鱼基线。轨道驱动的新鱿鱼、火箭与飞鸟分别在预览或演示中验收。
+
+## 检查变形后的轮廓和碰撞候选
+
+同一份 JSON 可以直接给模型读取，也可在指定时刻重放并导出结构化摘要：
+
+```powershell
+python engine\glyph_scene_io.py tmp\glyph-engine-source.json --inspect-at 0.25
+python engine\glyph_scene_io.py tmp\glyph-engine-source.json --inspect-at 0.25 --padding 0.5
+```
+
+`glyph-inspection/1` 的实体和部件包围盒取自 CPU 渲染器完成骨骼、缩放、
+旋转、平移后的字符中心。计算发生在画布裁剪和深度遮挡之前，因此背面和画布外
+仍参与形状与包围盒计算。屏幕可见格数另列。它不改变实时预览或已批准模型。
+
+坐标是 +x 向右、+y 向上、+z 朝观察者；水平一列等于一个字符单位。碰撞盒按
+`--padding` 向 3 个轴的两侧扩张，默认 0；不会把屏幕泼溅格当成实体。碰撞结果
+仅是轴对齐包围盒（AABB）的候选对，分别标为正体积重叠和零体积边界接触，不
+代表精确形状接触，也没有弹开、阻挡或速度响应。本入口按指定时刻离散采样，
+不检测两帧之间的穿越。
+
+给读场景的大模型：先读摘要的 `semantics`、实体名和描述，再用 `parts` 看
+各部件目前的范围；要追溯某个字符在静止模型中的位置、骨骼和轨道，用
+`--entity ID --glyph INDEX`。字符坐标本身并不告诉模型它属于鳍还是触腕，
+部件语义来自源文件标注；未标注的部件明确显示为 `null`。
+
+## 大王酸浆鱿 v1
+
+`build_anatomical_colossal_entity()` 默认生成已在 2026-12-05 由操作者验收的 v1。
+它与旧字符几何共用同一实体 ID、骨骼和运动格式，但缩短加粗胴体、圆润端鳍，
+并为胴体、头、眼、鳍、八腕和两根触腕保留稳定部件标签。
+`_ColossalSquidMotion.MODEL_V1` 默认开启；传 `--legacy-squid` 只用于回看旧外形。
+
+```powershell
+pythonw engine\vector_squid_wallpaper.pyw --preview --aquarium
+python engine\squid_snapshot.py tmp\colossal-squid-v1.snapshot.json --shape
+python engine\squid_snapshot.py tmp\colossal-squid-v1.snapshot.json --shape --anonymous
+```
+
+验收图、正式鱼群整合预览、快照、具名/匿名形状摘要和源码/预览哈希见
+仓库根目录 `预览-大王酸浆鱿-v1.png`、`预览-大王酸浆鱿-v1-整屏.png`，以及
+`大王酸浆鱿-v1.release.json`。正式场景与独立字符实时预览均默认使用 v1。
