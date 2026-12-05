@@ -196,3 +196,19 @@ python engine\squid_snapshot.py tmp\colossal-squid-v1.snapshot.json --shape --an
 验收图、正式鱼群整合预览、快照、具名/匿名形状摘要和源码/预览哈希见
 仓库根目录 `预览-大王酸浆鱿-v1.png`、`预览-大王酸浆鱿-v1-整屏.png`，以及
 `大王酸浆鱿-v1.release.json`。正式场景与独立字符实时预览均默认使用 v1。
+
+## 全部本地鱼体分层重建
+
+从 `engine\approved_models` 的七层已验收数据重建全部 20 种生物、近中远三组，
+共 60 个体积模型。保留原字符、颜色、透明度和纹理，按二维轮廓距离生成前后
+表面与侧壁，并把主体、头、眼、尾、鳍、触须等写成稳定部件名。生成物不自动
+接入运行壁纸。
+
+```powershell
+python engine\fish_vector_rebuild.py --approved
+```
+
+本次候选位于 `engine\model_drafts\2026-12-05-fish-approved-v1\`：
+`review-01.png` 至 `review-04.png` 是壁纸字符表面的近景左/正/右转、中景和
+远景四页复核图；`metrics.json` 记录 60 模型和性能，`shapes.json` 保存 60 份
+`glyph-shape/1` 摘要，`fish-approved-v1.ascai.md` 是可重放单文件版本。
