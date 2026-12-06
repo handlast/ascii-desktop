@@ -8,6 +8,8 @@ from array import array
 from functools import lru_cache
 from pathlib import Path
 
+import glyph_vectors
+import semantic_composition
 from scenes import Scene
 from fish_art import MODELS, PATTERNS
 from fish_art_baseline import MODELS as BASELINE_MODELS
@@ -330,6 +332,14 @@ def load_approved_models():
     return approved
 
 
+@lru_cache(maxsize=1)
+def load_vector_models():
+    """Build the released fish sprites as volumetric glyph surfaces once."""
+    from fish_vector_rebuild import build_approved_batch
+
+    return build_approved_batch()
+
+
 SETTINGS = {
     "species": set(ALL_SPECIES),
     "density": 1.0,
@@ -580,8 +590,25 @@ def _beam_stencil(rows, strength):
 
 
 class SharkAquarium(Scene):
+    USE_VECTOR_MODELS = False
+
     def setup(self):
         self.approved_models = load_approved_models()
+        self.vector_models = load_vector_models() if self.USE_VECTOR_MODELS else None
+        self.vector_semantics = None
+        if self.vector_models is not None:
+            self.vector_semantics = {
+                lod: {
+                    species: semantic_composition.describe(
+                        entity,
+                        category="animal",
+                        behavior="swim",
+                        collision="ellipse",
+                    )
+                    for species, entity in models.items()
+                }
+                for lod, models in self.vector_models.items()
+            }
         self.large = []
         self.fish = []
         enabled = [
@@ -746,7 +773,11 @@ class SharkAquarium(Scene):
             "hero": hero,
             "_baseline": baseline,
         }
-        if name in self.approved_models:
+        if self.vector_models is not None:
+            self.use_vector(item, self.vector_models[depth][name])
+            if self.vector_semantics is not None:
+                item["semantic_graph"] = self.vector_semantics[depth][name]
+        elif name in self.approved_models:
             self.use_authored(item, self.approved_models[name]["models"][depth])
         return item
 
@@ -1137,10 +1168,22 @@ class SharkAquarium(Scene):
             facing = item.get("dir", 1 if item["vx"] >= 0 else -1)
             angle = math.atan2(velocity_y * self.aspect, max(abs(velocity_x), 0.0001)) * facing
         angle = max(-1.52, min(1.52, angle))
+        semantic_pose = None
+        if item.get("semantic_graph") and item.get("semantic_actions"):
+            action_time = (
+                round(((t + item["phase"]) % 2.0) * 12.0) / 12.0
+            )
+            semantic_pose = semantic_composition.sample_actions(
+                item["vector"],
+                item["semantic_graph"],
+                item["semantic_actions"],
+                action_time,
+                item.get("semantic_parameters"),
+            )
         mask = self._get_sprite_mask(
             item, pattern, item["levels"], facing, angle, scale,
             item.get("detail", 1), item.get("halo_level", "1"), item["colors"],
-            self.aspect, species,
+            self.aspect, species, semantic_pose=semantic_pose,
         )
         width, height = mask.width, mask.height
         span_x = self.cols + width + wrap_pad * 2
@@ -1161,6 +1204,7 @@ class SharkAquarium(Scene):
         return {
             "mask": mask,
             "species": species,
+            "semantic_pose": semantic_pose is not None,
             "facing": facing,
             "angle": angle,
             "width": width,
@@ -1230,13 +1274,14 @@ class SharkAquarium(Scene):
             return
         phase = item["phase"]
         flex_values = set(mask.flex)
-        bends = {
+        semantic_pose = motion["semantic_pose"]
+        bends = {} if semantic_pose else {
             value: item.get("wave", 0.0) * value / 255.0
             * math.sin(t * 1.8 - value / 255.0 * 3.2 + phase)
             for value in flex_values
         }
         tail_swing = {"near": 1.5, "mid": 1.0, "far": 0.6}[item["depth"]]
-        tails = {
+        tails = {} if semantic_pose else {
             value: tail_swing * math.sin(t * 3.0 - value / 255.0 * 1.2 + phase)
             for value in flex_values
         }
@@ -1294,9 +1339,9 @@ class SharkAquarium(Scene):
                     draw_x += math.sin(t * 1.8 + local_y * 0.35 + local_x * 0.12 + phase) * 0.9
                     draw_y += math.cos(t * 1.5 + local_x * 0.25 + phase) * 0.35
             else:
-                bend = bends[mask.flex[index]]
+                bend = bends.get(mask.flex[index], 0.0)
                 if mask.tails[index]:
-                    bend += tails[mask.flex[index]]
+                    bend += tails.get(mask.flex[index], 0.0)
                 draw_x += perpendicular_x * bend
                 draw_y += perpendicular_y * bend
                 if ray:
@@ -1505,6 +1550,82 @@ class SharkAquarium(Scene):
         item.pop("_sprite_mask", None)
 
     @staticmethod
+    def use_vector(item, entity, *, coverage="source"):
+        """Replace one spawn with the released volumetric fish model."""
+        target = max(map(len, item["pattern"])) * item["scale"]
+        xs = [glyph.position[0] for glyph in entity.glyphs]
+        ys = [glyph.position[1] for glyph in entity.glyphs]
+        width = max(1, math.ceil(max(xs) - min(xs) + 1))
+        height = max(1, math.ceil((max(ys) - min(ys)) / 2.1 + 1))
+        item["pattern"] = (" " * width,) * height
+        item["scale"] = target / width
+        item["vector"] = entity
+        item["vector_coverage"] = coverage
+        item.pop("authored", None)
+        item.pop("_sprite_mask", None)
+        item.pop("_semantic_masks", None)
+
+    @staticmethod
+    def _vector_mask(entity, pattern, scale, facing, angle, aspect, species,
+                     coverage="source", semantic_pose=None):
+        width, height = SharkAquarium._rotated_size(pattern, scale, angle, aspect)
+        if semantic_pose and (
+                semantic_pose.get("bones") or semantic_pose.get("scale")):
+            width, height = width + 8, height + 8
+        width, height = max(8, width), max(6, height)
+        semantic_scale = (
+            semantic_pose.get("scale", (1, 1, 1))
+            if semantic_pose else (1, 1, 1)
+        )
+        render = glyph_vectors.render_frame(
+            (entity,),
+            {
+                entity.identifier: {
+                    "anchor": (width / 2, height / 2, 0.0),
+                    "rotation": (
+                        (0.10, 0.16 * facing, -angle)
+                        if semantic_pose else (0.0, 0.0, -angle)
+                    ),
+                    "scale": tuple(
+                        scale * value for value in semantic_scale
+                    ),
+                    "bones": (
+                        semantic_pose.get("bones", {})
+                        if semantic_pose else {}
+                    ),
+                }
+            },
+            width,
+            height,
+            cell_aspect=aspect,
+            cells_only=True,
+            coverage=coverage,
+        )
+        mask = SpriteMask(width, height)
+        mirror = {"<": ">", ">": "<", "/": "\\", "\\": "/",
+                  "(": ")", ")": "(", "╰": "╯", "╯": "╰",
+                  "╭": "╮", "╮": "╭"}
+        no_tail = species in {"jellyfish", "smalljelly", "octopus", "pig"}
+        for source_x, y, _z, char, color, alpha in render["trace"]:
+            rear = 1.0 - source_x / max(1, width - 1)
+            x = source_x
+            if facing < 0:
+                x = width - 1 - x
+                char = mirror.get(char, char)
+            tail = not no_tail and rear > 0.80
+            mask.add(
+                x,
+                y,
+                char,
+                _colorref(color),
+                tail,
+                1,
+                round(rear * rear * 255),
+                alpha,
+            )
+        return mask
+
+    @staticmethod
     def _authored_mask(model, pattern, scale, facing, angle, aspect, species):
         from ascii_model import iter_glyphs
 
@@ -1579,14 +1700,57 @@ class SharkAquarium(Scene):
     @classmethod
     def _get_sprite_mask(
         cls, item, pattern, levels, facing, angle, scale, detail, halo_level, colors,
-        cell_aspect, species,
+        cell_aspect, species, semantic_pose=None,
     ):
-        angle_bucket = round(angle / 0.055)
-        key = (facing, angle_bucket, round(scale, 3), detail, round(cell_aspect, 3))
-        cached = item.get("_sprite_mask")
-        if cached and cached[0] == key:
-            return cached[1]
+        angle_bucket = (
+            0 if semantic_pose and abs(angle) < 0.12
+            else round(angle / (0.12 if semantic_pose else 0.055))
+        )
+        semantic_key = None
+        if semantic_pose:
+            semantic_key = (
+                tuple(sorted(
+                    (name, tuple(round(value / 0.05) for value in angles))
+                    for name, angles in semantic_pose.get("bones", {}).items()
+                )),
+                tuple(
+                    round(value / 0.01)
+                    for value in semantic_pose.get("scale", (1, 1, 1))
+                ),
+            )
+        key = (
+            facing,
+            angle_bucket,
+            round(scale, 3),
+            detail,
+            round(cell_aspect, 3),
+            semantic_key,
+        )
+        if semantic_pose:
+            cached = item.get("_semantic_masks", {}).get(key)
+        else:
+            cached_pair = item.get("_sprite_mask")
+            cached = (
+                cached_pair[1]
+                if cached_pair and cached_pair[0] == key else None
+            )
+        if cached is not None:
+            return cached
 
+        if "vector" in item:
+            mask = cls._vector_mask(
+                item["vector"], pattern, scale, facing, angle, cell_aspect, species,
+                item.get("vector_coverage", "source"),
+                semantic_pose=semantic_pose,
+            )
+            if semantic_pose:
+                cache = item.setdefault("_semantic_masks", {})
+                if len(cache) >= 96:
+                    cache.clear()
+                cache[key] = mask
+            else:
+                item["_sprite_mask"] = (key, mask)
+            return mask
         if "authored" in item:
             mask = cls._authored_mask(item["authored"], pattern, scale, facing, angle,
                                       cell_aspect, species)

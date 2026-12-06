@@ -332,6 +332,9 @@ def entity_component_ids(entity):
             result.append("body")
             continue
         identifier, _weight = max(glyph.weights, key=lambda item: item[1])
+        if identifier == "body" or identifier.startswith("spine-"):
+            result.append("body")
+            continue
         result.append(root_group(identifier))
     return tuple(result)
 
@@ -418,7 +421,8 @@ def _solidify_interior_trace(
         x, y = cell[0], cell[1]
         replacement = (
             INTERIOR_INK_GLYPHS.get(cell[3])
-            if _component_is_inkable(components.get((x, y)))
+            if cell[5] >= 200
+            and _component_is_inkable(components.get((x, y)))
             else None
         )
         if replacement is not None:

@@ -5,7 +5,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import control_panel
+import control_panel  # noqa: E402
 
 
 class ControlPanelTest(unittest.TestCase):
@@ -27,9 +27,21 @@ class ControlPanelTest(unittest.TestCase):
         import runpy
 
         app = runpy.run_path(os.path.join(HERE, "ascii_wallpaper.pyw"), run_name="wallpaper_test")
-        self.assertEqual(set(app["ALL_SCENES"]), {"shark", "ascll"})
+        self.assertEqual(
+            set(app["ALL_SCENES"]),
+            {
+                "shark", "semantic", "diversity", "school", "constructs",
+                "magic", "mythic", "ascll",
+            },
+        )
         self.assertEqual(app["THEMES"]["aquarium"]["bg"], "#071820")
-        self.assertEqual(set(app["scenes"].SCENES), {"shark", "ascll"})
+        self.assertEqual(
+            set(app["scenes"].SCENES),
+            {
+                "shark", "semantic", "diversity", "school", "constructs",
+                "magic", "mythic", "ascll",
+            },
+        )
         self.assertEqual(set(app["light_scenes"].SCENES), {"ascll"})
         self.assertEqual(set(control_panel.SCENE_LABELS), {"shark", "ascll"})
         instance = app["App"].__new__(app["App"])

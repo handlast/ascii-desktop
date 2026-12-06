@@ -14,6 +14,10 @@ from statistics import median
 import aquarium_scene
 import ascii_model
 import glyph_vectors
+import representative_models
+import semantic_composition
+import semantic_volume
+import world_rules
 from scenes import Scene
 
 
@@ -447,19 +451,23 @@ def _anatomical_motion(*, candidate=True):
 
 class _ColossalSquidMotion:
     MODEL_V1 = True
+    USE_ANATOMICAL_SQUID = False
+    SQUID_SCALE = 1.0
+    SQUID_PATROL_X = 0.32
+    SQUID_YAW = 0.56
 
     def _setup_geometry(self):
-        build = (
-            build_colossal_entity
-            if aquarium_scene.RELEASE_BASELINE
-            else lambda: build_anatomical_colossal_entity(candidate=self.MODEL_V1)
-        )
+        if self.USE_ANATOMICAL_SQUID or not aquarium_scene.RELEASE_BASELINE:
+            def build():
+                return build_anatomical_colossal_entity(candidate=self.MODEL_V1)
+        else:
+            build = build_colossal_entity
         self.entity, self.source_width, self.source_height = build()
         self.motion = _anatomical_motion(candidate=self.MODEL_V1) if self.entity.bones else None
 
     def _pose(self, timestamp):
         pulse = max(0.0, 1.0 - (timestamp - self.clicked_at) / 2.2)
-        base_scale = min(1.25, self.cols * 0.70 / self.source_width)
+        base_scale = min(1.25, self.cols * 0.70 / self.source_width) * self.SQUID_SCALE
         if self.MODEL_V1:
             base_scale *= 1.08
         breathe = 1.0 + 0.025 * math.sin(timestamp * 1.1) + 0.08 * pulse
@@ -467,13 +475,15 @@ class _ColossalSquidMotion:
         if self.MODEL_V1:
             # Keep a readable lateral silhouette through the whole patrol. A
             # full yaw turn made the squid collapse into a few columns twice a lap.
-            yaw = 0.56 * math.sin(timestamp * 0.31 + 0.4)
+            yaw = self.SQUID_YAW * math.sin(timestamp * 0.31 + 0.4)
         else:
             direction = math.tanh(4.0 * math.cos(swim_phase))
             yaw = math.pi * (1.0 - direction) / 2.0
         return {
             "anchor": [
-                self.cols * (0.50 + 0.32 * math.sin(swim_phase)),
+                self.cols * (
+                    0.50 + self.SQUID_PATROL_X * math.sin(swim_phase)
+                ),
                 self.rows * 0.54 + math.sin(timestamp * 0.55) * 5.0,
                 0.0,
             ],
@@ -744,4 +754,577 @@ class ColossalAquarium(_ColossalSquidMotion, aquarium_scene.SharkAquarium):
         if (column, row) in self.vector_last_cells:
             self.clicked_at = now
         return super().handle_click(column, row, now)
+
+
+class VectorFishAquarium(ColossalAquarium):
+    """Run the approved deep-sea scene with the rebuilt volumetric fish."""
+
+    USE_VECTOR_MODELS = True
+    USE_ANATOMICAL_SQUID = True
+
+
+class SemanticPilotAquarium(ColossalAquarium):
+    """Compare semantic fish directly against the accepted colossal squid."""
+
+    SQUID_SCALE = 0.82
+    SQUID_PATROL_X = 0.08
+    SQUID_YAW = 0.42
+    PLACEMENT = (
+        ("shark", "near"),
+        ("octopus", "near"),
+        ("anglerfish", "mid"),
+        ("lionfish", "mid"),
+        ("puffer", "mid"),
+        ("oarfish", "far"),
+    )
+    POSITIONS = (
+        (.24, .30, .82),
+        (.72, .66, .82),
+        (.43, .16, .94),
+        (.78, .72, .94),
+        (.20, .20, 1.18),
+        (.52, .82, 1.18),
+    )
+    ACTION_IDS = {
+        "lionfish": ("limb-wave",),
+        "octopus": ("limb-wave",),
+        "jellyfish": ("limb-wave", "breathe"),
+        "ray": ("limb-wave", "breathe"),
+        "puffer": ("breathe",),
+    }
+    ACTION_PARAMETERS = {
+        "shark": {
+            "swim": {"amplitude": 0.13, "frequency": 0.82},
+        },
+        "anglerfish": {
+            "swim": {"amplitude": 0.10, "frequency": 0.58},
+        },
+        "lionfish": {
+            "limb-wave": {"amplitude": 0.18, "frequency": 0.55},
+        },
+        "octopus": {
+            "limb-wave": {"amplitude": 0.32, "frequency": 0.72},
+        },
+        "jellyfish": {
+            "limb-wave": {"amplitude": 0.24, "frequency": 0.38},
+            "breathe": {"amplitude": 0.035, "frequency": 0.20},
+        },
+        "ray": {
+            "limb-wave": {"amplitude": 0.20, "frequency": 0.30},
+            "breathe": {"amplitude": 0.025, "frequency": 0.18},
+        },
+        "tuna": {
+            "swim": {"amplitude": 0.11, "frequency": 1.00},
+        },
+        "grouper": {
+            "swim": {"amplitude": 0.09, "frequency": 0.38},
+        },
+        "angel": {
+            "swim": {"amplitude": 0.10, "frequency": 0.48},
+        },
+        "mandarin": {
+            "swim": {"amplitude": 0.12, "frequency": 0.62},
+        },
+        "minnow": {
+            "swim": {"amplitude": 0.13, "frequency": 1.20},
+        },
+        "sardine": {
+            "swim": {"amplitude": 0.15, "frequency": 1.45},
+        },
+        "glassfish": {
+            "swim": {"amplitude": 0.10, "frequency": 1.05},
+        },
+        "puffer": {
+            "breathe": {"amplitude": 0.04, "frequency": 0.22},
+        },
+        "oarfish": {
+            "swim": {
+                "amplitude": 0.24,
+                "frequency": 0.42,
+                "phase_step": 1.05,
+            },
+        },
+    }
+
+    def setup(self):
+        super().setup()
+        self.squid_semantic_graph = semantic_composition.describe(
+            self.entity,
+            category="animal",
+            behavior="swim",
+            collision="ellipse",
+        )
+        self.semantic_models = semantic_volume.build_pilot_models()
+        self.vector_models = {
+            lod: {
+                species: asset.entity
+                for species, asset in models.items()
+            }
+            for lod, models in self.semantic_models.items()
+        }
+        self.fish = [
+            self._spawn(name, depth, index)
+            for index, (name, depth) in enumerate(self.PLACEMENT)
+        ]
+        for index, fish in enumerate(self.fish):
+            asset = self.semantic_models[fish["depth"]][fish["kind"]]
+            fish["vector_coverage"] = "detail"
+            fish["semantic_graph"] = asset.document["semantic_graph"]
+            fish["semantic_actions"] = list(
+                self.ACTION_IDS.get(fish["kind"], ("swim",))
+            )
+            fish["semantic_parameters"] = self.ACTION_PARAMETERS[fish["kind"]]
+            fish["x"], fish["y"], scale = self.POSITIONS[index]
+            fish["scale"] *= scale
+            fish["phase"] = index * 0.9
+        for fish in self.fish:
+            for tick in range(24):
+                pose = semantic_composition.sample_actions(
+                    fish["vector"],
+                    fish["semantic_graph"],
+                    fish["semantic_actions"],
+                    tick / 12.0,
+                    fish.get("semantic_parameters"),
+                )
+                self._get_sprite_mask(
+                    fish,
+                    fish["pattern"],
+                    fish["levels"],
+                    fish["dir"],
+                    0.0,
+                    fish["scale"],
+                    fish["detail"],
+                    fish.get("halo_level", "1"),
+                    fish["colors"],
+                    self.aspect,
+                    fish["kind"],
+                    semantic_pose=pose,
+                )
+        self.large = []
+        self._enabled = []
+        self._next_hero_at = float("inf")
+
+
+class SemanticDiversityAquarium(SemanticPilotAquarium):
+    """Two independently modeled whales plus other semantic animal families."""
+
+    PLACEMENT = (
+        ("whale", "near"),
+        ("blue_whale", "near"),
+        ("octopus", "mid"),
+        ("oarfish", "mid"),
+        ("shark", "far"),
+        ("lionfish", "far"),
+        ("jellyfish", "mid"),
+        ("ray", "mid"),
+        ("tuna", "far"),
+        ("grouper", "far"),
+        ("angel", "far"),
+        ("mandarin", "far"),
+    )
+    POSITIONS = (
+        (.30, .34, .90),
+        (.72, .46, .90),
+        (.76, .74, .78),
+        (.28, .74, .96),
+        (.22, .18, 1.20),
+        (.78, .16, 1.20),
+        (.12, .52, 1.05),
+        (.50, .58, 1.05),
+        (.34, .16, 1.08),
+        (.66, .84, 1.08),
+        (.84, .28, 1.05),
+        (.16, .84, 1.05),
+    )
+    ACTION_PARAMETERS = {
+        **SemanticPilotAquarium.ACTION_PARAMETERS,
+        "whale": {
+            "swim": {
+                "amplitude": 0.10,
+                "frequency": 0.24,
+                "phase_step": 0.70,
+            },
+        },
+        "blue_whale": {
+            "swim": {
+                "amplitude": 0.08,
+                "frequency": 0.19,
+                "phase_step": 0.62,
+            },
+        },
+    }
+
+
+class SemanticSchoolAquarium(SemanticPilotAquarium):
+    """A compact school built from independently modeled small species."""
+
+    PLACEMENT = (
+        ("shark", "near"),
+        ("tuna", "mid"),
+        ("grouper", "mid"),
+        ("minnow", "mid"),
+        ("minnow", "mid"),
+        ("minnow", "mid"),
+        ("sardine", "mid"),
+        ("sardine", "mid"),
+        ("sardine", "mid"),
+        ("glassfish", "far"),
+        ("glassfish", "far"),
+        ("glassfish", "far"),
+        ("glassfish", "far"),
+    )
+    POSITIONS = (
+        (.24, .34, .86),
+        (.78, .25, 1.00),
+        (.22, .78, 1.00),
+        (.48, .30, .92),
+        (.56, .38, .92),
+        (.64, .32, .92),
+        (.34, .62, .96),
+        (.43, .68, .96),
+        (.52, .60, .96),
+        (.70, .55, 1.10),
+        (.78, .62, 1.10),
+        (.62, .72, 1.10),
+        (.84, .48, 1.10),
+    )
+
+
+class SemanticConstructsAquarium(aquarium_scene.SharkAquarium):
+    """Render two high-recognition objects selected by semantic assembly."""
+
+    def setup(self):
+        super().setup()
+        self.fish = []
+        self.large = []
+        self._enabled = []
+        self._next_hero_at = float("inf")
+        self.crab = representative_models.build_crab()
+        self.steam_engine = representative_models.build_steam_engine()
+        self.constructs = (self.crab, self.steam_engine)
+        self.construct_documents = {
+            asset.entity.identifier: asset.document
+            for asset in self.constructs
+        }
+        self.construct_last_cells = set()
+        self.construct_bounds = {}
+
+    @staticmethod
+    def _fit_scale(entity, target_width, target_height, rotation, aspect):
+        matrix = glyph_vectors.rotation_matrix(rotation)
+        projected = [
+            glyph_vectors._matrix_vector(matrix, glyph.position)
+            for glyph in entity.glyphs
+        ]
+        xs = [point[0] for point in projected]
+        ys = [point[1] for point in projected]
+        width = max(1e-9, max(xs) - min(xs))
+        height = max(1e-9, max(ys) - min(ys))
+        return min(
+            target_width / width,
+            target_height * aspect / height,
+        )
+
+    def _paint_construct(self, g, asset, pose, depth_low, depth_high):
+        render = glyph_vectors.render_frame(
+            (asset.entity,),
+            {asset.entity.identifier: pose},
+            self.cols,
+            self.rows,
+            cell_aspect=self.aspect,
+            ambient=0.72,
+            diffuse=0.28,
+            cells_only=True,
+        )
+        trace = render["trace"]
+        if not trace:
+            return
+        self.construct_bounds[asset.entity.identifier] = (
+            min(cell[0] for cell in trace),
+            min(cell[1] for cell in trace),
+            max(cell[0] for cell in trace),
+            max(cell[1] for cell in trace),
+        )
+        depths = [cell[2] for cell in trace]
+        low, high = min(depths), max(depths)
+        span = max(1e-6, high - low)
+        for x, y, z, char, color, alpha in trace:
+            depth = depth_low + round((high - z) / span * (depth_high - depth_low))
+            g.put_authored(x, y, char, ascii_model.colorref(color), depth, alpha, 0)
+            self.construct_last_cells.add((x, y))
+
+    def frame(self, g, timestamp, dt):
+        super().frame(g, timestamp, dt)
+        self.construct_last_cells = set()
+        self.construct_bounds = {}
+        crab_rotation = (0.54, 0.30, 0.04)
+        engine_rotation = (0.12, 0.26, 0)
+        crab_scale = self._fit_scale(
+            self.crab.entity,
+            self.cols * 0.27,
+            self.rows * 0.44,
+            crab_rotation,
+            self.aspect,
+        )
+        engine_scale = self._fit_scale(
+            self.steam_engine.entity,
+            self.cols * 0.36,
+            self.rows * 0.42,
+            engine_rotation,
+            self.aspect,
+        )
+        crab_pose = semantic_composition.sample_actions(
+            self.crab.entity,
+            self.construct_documents[self.crab.entity.identifier],
+            ["limb-wave", "breathe"],
+            timestamp,
+            {
+                "limb-wave": {"amplitude": 0.22, "frequency": 0.85},
+                "breathe": {"amplitude": 0.018, "frequency": 0.22},
+            },
+        )
+        crab_pose.update({
+            "anchor": (self.cols * 0.29, self.rows * 0.47, 0),
+            "rotation": crab_rotation,
+            "scale": tuple(
+                crab_scale * value
+                for value in crab_pose.get("scale", (1, 1, 1))
+            ),
+        })
+        engine_pose = semantic_composition.sample_actions(
+            self.steam_engine.entity,
+            self.construct_documents[self.steam_engine.entity.identifier],
+            ["rotate"],
+            timestamp,
+            {"rotate": {"rate": 2.1}},
+        )
+        engine_pose.update({
+            "anchor": (
+                self.cols * 0.72,
+                self.rows * 0.42 + math.sin(timestamp * 0.8) * 0.35,
+                0,
+            ),
+            "rotation": engine_rotation,
+            "scale": (engine_scale, engine_scale, engine_scale),
+        })
+        self._paint_construct(g, self.steam_engine, engine_pose, 90, 145)
+        self._paint_construct(g, self.crab, crab_pose, 150, 205)
+        if not getattr(self, "_construct_layout_logged", False):
+            logging.info(
+                "constructs layout grid=%dx%d aspect=%.3f crab=%.3f engine=%.3f",
+                self.cols,
+                self.rows,
+                self.aspect,
+                crab_scale,
+                engine_scale,
+            )
+            logging.info("constructs bounds=%r", self.construct_bounds)
+            self._construct_layout_logged = True
+
+
+class MagicSealAquarium(SemanticConstructsAquarium):
+    """Focused preview for the counter-rotating ancient seal."""
+
+    def setup(self):
+        aquarium_scene.SharkAquarium.setup(self)
+        self.fish = []
+        self.large = []
+        self._enabled = []
+        self._next_hero_at = float("inf")
+        self.seal = world_rules.build_seal_array()
+        self.seal_document = self.seal.semantic_document()
+        self.construct_last_cells = set()
+        self.construct_bounds = {}
+
+    def frame(self, g, timestamp, dt):
+        aquarium_scene.SharkAquarium.frame(self, g, timestamp, dt)
+        self.construct_last_cells = set()
+        self.construct_bounds = {}
+        rotation = (0.20, 0.12, 0)
+        scale = self._fit_scale(
+            self.seal.entity,
+            self.cols * 0.44,
+            self.rows * 0.80,
+            rotation,
+            self.aspect,
+        )
+        pose = semantic_composition.sample_actions(
+            self.seal.entity,
+            self.seal_document,
+            ["counter-rotate", "breathe"],
+            timestamp,
+            {
+                "counter-rotate": {"rate": 0.24},
+                "breathe": {"amplitude": 0.018, "frequency": 0.20},
+            },
+        )
+        pose.update({
+            "anchor": (self.cols * 0.50, self.rows * 0.50, 0),
+            "rotation": rotation,
+            "scale": tuple(
+                scale * value
+                for value in pose.get("scale", (1, 1, 1))
+            ),
+            "bones": {
+                **pose.get("bones", {}),
+                "core": (0, 0, math.sin(timestamp * 0.9) * 0.14),
+            },
+        })
+        self._paint_construct(g, self.seal, pose, 180, 225)
+
+
+class MythicReefAquarium(VectorFishAquarium):
+    """Compose wildlife, ruins, machines and magic through one entity contract."""
+
+    WORLD_DEPTH = {
+        "sunken-reef-ruin": (24, 42),
+        "ancient-demon-seal": (104, 124),
+        "abyssal-submersible": (164, 184),
+        "escaping-gear-imp": (188, 202),
+        "luminous-reef-coral": (12, 30),
+        "tide-compass-relic": (74, 92),
+    }
+    SQUID_SCALE = 0.48
+
+    def setup(self):
+        super().setup()
+        limits = {"near": 2, "mid": 3, "far": 3}
+        kept, counts = [], {depth: 0 for depth in limits}
+        for fish in self.fish:
+            depth = fish["depth"]
+            if counts[depth] < limits[depth]:
+                kept.append(fish)
+                counts[depth] += 1
+        self.fish = kept
+        self.large = []
+        self.world_objects = world_rules.build_world_objects()
+        self.world_by_id = {
+            item.entity.identifier: item for item in self.world_objects
+        }
+        self.world_semantic = {
+            item.entity.identifier: item.semantic_document()
+            for item in self.world_objects
+        }
+        self.world_entities = tuple(item.entity for item in self.world_objects)
+        self.world_last_cells = set()
+
+    def _world_poses(self, timestamp):
+        scale = max(0.58, min(1.18, self.cols / 380))
+        ruin_x = self.cols * 0.20
+        seal_x = self.cols * 0.73
+        seal_y = self.rows - 5
+        cruise = timestamp * 0.075
+        sub_x = self.cols * (0.55 + 0.34 * math.sin(cruise))
+        sub_y = self.rows * (0.38 + 0.055 * math.sin(timestamp * 0.17 + 1.3))
+        struggle = math.sin(timestamp * 2.1)
+        sub_pose = semantic_composition.sample_actions(
+            self.world_by_id["abyssal-submersible"].entity,
+            self.world_semantic["abyssal-submersible"],
+            ["rotate"],
+            timestamp,
+            {"rotate": {"rate": 5.4}},
+        )
+        seal_pose = semantic_composition.sample_actions(
+            self.world_by_id["ancient-demon-seal"].entity,
+            self.world_semantic["ancient-demon-seal"],
+            ["counter-rotate"],
+            timestamp,
+        )
+        imp_pose = semantic_composition.sample_actions(
+            self.world_by_id["escaping-gear-imp"].entity,
+            self.world_semantic["escaping-gear-imp"],
+            ["limb-wave"],
+            timestamp,
+            {"limb-wave": {"amplitude": 0.55, "frequency": 1.1}},
+        )
+        coral_pose = semantic_composition.sample_actions(
+            self.world_by_id["luminous-reef-coral"].entity,
+            self.world_semantic["luminous-reef-coral"],
+            ["limb-wave"],
+            timestamp,
+            {"limb-wave": {"amplitude": 0.16, "frequency": 0.28}},
+        )
+        compass_pose = semantic_composition.sample_actions(
+            self.world_by_id["tide-compass-relic"].entity,
+            self.world_semantic["tide-compass-relic"],
+            ["rotate"],
+            timestamp,
+            {"rotate": {"rate": 0.22}},
+        )
+        return {
+            "sunken-reef-ruin": {
+                "anchor": (ruin_x, self.rows - 3, 0),
+                "rotation": (0, 0, 0),
+                "scale": (scale, scale, scale),
+            },
+            "abyssal-submersible": {
+                "anchor": (sub_x, sub_y, 12),
+                "rotation": (0.03 * struggle, 0.16 * math.sin(cruise * 1.7), 0),
+                "scale": (scale, scale, scale),
+                "bones": sub_pose["bones"],
+            },
+            "ancient-demon-seal": {
+                "anchor": (seal_x, seal_y, 0),
+                "rotation": (0.20, 0.10, 0),
+                "scale": (scale, scale, scale),
+                "bones": {
+                    **seal_pose["bones"],
+                    "core": (0, 0, math.sin(timestamp * 0.9) * 0.14),
+                },
+            },
+            "escaping-gear-imp": {
+                "anchor": (seal_x, seal_y - 13 + struggle * 1.4, 18),
+                "rotation": (0.03, 0.18 * math.sin(timestamp * 0.43), -0.08 * struggle),
+                "scale": (scale * 1.25, scale * 1.25, scale * 1.25),
+                "bones": imp_pose["bones"],
+            },
+            "luminous-reef-coral": {
+                "anchor": (self.cols * 0.08, self.rows - 4, 4),
+                "rotation": (0.05, -0.12, 0),
+                "scale": (scale * 1.15, scale * 1.15, scale * 1.15),
+                "bones": coral_pose["bones"],
+            },
+            "tide-compass-relic": {
+                "anchor": (
+                    self.cols * 0.39,
+                    self.rows * (0.31 + 0.035 * math.sin(timestamp * 0.31)),
+                    9,
+                ),
+                "rotation": (
+                    0.32,
+                    -0.18 + 0.06 * math.sin(timestamp * 0.2),
+                    0.05,
+                ),
+                "scale": (scale * 0.72, scale * 0.72, scale * 0.72),
+                "bones": compass_pose["bones"],
+            },
+        }
+
+    def frame(self, g, timestamp, dt):
+        super().frame(g, timestamp, dt)
+        render = glyph_vectors.render_frame(
+            self.world_entities,
+            self._world_poses(timestamp),
+            self.cols,
+            self.rows,
+            cell_aspect=self.aspect,
+            ambient=0.72,
+            diffuse=0.28,
+        )
+        self.world_last_cells = set()
+        for cell in render["trace"]:
+            identifier = cell["entity"]
+            low, high = self.WORLD_DEPTH[identifier]
+            local_z = min(1.0, max(0.0, (cell["z"] + 4.0) / 8.0))
+            depth = round(low + local_z * (high - low))
+            g.put_authored(
+                cell["x"],
+                cell["y"],
+                cell["char"],
+                ascii_model.colorref(cell["color"]),
+                depth,
+                cell["alpha"],
+                0,
+            )
+            self.world_last_cells.add((cell["x"], cell["y"]))
 

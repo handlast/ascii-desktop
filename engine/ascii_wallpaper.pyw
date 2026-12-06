@@ -31,8 +31,20 @@ import light_scenes  # noqa: E402
 import sysinfo  # noqa: E402
 import vector_scene  # noqa: E402
 
-scenes.SCENES["shark"] = vector_scene.ColossalAquarium
+scenes.SCENES["shark"] = vector_scene.VectorFishAquarium
 scenes.SCENE_LABELS["shark"] = "Sharks, Whales & Fish"
+scenes.SCENES["semantic"] = vector_scene.SemanticPilotAquarium
+scenes.SCENE_LABELS["semantic"] = "Semantic Species Pilot"
+scenes.SCENES["diversity"] = vector_scene.SemanticDiversityAquarium
+scenes.SCENE_LABELS["diversity"] = "Semantic Whale Diversity"
+scenes.SCENES["school"] = vector_scene.SemanticSchoolAquarium
+scenes.SCENE_LABELS["school"] = "Semantic Fish School"
+scenes.SCENES["constructs"] = vector_scene.SemanticConstructsAquarium
+scenes.SCENE_LABELS["constructs"] = "Semantic Constructs"
+scenes.SCENES["magic"] = vector_scene.MagicSealAquarium
+scenes.SCENE_LABELS["magic"] = "Ancient Seal"
+scenes.SCENES["mythic"] = vector_scene.MythicReefAquarium
+scenes.SCENE_LABELS["mythic"] = "Sunken Mythic Reef"
 scenes.SCENES["ascll"] = ascll_scene.AscllAnimation
 scenes.SCENE_LABELS["ascll"] = "Ascll Animation"
 light_scenes.SCENES["ascll"] = ascll_scene.AscllAnimation
@@ -188,8 +200,9 @@ def _schtasks(*args):
 
 def _task_xml():
     user = "%s\\%s" % (os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", ""))
-    esc = lambda s: (s.replace("&", "&amp;").replace("<", "&lt;")
-                     .replace(">", "&gt;").replace('"', "&quot;"))
+    def esc(value):
+        return (value.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace('"', "&quot;"))
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>ASCII live wallpaper</Description></RegistrationInfo>

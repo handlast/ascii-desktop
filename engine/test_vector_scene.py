@@ -3,6 +3,7 @@ import os
 import random
 import sys
 import unittest
+from collections import Counter
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -158,6 +159,150 @@ class VectorSceneTest(unittest.TestCase):
         self.assertTrue(scene.fish)
         self.assertTrue(scene.vector_last_cells)
         self.assertTrue(scene.handle_click(0, 0, 1.0))
+
+    def test_formal_aquarium_uses_rebuilt_vector_fish(self):
+        scene = vector_scene.VectorFishAquarium(
+            160, 60, random.Random(18), 2.1
+        )
+        self.assertTrue(scene.fish)
+        self.assertTrue(all("vector" in fish for fish in scene.fish))
+        shark = next(fish for fish in scene.fish if fish["kind"] == "shark")
+        for facing in (1, -1):
+            mask = scene._get_sprite_mask(
+                shark,
+                shark["pattern"],
+                shark["levels"],
+                facing,
+                0.0,
+                shark["scale"],
+                shark["detail"],
+                "1",
+                shark["colors"],
+                scene.aspect,
+                "shark",
+            )
+            self.assertTrue(mask.chars)
+            self.assertTrue(any(mask.tails))
+            self.assertTrue(any(mask.alphas))
+
+    def test_formal_vector_fish_aquarium_uses_the_v1_squid(self):
+        expected, _, _ = vector_scene.build_anatomical_colossal_entity()
+        with patch.object(aquarium_scene, "RELEASE_BASELINE", True):
+            scene = vector_scene.VectorFishAquarium(
+                160, 60, random.Random(19), 2.1
+            )
+        self.assertEqual(scene.entity, expected)
+        self.assertTrue(scene.fish)
+        self.assertTrue(all(
+            fish["semantic_graph"]["format"] == "semantic-composition/1"
+            for fish in scene.fish
+        ))
+        self.assertTrue(all(
+            fish["semantic_graph"]["parts"] for fish in scene.fish
+        ))
+
+    def test_semantic_pilot_uses_six_anatomy_first_species(self):
+        expected_squid, _, _ = vector_scene.build_anatomical_colossal_entity()
+        scene = vector_scene.SemanticPilotAquarium(
+            160, 60, random.Random(20), 2.1
+        )
+        self.assertEqual(scene.entity, expected_squid)
+        self.assertEqual(
+            scene.squid_semantic_graph["format"], "semantic-composition/1"
+        )
+        self.assertEqual(
+            {fish["kind"] for fish in scene.fish},
+            {"shark", "lionfish", "anglerfish", "puffer", "octopus", "oarfish"},
+        )
+        self.assertTrue(all("vector" in fish for fish in scene.fish))
+        self.assertTrue(all(
+            fish["vector"].geometry_source.startswith("engine/semantic_volume.py:")
+            for fish in scene.fish
+        ))
+        self.assertTrue(all(
+            fish["semantic_graph"]["format"] == "semantic-composition/1"
+            for fish in scene.fish
+        ))
+        self.assertTrue(all(fish["semantic_actions"] for fish in scene.fish))
+        self.assertTrue(all(
+            len(fish.get("_semantic_masks", {})) >= 5 for fish in scene.fish
+        ))
+        grid = aquarium_scene.CompactGrid(160, 60)
+        scene.frame(grid, 0.0, 0.03)
+        self.assertTrue(any(grid._chars))
+
+    def test_semantic_diversity_uses_two_near_whale_species(self):
+        scene = vector_scene.SemanticDiversityAquarium(
+            160, 60, random.Random(24), 2.1
+        )
+        whales = {
+            fish["kind"]: fish for fish in scene.fish
+            if fish["kind"] in {"whale", "blue_whale"}
+        }
+        self.assertEqual(set(whales), {"whale", "blue_whale"})
+        self.assertTrue(all(fish["depth"] == "near" for fish in whales.values()))
+        self.assertNotEqual(
+            whales["whale"]["vector"].geometry_source,
+            whales["blue_whale"]["vector"].geometry_source,
+        )
+        self.assertTrue(all(
+            fish["semantic_graph"]["identity_gate"]["passed"]
+            for fish in whales.values()
+        ))
+        jellyfish = next(
+            fish for fish in scene.fish if fish["kind"] == "jellyfish"
+        )
+        self.assertEqual(
+            set(jellyfish["semantic_actions"]),
+            {"limb-wave", "breathe"},
+        )
+        ray = next(fish for fish in scene.fish if fish["kind"] == "ray")
+        self.assertEqual(
+            set(ray["semantic_actions"]),
+            {"limb-wave", "breathe"},
+        )
+        for species in ("tuna", "grouper", "angel", "mandarin"):
+            fish = next(
+                item for item in scene.fish if item["kind"] == species
+            )
+            self.assertEqual(fish["semantic_actions"], ["swim"])
+            self.assertTrue(
+                fish["semantic_graph"]["identity_gate"]["passed"]
+            )
+        grid = aquarium_scene.CompactGrid(160, 60)
+        scene.frame(grid, 1.0, 0.03)
+        self.assertTrue(any(grid._chars))
+
+    def test_semantic_school_uses_distinct_small_fish_models(self):
+        scene = vector_scene.SemanticSchoolAquarium(
+            160, 60, random.Random(27), 2.1
+        )
+        counts = Counter(fish["kind"] for fish in scene.fish)
+        self.assertEqual(counts["minnow"], 3)
+        self.assertEqual(counts["sardine"], 3)
+        self.assertEqual(counts["glassfish"], 4)
+        small = [
+            fish for fish in scene.fish
+            if fish["kind"] in {"minnow", "sardine", "glassfish"}
+        ]
+        self.assertTrue(all(
+            fish["semantic_graph"]["identity_gate"]["passed"]
+            for fish in small
+        ))
+        self.assertTrue(all(
+            fish["semantic_actions"] == ["swim"] for fish in small
+        ))
+        grid = aquarium_scene.CompactGrid(160, 60)
+        scene.frame(grid, 0.8, 0.03)
+        self.assertTrue(any(grid._chars))
+
+    def test_semantic_fish_do_not_add_legacy_per_glyph_wave(self):
+        scene = vector_scene.SemanticSchoolAquarium(
+            160, 60, random.Random(27), 2.1
+        )
+        for fish in scene.fish:
+            motion = scene._motion_geometry(fish["pattern"], fish, 0.8, 8)
+            self.assertTrue(motion["semantic_pose"])
 
     def test_over_budget_aquarium_translates_once_and_reprojects_during_turns(self):
         scene = vector_scene.ColossalAquarium(512, 152, random.Random(16), 2.1)
