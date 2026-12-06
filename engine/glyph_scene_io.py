@@ -1,6 +1,7 @@
 """Self-describing glyph sources for inspection and data-driven replay."""
 
 import argparse
+import copy
 import json
 import math
 from collections import Counter
@@ -87,29 +88,56 @@ def _read_entities(source):
     return entities
 
 
-def render_source(source, timestamp, *, on_world_glyph=None):
-    """Render a parsed JSON source at any time using its declared tracks."""
-    entities = _read_entities(source)
-    render = source["render"]
-    if (render["projection"] != "orthographic"
-            or render["depth"] != "largest_z_wins"
-            or render["ties"] != "later_entity_glyph_and_splat_wins"
-            or render["splat_depth_bias_per_cell"] != 0.01
-            or source["semantics"]["procedural_deformer"] is not None):
-        raise ValueError("引擎源请求了当前版本无法重放的渲染行为")
-    poses = {}
-    for entity in entities:
-        pose = gv.sample_motion(source["motions"][entity.identifier], timestamp)
-        if pose.get("bones", {}).keys() - {bone.identifier for bone in entity.bones}:
-            raise ValueError(f"{entity.identifier} 引用了未知运动骨骼")
-        poses[entity.identifier] = pose
-    canvas = source["canvas"]
-    return gv.render_frame(
-        entities, poses, canvas["columns"], canvas["rows"], cell_aspect=canvas["cell_aspect"],
-        light=render["light"], ambient=render["ambient"], diffuse=render["diffuse"],
-        on_world_glyph=on_world_glyph,
-    )
+class PreparedSource:
+    """Decode immutable geometry and cache bindings for repeated CPU replay."""
 
+    def __init__(self, source, *, detach=True):
+        self._entities = tuple(_read_entities(source))
+        render = source["render"]
+        if (render["projection"] != "orthographic"
+                or render["depth"] != "largest_z_wins"
+                or render["ties"] != "later_entity_glyph_and_splat_wins"
+                or render["splat_depth_bias_per_cell"] != 0.01
+                or source["semantics"]["procedural_deformer"] is not None):
+            raise ValueError("引擎源请求了当前版本无法重放的渲染行为")
+        motions = copy.deepcopy(source["motions"]) if detach else source["motions"]
+        self._bindings = tuple(
+            (e.identifier, motions[e.identifier], frozenset(b.identifier for b in e.bones))
+            for e in self._entities
+        )
+        canvas = source["canvas"]
+        self._columns, self._rows = canvas["columns"], canvas["rows"]
+        self._options = {
+            "cell_aspect": canvas["cell_aspect"], "light": tuple(render["light"]),
+            "ambient": render["ambient"], "diffuse": render["diffuse"],
+        }
+
+    def render(self, timestamp, *, on_world_glyph=None, include_cross_occlusions=True,
+               base_pose_overrides=None):
+        """Change placement without recompiling geometry; rebuild after topology changes."""
+        overrides = {} if base_pose_overrides is None else base_pose_overrides
+        if not isinstance(overrides, dict) or (overrides and
+                overrides.keys() - {identifier for identifier, _motion, _bones in self._bindings}):
+            raise ValueError("姿态覆盖项必须使用场景中的实体 ID")
+        poses = {}
+        for identifier, motion, bone_ids in self._bindings:
+            pose = gv.sample_motion(motion, timestamp, base_pose=overrides.get(identifier))
+            if pose.get("bones", {}).keys() - bone_ids:
+                raise ValueError(f"{identifier} 引用了未知运动骨骼")
+            poses[identifier] = pose
+        return gv.render_frame(self._entities, poses, self._columns, self._rows,
+                               **self._options, on_world_glyph=on_world_glyph,
+                               include_cross_occlusions=include_cross_occlusions)
+
+
+def prepare_source(source):
+    """Freeze a JSON source once; prepare again after editing a recipe."""
+    return PreparedSource(source)
+
+
+def render_source(source, timestamp, *, on_world_glyph=None):
+    """Render a parsed JSON source once using its declared tracks."""
+    return PreparedSource(source, detach=False).render(timestamp, on_world_glyph=on_world_glyph)
 
 class _Bounds:
     def __init__(self):

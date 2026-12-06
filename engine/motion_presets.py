@@ -57,6 +57,12 @@ def linear(target, rate):
     }
 
 
+def pulse(target, delta, omega, phase=0.0):
+    """Oscillate smoothly between rest and rest+delta using existing sine tracks."""
+    return [sine(target, delta / 2, 0, math.pi / 2),
+            sine(target, -delta / 2, omega, math.pi / 2 + phase)]
+
+
 def gait(legs, *, omega=7.0, swing=0.35, body_bob=0.42, stride_axis=2):
     """Animate rigged legs from ``leg_id`` to its phase offset.
 

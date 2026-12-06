@@ -19,6 +19,7 @@ INTERIOR_INK_GLYPHS = {"░": "▓", "▒": "▓"}
 DEFAULT_LIGHT = (0.35, 0.72, 0.60)
 DEFAULT_AMBIENT = 0.50
 DEFAULT_DIFFUSE = 0.50
+_IDENTITY_ROTATION = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
 def _vector(values):
@@ -74,6 +75,8 @@ def _matrix_multiply(left, right):
 def rotation_matrix(angles):
     """Return an XYZ Euler rotation matrix."""
     x, y, z = (float(value) for value in angles)
+    if x == y == z == 0:
+        return _IDENTITY_ROTATION
     cx, sx = math.cos(x), math.sin(x)
     cy, sy = math.cos(y), math.sin(y)
     cz, sz = math.cos(z), math.sin(z)
@@ -448,7 +451,7 @@ def _splat_offsets(radius):
 def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                  light=DEFAULT_LIGHT, ambient=DEFAULT_AMBIENT, diffuse=DEFAULT_DIFFUSE,
                  deformer=None, *, cells_only=False, coverage="source",
-                 on_world_glyph=None):
+                 on_world_glyph=None, include_cross_occlusions=True):
     """Project glyphs into a z-buffer. An optional observer sees all glyphs before clipping.
 
     Observer coordinates are +x right, +y up, +z toward the viewer, in
@@ -465,15 +468,17 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
     cross_events = {}
     owners = [None] * (columns * rows)
     by_id = {entity.identifier: entity for entity in entities}
-    components_by_entity = {
-        entity.identifier: entity_component_ids(entity)
-        for entity in entities
-    }
-    inkable_by_entity = {
-        entity.identifier: entity_component_inkable(entity)
-        for entity in entities
-    }
-    report_occlusions = not cells_only and len(by_id) > 1
+    repair_detail = cells_only and coverage == "detail"
+    if repair_detail:
+        components_by_entity = {
+            entity.identifier: entity_component_ids(entity)
+            for entity in entities
+        }
+        inkable_by_entity = {
+            entity.identifier: entity_component_inkable(entity)
+            for entity in entities
+        }
+    report_occlusions = include_cross_occlusions and not cells_only and len(by_id) > 1
     floor = math.floor
     shade_transforms = {}
     top, bottom = rows, 0
@@ -502,7 +507,8 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
             if deformer is not None:
                 position, normal = deformer(glyph, position, normal)
             px, py, pz = position
-            wx, wy, wz = _matrix_vector(rotation, (px * sx, py * sy, pz * sz))
+            scaled = (px * sx, py * sy, pz * sz)
+            wx, wy, wz = scaled if rotation is _IDENTITY_ROTATION else _matrix_vector(rotation, scaled)
             z = az + wz
             if on_world_glyph is not None:
                 on_world_glyph(entity, glyph_index, (ax + wx, wy - ay * cell_aspect, z))
@@ -579,11 +585,12 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
             lambert = max(0.0, _dot(world_normal, light))
             shaded = owner[4] = _shade(glyph.color, ambient + diffuse * lambert)
         y, x = divmod(index, columns)
-        cell_components[(x, y)] = (
-            identifier,
-            components_by_entity[identifier][glyph_index],
-            inkable_by_entity[identifier][glyph_index],
-        )
+        if repair_detail:
+            cell_components[(x, y)] = (
+                identifier,
+                components_by_entity[identifier][glyph_index],
+                inkable_by_entity[identifier][glyph_index],
+            )
         z = round(depth[index], 4)
         if cells_only:
             trace.append((x, y, z, glyph.char, shaded, glyph.alpha))
@@ -594,7 +601,7 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                 "color": shaded, "alpha": glyph.alpha,
             })
     if cells_only:
-        if coverage == "detail":
+        if repair_detail:
             trace = _repair_cell_trace(
                 trace,
                 columns,
