@@ -67,6 +67,14 @@ class VisualDirectorTest(unittest.TestCase):
             ),
             "effect",
         )
+        self.assertEqual(
+            visual_director.classify_material("carapace", "animal/crab"),
+            "creature",
+        )
+        self.assertEqual(
+            visual_director.classify_material("needle", "artifact/compass"),
+            "structure",
+        )
         entities = (
             SimpleNamespace(
                 kind="character/elf-mage",

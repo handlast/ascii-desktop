@@ -44,6 +44,9 @@ default import path.
   a `magic/*` entity resolves unnamed geometry as effect material. The existing
   semantic magic-caster scene now audits at 7,282 glyphs with zero unknown
   materials instead of relying on scene-specific names.
+- Added a regression audit over eight representative semantic scenes. Across
+  37,745 glyphs, fish, crab/machine, seal, caster, interaction garden, reef,
+  animal and artifact contexts all resolve with `unknown=0`.
 - Fixed sub-cell projection so a small effect cannot disappear between four
   cells. CPU and GPU raster backends now share the same minimum visible splat
   radius.
@@ -152,11 +155,12 @@ python -m ruff check <changed Python files>
 python .\engine\world_game.py --benchmark-frames 300 --size 254 70 --backend raster
 python .\engine\world_game.py --backend raster --hidden --seconds 10
 python .\engine\world_game.py --backend raster --hidden --seconds 10 --fps-limit 60
+python -m pytest -q .\engine\test_vector_scene.py -k representative_scene_entities
 GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `208 passed, 19 skipped, 35 subtests passed`; GPU vector 10/10; GPU
+Results: `209 passed, 19 skipped, 43 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 A detached worktree containing only the committed tree, without the local

@@ -241,11 +241,13 @@ _CHARACTER_CONTEXT = {
     "npc",
     "enemy",
     "monster",
+    "animal",
 }
 _MAGIC_CONTEXT = {"magic", "spell", "effect", "rune", "seal", "portal"}
 _BUILDING_CONTEXT = {"building", "architecture", "tower", "house", "ship"}
 _PLANT_CONTEXT = {"plant", "tree", "vegetation", "flower"}
 _MACHINE_CONTEXT = {"machine", "mechanical", "vehicle", "robot", "mech"}
+_ARTIFACT_CONTEXT = {"artifact", "relic", "prop", "tool"}
 
 
 @lru_cache(maxsize=256)
@@ -291,6 +293,8 @@ def classify_material(part: str, context: str = "") -> str:
     if context_tokens & _PLANT_CONTEXT:
         return "vegetation"
     if context_tokens & _MACHINE_CONTEXT:
+        return "structure"
+    if context_tokens & _ARTIFACT_CONTEXT:
         return "structure"
     return "unknown"
 

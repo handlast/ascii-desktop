@@ -11,9 +11,68 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import aquarium_scene  # noqa: E402
 import vector_scene  # noqa: E402
+import visual_director  # noqa: E402
 
 
 class VectorSceneTest(unittest.TestCase):
+    @staticmethod
+    def _entities_in_scene(scene):
+        found = {}
+        for value in vars(scene).values():
+            entity = getattr(value, "entity", value)
+            if getattr(entity, "glyphs", None):
+                found[entity.identifier] = entity
+            actors = getattr(getattr(value, "actors", None), "values", None)
+            if actors is not None:
+                for actor in actors():
+                    entity = getattr(actor, "entity", None)
+                    if getattr(entity, "glyphs", None):
+                        found[entity.identifier] = entity
+            elif isinstance(value, dict):
+                for item in value.values():
+                    entity = getattr(item, "entity", None)
+                    if getattr(entity, "glyphs", None):
+                        found[entity.identifier] = entity
+            elif isinstance(value, (tuple, list)):
+                for item in value:
+                    entity = getattr(item, "entity", item)
+                    if getattr(entity, "glyphs", None):
+                        found[entity.identifier] = entity
+        return tuple(found.values())
+
+    def test_representative_scene_entities_have_no_unknown_materials(self):
+        scene_types = (
+            vector_scene.SemanticPilotAquarium,
+            vector_scene.SemanticDiversityAquarium,
+            vector_scene.SemanticSchoolAquarium,
+            vector_scene.SemanticConstructsAquarium,
+            vector_scene.MagicSealAquarium,
+            vector_scene.SemanticMagicCasterAquarium,
+            vector_scene.InteractiveGardenAquarium,
+            vector_scene.MythicReefAquarium,
+        )
+        for index, scene_type in enumerate(scene_types):
+            with self.subTest(scene=scene_type.__name__):
+                scene = scene_type(
+                    160,
+                    60,
+                    random.Random(100 + index),
+                    2.1,
+                )
+                try:
+                    entities = self._entities_in_scene(scene)
+                    report = visual_director.audit_entities(entities)
+                    self.assertGreater(report["total"], 0)
+                    self.assertEqual(
+                        report["unknown"],
+                        0,
+                        report["categories"],
+                    )
+                finally:
+                    close = getattr(scene, "close", None)
+                    if close is not None:
+                        close()
+
     def test_abyss_machine_scene_draws_machine_and_flickering_lightning(self):
         if vector_scene.doctor_doom is None:
             self.skipTest("optional local doctor_doom module is unavailable")

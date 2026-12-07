@@ -97,6 +97,7 @@ Before a scene is published:
 python engine\world_game.py --preview-dir tmp\scene-review --backend raster
 python engine\world_game.py --benchmark-frames 300 --backend raster
 python -m pytest -q engine\test_visual_director.py
+python -m pytest -q engine\test_vector_scene.py -k representative_scene_entities
 GPU-venv\Scripts\python.exe engine\test_gpu_coverage.py
 ```
 
