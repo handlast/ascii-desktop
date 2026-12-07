@@ -241,6 +241,12 @@ def material_profile(part: str) -> MaterialProfile:
     return PROFILES[classify_material(part)]
 
 
+def glyph_shade(part: str) -> float:
+    """Return a material tint without changing legacy unclassified colours."""
+    profile = material_profile(part)
+    return profile.shade if profile.kind != "unknown" else 1.0
+
+
 def audit_materials(parts) -> dict:
     """Report semantic coverage before a generated scene is accepted."""
     counts = Counter(classify_material(part) for part in parts)
