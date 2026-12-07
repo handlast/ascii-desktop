@@ -44,7 +44,7 @@ class VisualDirectorTest(unittest.TestCase):
         self.assertEqual(visual_director.glyph_shade("unexpected-thing"), 1.0)
         self.assertEqual(
             visual_director.glyph_shade("dragon-armor-left"),
-            1.0 - (1.0 - visual_director.PROFILES["armor"].shade) * 0.55,
+            1.0 + (visual_director.PROFILES["armor"].shade - 0.65) * 0.75,
         )
 
     def test_entity_context_resolves_agent_anatomy_and_magic_geometry(self):

@@ -47,6 +47,10 @@ default import path.
 - Added a regression audit over eight representative semantic scenes. Across
   37,745 glyphs, fish, crab/machine, seal, caster, interaction garden, reef,
   animal and artifact contexts all resolve with `unknown=0`.
+- Re-centered generic material tint around a `0.65` reference instead of
+  darkening every authored model. In the Semantic Magic Caster comparison,
+  luminance standard deviation rises from 30.56 to 34.42 (+12.6%) while
+  high-frequency density stays effectively flat.
 - Fixed sub-cell projection so a small effect cannot disappear between four
   cells. CPU and GPU raster backends now share the same minimum visible splat
   radius.
@@ -146,6 +150,11 @@ Objective proxies over the matching frames:
 The lower high-frequency density is consistent with replacing uniform glyph
 noise with larger material forms and selected detail. These numbers measure
 contrast and edge density, not aesthetic quality.
+
+The generic agent scene uses a different renderer and is reported separately:
+luminance standard deviation rises from 30.56 to 34.42 (+12.6%), while
+high-frequency density moves from 0.1228 to 0.1238. Its material audit reports
+`unknown=0`.
 
 ## Verification
 

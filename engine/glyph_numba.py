@@ -321,7 +321,7 @@ def _prepare_scene(entities):
             colors[index] = np.rint(
                 np.asarray(glyph_vectors._hex_rgb(glyph.color), dtype="f8")
                 * visual_director.glyph_shade(glyph.part, material_context)
-            )
+            ).clip(0, 255)
             alpha[index] = glyph.alpha
             source_entities[index] = entity_index
             source_glyphs[index] = glyph_index

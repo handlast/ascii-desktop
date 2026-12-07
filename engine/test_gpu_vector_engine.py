@@ -75,7 +75,7 @@ class GpuVectorEngineTest(unittest.TestCase):
         )
         self.assertTrue(all(cell.glyph_index == 0 for cell in frame.cells))
 
-    def test_semantic_material_shade_darkens_gpu_color(self):
+    def test_semantic_material_shade_changes_gpu_color(self):
         entity = glyph_vectors.VectorEntity(
             identifier="material",
             name="material",
@@ -85,7 +85,7 @@ class GpuVectorEngineTest(unittest.TestCase):
                 (0.0, 0.0, 0.0),
                 (0.0, 0.0, 1.0),
                 "#",
-                "#ffffff",
+                "#808080",
                 part="dragon-armor-left",
             ),),
         )
@@ -104,7 +104,7 @@ class GpuVectorEngineTest(unittest.TestCase):
                         (0.0, 0.0, 0.0),
                         (0.0, 0.0, 1.0),
                         "#",
-                        "#ffffff",
+                        "#808080",
                     ),),
                 ),
             ))
@@ -114,9 +114,9 @@ class GpuVectorEngineTest(unittest.TestCase):
             ).cells[0]
         finally:
             plain_engine.close()
-        self.assertLess(
-            int(styled.color[1:3], 16),
-            int(plain.color[1:3], 16),
+        self.assertNotEqual(
+            styled.color,
+            plain.color,
         )
 
     def test_far_surface_depth_does_not_collapse_at_depth_clamp(self):

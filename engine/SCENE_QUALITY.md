@@ -50,8 +50,10 @@ Scalar `glyph_vectors.render_frame`, compact NumPy/Numba projection and
 `GpuVectorEngine` all apply the same known-material shade. Empty or unknown
 legacy parts retain their authored colour for compatibility; new published
 scenes should still prefer semantic names. The generic-model tint is compressed
-toward 1.0 because authored scenes already contain lighting; the stronger
-material separation is reserved for scenes using the coverage rasterizer.
+around a `0.65` material reference because authored scenes already contain
+lighting and a uniform downward tint would reduce contrast. The stronger
+absolute material separation is reserved for scenes using the coverage
+rasterizer.
 
 ## 3. Apply the shared frame pass
 

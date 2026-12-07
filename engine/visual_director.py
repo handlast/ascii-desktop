@@ -308,8 +308,9 @@ def glyph_shade(part: str, context: str = "") -> float:
     profile = material_profile(part, context)
     if profile.kind == "unknown":
         return 1.0
-    # Authored models usually already contain lighting; keep only a gentle tint.
-    return 1.0 - (1.0 - profile.shade) * 0.55
+    # Authored models already contain lighting, so preserve overall luminance
+    # while retaining relative material separation around a midpoint.
+    return 1.0 + (profile.shade - 0.65) * 0.75
 
 
 @lru_cache(maxsize=4096)
@@ -318,9 +319,9 @@ def shaded_glyph_color(color: str, part: str, context: str = "") -> str:
     shade = glyph_shade(part, context)
     if shade == 1.0:
         return color
-    red = round(int(color[1:3], 16) * shade)
-    green = round(int(color[3:5], 16) * shade)
-    blue = round(int(color[5:7], 16) * shade)
+    red = max(0, min(255, round(int(color[1:3], 16) * shade)))
+    green = max(0, min(255, round(int(color[3:5], 16) * shade)))
+    blue = max(0, min(255, round(int(color[5:7], 16) * shade)))
     return f"#{red:02x}{green:02x}{blue:02x}"
 
 

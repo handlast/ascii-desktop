@@ -812,9 +812,9 @@ class GpuVectorEngine:
                 base[index, 3:6] = glyph.normal
                 base[index, 6] = indexes.get(glyph.char, indexes["▒"])
                 base[index, 7:10] = (
-                    round(red * 255 * shade) / 255,
-                    round(green * 255 * shade) / 255,
-                    round(blue * 255 * shade) / 255,
+                    max(0, min(255, round(red * 255 * shade))) / 255,
+                    max(0, min(255, round(green * 255 * shade))) / 255,
+                    max(0, min(255, round(blue * 255 * shade))) / 255,
                 )
                 base[index, 10] = glyph.alpha / 255
                 for weight_index, (identifier, weight) in enumerate(glyph.weights[:2]):

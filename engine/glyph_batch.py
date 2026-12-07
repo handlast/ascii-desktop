@@ -62,7 +62,7 @@ def _prepare_entity(entity):
             ],
             dtype="f8",
         )[:, None]
-    )
+    ).clip(0, 255)
     alpha = np.asarray(
         [glyph.alpha for glyph in glyphs],
         dtype="i2",
