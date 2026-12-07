@@ -41,6 +41,11 @@ Finite glyphs retain at least one visible cell even when their projected center
 falls between four cells; effects must not disappear because their material
 coverage is sparse.
 
+Scalar `glyph_vectors.render_frame`, compact NumPy/Numba projection and
+`GpuVectorEngine` all apply the same known-material shade. Empty or unknown
+legacy parts retain their authored colour for compatibility; new published
+scenes should still prefer semantic names.
+
 ## 3. Apply the shared frame pass
 
 The final packed frame should use the same bloom, horizon haze and vignette path:

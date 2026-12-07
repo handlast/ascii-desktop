@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover - environment-dependent
     njit = None
 
 import glyph_vectors
+import visual_director
 
 
 def _jit(function):
@@ -28,6 +29,7 @@ def _render_kernel(
     bone_ids,
     weights,
     source_colors,
+    material_shades,
     source_alpha,
     source_chars,
     source_entities,
@@ -61,6 +63,7 @@ def _render_kernel(
     owner = np.full(cell_count, -1, dtype=np.int64)
     owner_normals = np.zeros((cell_count, 3))
     owner_colors = np.zeros((cell_count, 3), dtype=np.uint8)
+    owner_shades = np.ones(cell_count)
     owner_alpha = np.zeros(cell_count, dtype=np.int16)
     owner_chars = np.zeros(cell_count, dtype=np.int32)
     owner_entities = np.zeros(cell_count, dtype=np.int32)
@@ -259,6 +262,7 @@ def _render_kernel(
                 owner_colors[index, 0] = source_colors[glyph_index, 0]
                 owner_colors[index, 1] = source_colors[glyph_index, 1]
                 owner_colors[index, 2] = source_colors[glyph_index, 2]
+                owner_shades[index] = material_shades[glyph_index]
                 owner_alpha[index] = source_alpha[glyph_index]
                 owner_chars[index] = source_chars[glyph_index]
                 owner_entities[index] = entity_index
@@ -274,6 +278,7 @@ def _render_kernel(
         owner_z,
         owner_normals,
         owner_colors,
+        owner_shades,
         owner_alpha,
         owner_chars,
         owner_entities,
@@ -291,6 +296,7 @@ def _prepare_scene(entities):
     positions = np.empty((glyph_count, 3), dtype="f8")
     normals = np.empty((glyph_count, 3), dtype="f8")
     colors = np.empty((glyph_count, 3), dtype="u1")
+    material_shades = np.empty(glyph_count, dtype="f8")
     alpha = np.empty(glyph_count, dtype="i2")
     source_entities = np.empty(glyph_count, dtype="i4")
     source_glyphs = np.empty(glyph_count, dtype="i4")
@@ -317,6 +323,7 @@ def _prepare_scene(entities):
             positions[index] = glyph.position
             normals[index] = glyph.normal
             colors[index] = glyph_vectors._hex_rgb(glyph.color)
+            material_shades[index] = visual_director.glyph_shade(glyph.part)
             alpha[index] = glyph.alpha
             source_entities[index] = entity_index
             source_glyphs[index] = glyph_index
@@ -336,6 +343,7 @@ def _prepare_scene(entities):
         bone_ids,
         weights,
         colors,
+        material_shades,
         alpha,
         source_chars,
         source_entities,
@@ -368,6 +376,7 @@ def render_cells(
         bone_ids,
         weights,
         colors,
+        material_shades,
         alpha,
         source_chars,
         source_entities,
@@ -430,6 +439,7 @@ def render_cells(
         owner_z,
         owner_normals,
         owner_colors,
+        owner_shades,
         owner_alpha,
         owner_chars,
         owner_entities,
@@ -444,6 +454,7 @@ def render_cells(
         bone_ids,
         weights,
         colors,
+        material_shades,
         alpha,
         source_chars,
         source_entities,
@@ -478,6 +489,7 @@ def render_cells(
     selected_normals = owner_normals[occupied]
     lambert = np.maximum(selected_normals @ light_array, 0.0)
     brightness = ambient + diffuse * lambert
+    brightness *= owner_shades[occupied]
     shaded_colors = np.rint(
         owner_colors[occupied] * brightness[:, None]
     ).clip(0, 255).astype("u1")

@@ -32,6 +32,10 @@ default import path.
 - Added `engine/SCENE_QUALITY.md` and an executable contract check. Unknown
   material names keep safe opaque defaults and are reported by
   `audit_materials()` for publication review.
+- Applied semantic material shading to all three generic agent paths: scalar
+  `render_frame`, NumPy/Numba compact projection, and `GpuVectorEngine`. Empty or
+  unknown legacy parts keep their old colours, so existing scenes remain
+  compatible while named agent materials gain stable luminance separation.
 - Fixed sub-cell projection so a small effect cannot disappear between four
   cells. CPU and GPU raster backends now share the same minimum visible splat
   radius.
@@ -98,9 +102,10 @@ At that cap, candidate render is 4.947 ms and paint is 2.440 ms.
 A separate matched-workload run fixes the comparison at exactly 24,777 glyphs,
 15 entities, `254x70`, and the same compact projection path in both worktrees.
 Three alternating 120-frame runs are effectively at parity:
-baseline median 8.158 ms / P95 9.049 ms; candidate median 8.186 ms / P95
-8.938 ms. This confirms the generic fixed-load projection path did not pay the
-world-game presentation savings but also did not regress materially.
+baseline median 8.270 ms / P95 8.995 ms; candidate median 8.375 ms / P95
+9.128 ms. Semantic material shading costs about 1.3% median and 1.5% P95 in
+this fixed-load path. One candidate process warmed to 9.480 ms; the table uses
+the median of three runs so the report includes that variance.
 
 The optional GPU-only environment selected `backend=gpu` through `auto` and
 completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working
@@ -141,9 +146,9 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `207 passed, 18 skipped, 35 subtests passed`; GPU coverage 3/3; Ruff
-passed; both auto/GPU smoke paths completed without Numba. The Numba-free GPU
-environment also runs the visual-director fallback tests.
+Results: `207 passed, 19 skipped, 35 subtests passed`; GPU vector 10/10; GPU
+coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
+The Numba-free GPU environment also runs the visual-director fallback tests.
 
 ## Remaining limits
 

@@ -10,6 +10,8 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 
+import visual_director
+
 
 FORMAT = "ASCAI"
 VERSION = 1
@@ -674,7 +676,11 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
             nx, ny, nz = normal
             world_normal = _normalize(_matrix_vector(rotation, (nx / sx, ny / sy, nz / sz)))
             lambert = max(0.0, _dot(world_normal, light))
-            shaded = owner[4] = _shade(glyph.color, ambient + diffuse * lambert)
+            brightness = ambient + diffuse * lambert
+            shaded = owner[4] = _shade(
+                glyph.color,
+                brightness * visual_director.glyph_shade(glyph.part),
+            )
         y, x = divmod(index, columns)
         if detail_coverage:
             cell_components[(x, y)] = (

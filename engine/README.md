@@ -1,7 +1,8 @@
 # ASCII Wallpaper
 
 Generated game scenes must follow [SCENE_QUALITY.md](SCENE_QUALITY.md). Shared
-material classification and frame postprocess live in `visual_director.py`.
+material classification and frame postprocess live in `visual_director.py` and
+apply to the scalar, compact and GPU vector renderers.
 
 > 本地版本已移除上游自带的 32 个场景，保留自开发鱼群和原版 Ascll 动画；以下是上游原始说明。
 > 本地鱼群的透明字符和缓存绘制使用已安装的 Pillow；没有 Pillow 时回退到 GDI，

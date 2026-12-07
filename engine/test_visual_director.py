@@ -40,6 +40,11 @@ class VisualDirectorTest(unittest.TestCase):
         self.assertTrue(profile.occludes)
         self.assertGreaterEqual(profile.detail, 0.5)
         self.assertEqual(profile.rim_rgb, (1.0, 1.0, 1.0))
+        self.assertEqual(visual_director.glyph_shade("unexpected-thing"), 1.0)
+        self.assertEqual(
+            visual_director.glyph_shade("dragon-armor-left"),
+            visual_director.PROFILES["armor"].shade,
+        )
 
     def test_effects_and_thin_structure_do_not_block_backgrounds(self):
         for part in ("magic-portal", "bridge-rail", "torch-lamp"):
