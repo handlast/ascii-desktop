@@ -36,6 +36,9 @@ default import path.
   `render_frame`, NumPy/Numba compact projection, and `GpuVectorEngine`. Empty or
   unknown legacy parts keep their old colours, so existing scenes remain
   compatible while named agent materials gain stable luminance separation.
+- Quantized the generic material tint once into the static source colour before
+  dynamic lighting. This keeps scalar and compact cells bit-identical while
+  removing the per-cell shade multiply from the frame loop.
 - Added entity-context classification. A `character/*` entity resolves generic
   anatomy (`torso`, `face`, `leg-left`, `boot-right`) as creature material, and
   a `magic/*` entity resolves unnamed geometry as effect material. The existing
@@ -107,10 +110,10 @@ At that cap, candidate render is 4.947 ms and paint is 2.440 ms.
 A separate matched-workload run fixes the comparison at exactly 24,777 glyphs,
 15 entities, `254x70`, and the same compact projection path in both worktrees.
 Three alternating 120-frame runs are effectively at parity:
-baseline median 8.158 ms / P95 8.793 ms; candidate median 8.326 ms / P95
-9.023 ms. Semantic material shading costs about 2.1% median and 2.6% P95 in
-this fixed-load path. One candidate process warmed to 8.738 ms; the table uses
-the median of three runs so the report includes that variance.
+baseline median 8.217 ms / P95 9.131 ms; candidate median 8.175 ms / P95
+8.872 ms. The integrated material path is 0.5% faster at the median and 2.8%
+faster at P95 in this fixed workload after moving the tint out of the frame
+loop.
 
 The optional GPU-only environment selected `backend=gpu` through `auto` and
 completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working

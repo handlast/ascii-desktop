@@ -308,6 +308,18 @@ def glyph_shade(part: str, context: str = "") -> float:
     return 1.0 - (1.0 - profile.shade) * 0.55
 
 
+@lru_cache(maxsize=4096)
+def shaded_glyph_color(color: str, part: str, context: str = "") -> str:
+    """Quantize the generic material tint once before dynamic lighting."""
+    shade = glyph_shade(part, context)
+    if shade == 1.0:
+        return color
+    red = round(int(color[1:3], 16) * shade)
+    green = round(int(color[3:5], 16) * shade)
+    blue = round(int(color[5:7], 16) * shade)
+    return f"#{red:02x}{green:02x}{blue:02x}"
+
+
 def _audit_counts(counts):
     total = sum(counts.values())
     unknown = counts.get("unknown", 0)

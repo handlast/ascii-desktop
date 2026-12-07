@@ -53,6 +53,16 @@ def _prepare_entity(entity):
         [glyph_vectors._hex_rgb(glyph.color) for glyph in glyphs],
         dtype="f8",
     )
+    colors = np.rint(
+        colors
+        * np.asarray(
+            [
+                visual_director.glyph_shade(glyph.part, material_context)
+                for glyph in glyphs
+            ],
+            dtype="f8",
+        )[:, None]
+    )
     alpha = np.asarray(
         [glyph.alpha for glyph in glyphs],
         dtype="i2",
@@ -79,13 +89,6 @@ def _prepare_entity(entity):
         "positions": positions,
         "normals": normals,
         "colors": colors,
-        "material_shades": np.asarray(
-            [
-                visual_director.glyph_shade(glyph.part, material_context)
-                for glyph in glyphs
-            ],
-            dtype="f8",
-        ),
         "alpha": alpha,
         "chars": tuple(glyph.char for glyph in glyphs),
         "bone_ids": bone_ids,
@@ -261,9 +264,7 @@ def render_cells(
         lengths = np.sqrt(np.sum(world_normals * world_normals, axis=1))
         world_normals /= np.maximum(lengths[:, None], 1e-12)
         lambert = np.maximum(world_normals @ light_array, 0.0)
-        brightness = (
-            ambient + diffuse * lambert
-        ) * prepared["material_shades"]
+        brightness = ambient + diffuse * lambert
         all_colors.append(_shaded_colors(prepared["colors"], brightness))
         all_alpha.append(prepared["alpha"])
         all_chars.extend(prepared["chars"])

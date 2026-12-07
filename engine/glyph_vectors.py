@@ -679,11 +679,12 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
             lambert = max(0.0, _dot(world_normal, light))
             brightness = ambient + diffuse * lambert
             shaded = owner[4] = _shade(
-                glyph.color,
-                brightness * visual_director.glyph_shade(
+                visual_director.shaded_glyph_color(
+                    glyph.color,
                     glyph.part,
                     material_context,
                 ),
+                brightness,
             )
         y, x = divmod(index, columns)
         if detail_coverage:
