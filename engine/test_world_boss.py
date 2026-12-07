@@ -612,6 +612,47 @@ class BossCombatTest(unittest.TestCase):
             finally:
                 revived.close()
 
+    def test_loaded_gravity_combinations_cast_and_render(self):
+        with tempfile.TemporaryDirectory() as directory:
+            loadout = {
+                "format": world_runtime.LOADOUT_FORMAT,
+                "revision": 2,
+                "left": ["spatial_slash", "black_hole"],
+                "right": ["black_hole", "golden_chain"],
+            }
+            world_runtime.atomic_write_json(
+                Path(directory) / "skill-loadout.json",
+                loadout,
+            )
+            game = self.make_game(directory)
+            try:
+                game.configure_preview("boss-front")
+                snapshot = world_game.FlyCamera(
+                    position=game.camera.position,
+                    yaw=game.camera.yaw,
+                    pitch=game.camera.pitch,
+                    fov_y=game.camera.fov_y,
+                    near=game.camera.near,
+                    far=game.camera.far,
+                )
+                game.use_skill(
+                    "left",
+                    180.0,
+                    gesture=[(0.0, 0.0), (0.04, 0.01), (0.08, -0.01)],
+                    camera_snapshot=snapshot,
+                )
+                for _ in range(45):
+                    game.update(1.0 / 60.0)
+                    game.render()
+                game.use_skill("right")
+                for _ in range(45):
+                    game.update(1.0 / 60.0)
+                    game.render()
+                self.assertEqual(game.left_composite.identifier, "gravity-cut")
+                self.assertEqual(game.right_composite.identifier, "gravity-bind")
+            finally:
+                game.close()
+
 
 class RuntimeRosterTest(unittest.TestCase):
     def test_skill_loadout_hot_reloads_without_resetting_world(self):

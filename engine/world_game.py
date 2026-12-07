@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from array import array
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -5860,4 +5861,14 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        crash_log = HERE.parent / "tmp" / "world-game" / "world-game-crash.log"
+        crash_log.parent.mkdir(parents=True, exist_ok=True)
+        with crash_log.open("a", encoding="utf-8") as handle:
+            handle.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}]\n")
+            handle.write(" ".join(sys.argv))
+            handle.write("\n")
+            traceback.print_exc(file=handle)
+        raise
