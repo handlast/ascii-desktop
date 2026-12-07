@@ -277,10 +277,16 @@ class CharacterSurface:
         self.opacity_masks = {}
         self.core_masks = {}
         self.rgb_colors = {}
+        self._glyph_key = None
+        self._glyph_atlas = None
+        self._glyph_lookup = None
 
     def configure(self, dc, font, cw, ch, ox, oy):
         d = self.d
         self.cw, self.ch, self.ox, self.oy = cw, ch, ox, oy
+        self._glyph_key = None
+        self._glyph_atlas = None
+        self._glyph_lookup = None
         self.scratchdc = d.CreateCompatibleDC(dc)
         try:
             self.scratch_bmp, self.scratch_buf, self.scratch = _bitmap(dc, cw, ch)
@@ -314,13 +320,14 @@ class CharacterSurface:
         return adjusted
 
     def _draw_grid_fast(self, grid, bg_hex):
+        bg_alpha = np.frombuffer(grid._bg_alpha, dtype=np.uint8)
         if (
             _composite_cells is None
-            or not any(grid._bg_alpha)
+            or not np.any(bg_alpha)
             or grid._multi
-            or any(grid._base_offset)
-            or any(grid._under_offset)
-            or any(grid._offset)
+            or np.any(np.frombuffer(grid._base_offset, dtype=np.uint8))
+            or np.any(np.frombuffer(grid._under_offset, dtype=np.uint8))
+            or np.any(np.frombuffer(grid._offset, dtype=np.uint8))
         ):
             return False
         layers = (
@@ -328,7 +335,40 @@ class CharacterSurface:
             (grid._under_chars, grid._under_colors, grid._under_alpha),
             (grid._chars, grid._colors, grid._alpha),
         )
-        texts = tuple(chars.tounicode() for chars, _colors, _alphas in layers)
+        codes = tuple(
+            np.frombuffer(chars, dtype="<u2")
+            for chars, _colors, _alphas in layers
+        )
+        used_codes = np.unique(np.concatenate(codes))
+        used_codes = used_codes[
+            (used_codes != 0) & (used_codes != ord(" "))
+        ]
+        glyph_key = (self.cw, self.ch, used_codes.tobytes())
+        if glyph_key != self._glyph_key:
+            characters = tuple(chr(int(code)) for code in used_codes)
+            atlas = np.zeros(
+                (max(1, len(characters)), self.ch, self.cw),
+                dtype=np.uint8,
+            )
+            for index, char in enumerate(characters):
+                self._mask(char, 255)
+                atlas[index] = np.asarray(
+                    self.masks[char],
+                    dtype=np.uint8,
+                )
+            lookup = np.full(65536, -1, dtype=np.int16)
+            lookup[used_codes] = np.arange(
+                len(used_codes),
+                dtype=np.int16,
+            )
+            self._glyph_key = glyph_key
+            self._glyph_atlas = atlas
+            self._glyph_lookup = lookup
+        atlas = self._glyph_atlas
+        layer_chars = np.stack([
+            self._glyph_lookup[layer_codes]
+            for layer_codes in codes
+        ])
         value = bg_hex.lstrip("#")
         uniform_rgb = np.asarray((
             int(value[0:2], 16),
@@ -345,37 +385,13 @@ class CharacterSurface:
             | (int(uniform_rgb[0]) << 16)
             | 0xFF000000
         )
-        if not texts[0].strip() and not texts[1].strip():
-            characters = {
-                char for char in texts[2] if char != " "
-            }
-            atlas_ids = {
-                char: index for index, char in enumerate(sorted(characters))
-            }
-            if atlas_ids:
-                atlas = np.zeros(
-                    (len(atlas_ids), self.ch, self.cw),
-                    dtype=np.uint8,
-                )
-                for char, index in atlas_ids.items():
-                    self._mask(char, 255)
-                    atlas[index] = np.asarray(
-                        self.masks[char],
-                        dtype=np.uint8,
-                    )
-            else:
-                atlas = np.zeros((1, self.ch, self.cw), dtype=np.uint8)
-            layer_chars = np.full(grid.size, -1, dtype=np.int16)
-            for index, char in enumerate(texts[2]):
-                atlas_index = atlas_ids.get(char)
-                if atlas_index is not None:
-                    layer_chars[index] = atlas_index
+        if not np.any(layer_chars[:2] >= 0):
             _composite_single_layer(
                 canvas,
                 uniform_rgb,
                 np.asarray(grid._bg_colors, dtype=np.uint32),
                 np.asarray(grid._bg_alpha, dtype=np.uint8),
-                layer_chars,
+                layer_chars[2],
                 np.asarray(grid._colors, dtype=np.uint32),
                 np.asarray(grid._alpha, dtype=np.uint8),
                 atlas,
@@ -385,32 +401,6 @@ class CharacterSurface:
                 grid.rows,
             )
             return True
-        characters = {
-            char for text in texts for char in text if char != " "
-        }
-        atlas_ids = {
-            char: index for index, char in enumerate(sorted(characters))
-        }
-        if atlas_ids:
-            atlas = np.zeros(
-                (len(atlas_ids), self.ch, self.cw),
-                dtype=np.uint8,
-            )
-            for char, index in atlas_ids.items():
-                self._mask(char, 255)
-                atlas[index] = np.asarray(self.masks[char], dtype=np.uint8)
-        else:
-            atlas = np.zeros((1, self.ch, self.cw), dtype=np.uint8)
-        layer_chars = np.full(
-            (3, grid.size),
-            -1,
-            dtype=np.int16,
-        )
-        for layer, text in enumerate(texts):
-            for index, char in enumerate(text):
-                atlas_index = atlas_ids.get(char)
-                if atlas_index is not None:
-                    layer_chars[layer, index] = atlas_index
         layer_colors = np.stack([
             np.asarray(colors, dtype=np.uint32)
             for _chars, colors, _alphas in layers

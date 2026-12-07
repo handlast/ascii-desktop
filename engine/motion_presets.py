@@ -128,24 +128,3 @@ def flip(base_pose=None, *, axis=0, period=2.4):
         base_pose,
         [linear(("rotation", axis), math.tau / period)],
     )
-
-
-def upright_idle(
-    base_pose,
-    *,
-    sway=0.05,
-    omega=1.3,
-    head_bone=None,
-    head_turn=0.14,
-):
-    """Stable upright pose with gentle body sway and optional head look."""
-    tracks = [
-        sine(("rotation", 1), sway, omega, -0.4),
-        sine(("rotation", 2), sway * 0.55, omega * 1.3, 0.7),
-    ]
-    if head_bone:
-        tracks.extend([
-            sine(("bones", head_bone, 1), head_turn, omega * 0.8),
-            sine(("bones", head_bone, 2), head_turn * 0.45, omega * 0.6, 1.1),
-        ])
-    return motion(base_pose, tracks)

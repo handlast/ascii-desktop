@@ -15,7 +15,13 @@ except ImportError:  # pragma: no cover - environment-dependent
 import glyph_vectors
 
 
-@njit(cache=True)
+def _jit(function):
+    if njit is None:
+        return function
+    return njit(cache=True)(function)
+
+
+@_jit
 def _render_kernel(
     positions,
     normals,

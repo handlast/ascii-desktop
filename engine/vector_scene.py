@@ -16,7 +16,6 @@ from statistics import median
 import aquarium_scene
 import ascii_model
 import camera3d
-import doctor_doom
 import glyph_vectors
 import interaction_rules
 import model_fidelity
@@ -26,6 +25,11 @@ import semantic_plan
 import semantic_volume
 import world_rules
 from scenes import Scene
+
+try:
+    import doctor_doom
+except ImportError:
+    doctor_doom = None
 
 
 MODEL_PATH = (
@@ -1184,6 +1188,8 @@ class AbyssMachineAquarium(Scene):
     """Doctor Doom as a sorcerous machine in a black abyss."""
 
     def setup(self):
+        if doctor_doom is None:
+            raise RuntimeError("optional local doctor_doom module is unavailable")
         self.doom = doctor_doom.build_doctor_doom()
         self.machine = self.doom.asset
         self.shock_source = self.doom.emitter
@@ -1580,8 +1586,6 @@ class AbyssMachineAquarium(Scene):
         pose = self._pose(timestamp)
         self._paint_machine(g, pose)
         self._draw_lightning(g, timestamp, pose)
-
-
 class SemanticMagicCasterAquarium(SemanticConstructsAquarium):
     """Live preview of a semantic humanoid caster over a giant command circle."""
 
@@ -2256,4 +2260,3 @@ class MythicReefAquarium(VectorFishAquarium):
                 0,
             )
             self.world_last_cells.add((cell["x"], cell["y"]))
-

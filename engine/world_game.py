@@ -38,9 +38,9 @@ import world_boss  # noqa: E402
 import world_runtime  # noqa: E402
 
 try:
-    import gpu_vector_engine  # noqa: E402
+    import gpu_coverage  # noqa: E402
 except ImportError:
-    gpu_vector_engine = None
+    gpu_coverage = None
 
 try:
     from numba import njit  # noqa: E402
@@ -447,6 +447,8 @@ def _raster_cloud(
     for index in range(len(positions)):
         if not active[index]:
             continue
+        if alphas[index] == 0:
+            continue
         relative_x = positions[index, 0] + offsets[index, 0] - eye[0]
         relative_y = positions[index, 1] + offsets[index, 1] - eye[1]
         relative_z = positions[index, 2] + offsets[index, 2] - eye[2]
@@ -518,10 +520,143 @@ if njit is not None:
     _raster_cloud = njit(cache=True, nogil=True)(_raster_cloud)
 
 
+def _apply_postprocess_kernel(
+    background,
+    glyphs,
+    alpha,
+    chars,
+    haze,
+    vignette,
+    columns,
+    rows,
+):
+    for index in range(len(background)):
+        x = index % columns
+        y = index // columns
+        glow_red = 0.0
+        glow_green = 0.0
+        glow_blue = 0.0
+        for offset_y in range(-1, 2):
+            neighbor_y = y + offset_y
+            if neighbor_y < 0 or neighbor_y >= rows:
+                continue
+            for offset_x in range(-1, 2):
+                neighbor_x = x + offset_x
+                if neighbor_x < 0 or neighbor_x >= columns:
+                    continue
+                neighbor = neighbor_y * columns + neighbor_x
+                if alpha[neighbor] == 0:
+                    continue
+                glyph = glyphs[neighbor]
+                red = float(glyph & 255)
+                green = float((glyph >> 8) & 255)
+                blue = float((glyph >> 16) & 255)
+                maximum = max(red, max(green, blue))
+                minimum = min(red, min(green, blue))
+                char = chars[neighbor]
+                if (
+                    maximum <= 128.0
+                    or maximum - minimum <= 24.0
+                    or char == 46
+                    or char == 39
+                    or (
+                        neighbor_y < rows * 0.22
+                        and (char == 64 or char == 42 or char == 45)
+                    )
+                ):
+                    continue
+                glow_red = max(glow_red, red * 0.22)
+                glow_green = max(glow_green, green * 0.22)
+                glow_blue = max(glow_blue, blue * 0.22)
+
+        color = background[index]
+        red = (
+            float(color & 255)
+            + haze[y] * 4.0
+            + glow_red * 0.30
+        ) * vignette[index]
+        green = (
+            float((color >> 8) & 255)
+            + haze[y] * 9.0
+            + glow_green * 0.30
+        ) * vignette[index]
+        blue = (
+            float((color >> 16) & 255)
+            + haze[y] * 7.0
+            + glow_blue * 0.30
+        ) * vignette[index]
+        red = min(255.0, max(0.0, red))
+        green = min(255.0, max(0.0, green))
+        blue = min(255.0, max(0.0, blue))
+        background[index] = (
+            np.uint32(round(red))
+            | (np.uint32(round(green)) << 8)
+            | (np.uint32(round(blue)) << 16)
+        )
+
+
+_POSTPROCESS_COMPILED = njit is not None
+if _POSTPROCESS_COMPILED:
+    _apply_postprocess_kernel = njit(
+        cache=True,
+        nogil=True,
+    )(_apply_postprocess_kernel)
+
+
+def _apply_postprocess_numpy(
+    background,
+    glyphs,
+    alpha,
+    chars,
+    haze,
+    vignette,
+    columns,
+    rows,
+):
+    shape = (rows, columns)
+    glyph_values = glyphs.reshape(shape)
+    glyph_rgb = np.stack((
+        glyph_values & 255,
+        (glyph_values >> 8) & 255,
+        (glyph_values >> 16) & 255,
+    ), axis=2).astype(np.float32)
+    char_values = chars.reshape(shape)
+    alpha_values = alpha.reshape(shape)
+    bright = (
+        (alpha_values > 0)
+        & (glyph_rgb.max(axis=2) > 128)
+        & (
+            glyph_rgb.max(axis=2) - glyph_rgb.min(axis=2) > 24
+        )
+        & (char_values != 46)
+        & (char_values != 39)
+    )
+    signal = glyph_rgb * (bright[..., None] * 0.22)
+    glow = np.zeros_like(signal)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            glow = np.maximum(glow, np.roll(signal, (dy, dx), axis=(0, 1)))
+
+    colors = background.reshape(shape)
+    red = (colors & 255).astype(np.float32)
+    green = ((colors >> 8) & 255).astype(np.float32)
+    blue = ((colors >> 16) & 255).astype(np.float32)
+    scale = vignette.reshape(shape)
+    red = (red + haze[:, None] * 4.0 + glow[..., 0] * 0.30) * scale
+    green = (green + haze[:, None] * 9.0 + glow[..., 1] * 0.30) * scale
+    blue = (blue + haze[:, None] * 7.0 + glow[..., 2] * 0.30) * scale
+    packed = (
+        np.clip(red, 0, 255).astype(np.uint32)
+        | (np.clip(green, 0, 255).astype(np.uint32) << 8)
+        | (np.clip(blue, 0, 255).astype(np.uint32) << 16)
+    )
+    background[:] = packed.ravel()
+
+
 class CoverageRasterizer:
     """Rasterize the authored glyph surfaces into perspective-sized cell coverage."""
 
-    def __init__(self, entity):
+    def __init__(self, entity, *, gpu=False):
         self.entity = entity
         (
             self.positions,
@@ -533,6 +668,14 @@ class CoverageRasterizer:
             self.part_ids,
         ) = self._glyph_arrays(entity)
         self.active = np.ones(len(entity.glyphs), dtype=np.bool_)
+        self.static_revision = 0
+        self.gpu = None
+        self.gpu_requested = bool(gpu)
+        self.gpu_error = None
+        if self.gpu_requested:
+            available, reason = gpu_coverage.availability()
+            if not available:
+                raise RuntimeError(f"GPU 光栅后端不可用: {reason}")
 
     @staticmethod
     def _glyph_arrays(entity):
@@ -607,11 +750,43 @@ class CoverageRasterizer:
             self.active,
             np.ones(len(entity.glyphs), dtype=np.bool_),
         ))
+        self.static_revision += 1
         return start
 
     def render(self, camera, columns, rows, cell_aspect):
         eye, forward, right, camera_up = camera.basis()
         focal = rows * cell_aspect / (2.0 * math.tan(camera.fov_y * 0.5))
+        if (
+            self.gpu_requested
+            and self.gpu is None
+            and self.gpu_error is None
+        ):
+            self.gpu = gpu_coverage.GpuCoverageRasterizer(columns, rows)
+        if self.gpu is not None:
+            try:
+                return self.gpu.render(
+                    self.positions,
+                    self.active,
+                    self.offsets,
+                    self.colors,
+                    self.alphas,
+                    self.char_codes,
+                    self.coverage,
+                    self.part_ids,
+                    eye,
+                    forward,
+                    right,
+                    camera_up,
+                    focal,
+                    cell_aspect,
+                    camera.near,
+                    camera.far,
+                    static_revision=self.static_revision,
+                )
+            except Exception as error:
+                self.gpu_error = str(error)
+                self.gpu.close()
+                self.gpu = None
         return _raster_cloud(
             self.positions,
             self.active,
@@ -632,6 +807,11 @@ class CoverageRasterizer:
             float(camera.near),
             float(camera.far),
         )
+
+    def close(self):
+        if self.gpu is not None:
+            self.gpu.close()
+            self.gpu = None
 
 
 @dataclass(frozen=True)
@@ -1470,134 +1650,6 @@ class SpatialSlashWave:
     hit_count: int = 0
 
 
-class SpatialSlashSystem:
-    SPEED = 110.0
-    MAX_WAVES = 6
-    MAX_HITS = 3
-
-    def __init__(self, entity, rasterizer, cut_manager):
-        self.entity = entity
-        self.rasterizer = rasterizer
-        self.cut_manager = cut_manager
-        self.waves = []
-
-    def reset(self):
-        self.waves.clear()
-
-    def fire(self, camera, pointer_distance):
-        if self.rasterizer is None:
-            return "Spatial slash is unavailable in this renderer."
-        eye, forward, right, _up = camera.basis()
-        half_width = 0.45 + min(2.15, max(0.0, pointer_distance) / 140.0)
-        if len(self.waves) >= self.MAX_WAVES:
-            self.waves.pop(0)
-        self.waves.append(SpatialSlashWave(
-            origin=eye,
-            direction=forward,
-            right=right,
-            half_width=half_width,
-        ))
-        return (
-            f"Space slash launched: width {half_width * 2:.1f}, "
-            f"path {pointer_distance:.0f}px."
-        )
-
-    def _emit_hits(self, wave, start_distance, end_distance):
-        positions = self.rasterizer.positions
-        base_mask = np.arange(len(positions)) < len(self.entity.glyphs)
-        relative = positions - np.asarray(wave.origin, dtype=np.float32)
-        direction = np.asarray(wave.direction, dtype=np.float32)
-        along = relative @ direction
-        lateral_squared = np.sum(relative * relative, axis=1) - along * along
-        hitting = np.flatnonzero(
-            self.rasterizer.active
-            & base_mask
-            & (along >= start_distance)
-            & (along <= end_distance)
-            & (lateral_squared <= wave.half_width * wave.half_width)
-        )
-        groups = {}
-        for index in hitting.tolist():
-            part = self.entity.glyphs[index].part
-            if part in SLASH_IMMUNE_PARTS:
-                continue
-            groups.setdefault(_cut_group(part), []).append(index)
-        ordered_groups = sorted(
-            groups.items(),
-            key=lambda item: min(along[index] for index in item[1]),
-        )
-        for group, indexes in ordered_groups:
-            if wave.hit_count >= self.MAX_HITS:
-                break
-            bucket = int((start_distance + end_distance) * 0.5 // 12.0)
-            key = (group, bucket)
-            if key in wave.fired_keys:
-                continue
-            wave.fired_keys.add(key)
-            source = min(
-                indexes,
-                key=lambda index: along[index],
-            )
-            result = self.cut_manager.cut(
-                source,
-                allow_overlap=True,
-                extra_radius=wave.half_width * 0.4,
-            )
-            if result.startswith("Spatial cut opened"):
-                wave.hit_count += 1
-
-    def update(self, dt):
-        if self.rasterizer is None:
-            return
-        completed = []
-        for wave in self.waves:
-            start = wave.distance
-            end = min(wave.max_distance, start + self.SPEED * dt)
-            if end > start:
-                self._emit_hits(wave, start, end)
-                wave.distance = end
-            if wave.distance >= wave.max_distance:
-                completed.append(wave)
-        for wave in completed:
-            self.waves.remove(wave)
-
-    def draw(self, game):
-        for wave in self.waves:
-            for trail, dim in ((0.0, False), (4.0, True), (8.0, True)):
-                distance = wave.distance - trail
-                if distance <= 0:
-                    continue
-                left = tuple(
-                    wave.origin[index]
-                    + wave.direction[index] * distance
-                    - wave.right[index] * wave.half_width
-                    for index in range(3)
-                )
-                right = tuple(
-                    wave.origin[index]
-                    + wave.direction[index] * distance
-                    + wave.right[index] * wave.half_width
-                    for index in range(3)
-                )
-                left_projected = game._project_world(left)
-                right_projected = game._project_world(right)
-                if left_projected is None or right_projected is None:
-                    continue
-                x0, y0, _ = left_projected
-                x1, y1, _ = right_projected
-                samples = max(2, int(math.hypot(x1 - x0, y1 - y0)))
-                color = "#b9fff0" if (not dim and not trail) else "#365f5b"
-                for sample in range(samples + 1):
-                    ratio = sample / samples
-                    x = int(round(x0 + (x1 - x0) * ratio))
-                    y = int(round(y0 + (y1 - y0) * ratio))
-                    if 0 <= x < game.columns and 0 <= y < game.rows:
-                        game.grid.put_color(
-                            x,
-                            y,
-                            "/" if sample % 3 == 0 else "=",
-                            game.grid._resolve_color(color),
-                        )
 
 
 PLANAR_SLASH_IMMUNE_PARTS = SLASH_IMMUNE_PARTS | {
@@ -3443,7 +3495,21 @@ class MonsterRoster:
             indexes = np.asarray(actor.glyph_indexes, dtype=np.intp)
             if not len(indexes):
                 continue
-            points = self.rasterizer.positions[indexes] + self.rasterizer.offsets[indexes]
+            if self.rasterizer is None:
+                base_count = len(self.entity.glyphs)
+                if np.any(indexes >= base_count):
+                    continue
+                points = np.asarray([
+                    self.entity.glyphs[int(index)].position
+                    for index in indexes
+                ], dtype=np.float32)
+                active = np.ones(len(indexes), dtype=np.bool_)
+            else:
+                points = (
+                    self.rasterizer.positions[indexes]
+                    + self.rasterizer.offsets[indexes]
+                )
+                active = self.rasterizer.active[indexes]
             center = np.mean(points, axis=0)
             coarse_radius = float(np.max(np.linalg.norm(points - center, axis=1)))
             if not any(
@@ -3463,7 +3529,7 @@ class MonsterRoster:
                     end,
                 )
                 crossed |= distances <= radius_squared
-            crossed &= self.rasterizer.active[indexes]
+            crossed &= active
             local_indexes = np.flatnonzero(crossed)
             if not len(local_indexes):
                 continue
@@ -3636,6 +3702,24 @@ class WorldGame:
         self.left_composite = None
         self.right_composite = None
         self.grid = aquarium_scene.CompactGrid(columns, rows)
+        self._screen_y, self._screen_x = np.indices(
+            (rows, columns),
+            dtype=np.float32,
+        )
+        normalized_x = (
+            self._screen_x + 0.5 - columns * 0.5
+        ) / max(1.0, columns * 0.5)
+        normalized_y = (
+            self._screen_y + 0.5 - rows * 0.5
+        ) / max(1.0, rows * 0.5)
+        self._vignette = np.clip(
+            1.0 - 0.16 * (
+                normalized_x * normalized_x
+                + normalized_y * normalized_y
+            ),
+            0.72,
+            1.0,
+        ).astype(np.float32).ravel()
         start_x, start_z = self.world.start
         start_y = self.collision.ground_height(start_x, start_z)
         self.camera = FlyCamera(
@@ -3645,39 +3729,37 @@ class WorldGame:
         )
         self.poses = {}
         self.backend_requested = backend
-        self.engine = None
         self.rasterizer = None
         self.backend = "cpu"
         self.backend_detail = ""
-        if backend in ("auto", "raster") and njit is not None:
+        if backend in ("auto", "gpu") and gpu_coverage is not None:
+            available, reason = gpu_coverage.availability()
+            if available and (backend == "gpu" or njit is None):
+                self.rasterizer = CoverageRasterizer(
+                    self.world.entity,
+                    gpu=True,
+                )
+                self.backend = "gpu"
+                self.backend_detail = "dynamic OpenGL coverage raster"
+            elif backend == "gpu":
+                raise RuntimeError(f"GPU 后端不可用: {reason}")
+        if self.rasterizer is None and backend in ("auto", "raster") and njit is not None:
             self.rasterizer = CoverageRasterizer(self.world.entity)
             self.backend = "raster"
             self.backend_detail = "distance-scaled cell coverage, Numba z-buffer"
         elif backend == "raster":
             raise RuntimeError("光栅后端不可用: 缺少 numba")
-        elif backend in ("auto", "gpu") and gpu_vector_engine is not None:
-            available, reason = gpu_vector_engine.availability()
-            if available:
-                self.engine = gpu_vector_engine.GpuVectorEngine(
-                    columns,
-                    rows,
-                    coverage="source",
-                    temporal_smoothing=0.0,
-                    glyph_hold_frames=1,
-                    component_hold_frames=1,
-                )
-                self.engine.prepare((self.world.entity,))
-                self.backend = "gpu"
-                self.backend_detail = "OpenGL glyph batch"
-            elif backend == "gpu":
-                raise RuntimeError(f"GPU 后端不可用: {reason}")
-            else:
-                self.backend_detail = reason
-        if self.engine is None and self.rasterizer is None:
+        if backend == "gpu" and self.rasterizer is None:
+            raise RuntimeError("GPU 后端不可用: 缺少 moderngl")
+        if self.rasterizer is None:
             self.backend = "cpu"
             if self.backend_detail:
                 self.backend_detail += "; "
-            self.backend_detail += "NumPy/Numba glyph batch"
+            self.backend_detail += (
+                "NumPy glyph batch"
+                if njit is None
+                else "NumPy/Numba glyph batch"
+            )
         self.damage_effect = DataDamageEffect(
             self.world.destructible,
             self.world.entity,
@@ -3834,9 +3916,8 @@ class WorldGame:
         world_runtime.atomic_write_json(self.save_path, self.save)
 
     def close(self):
-        if self.engine is not None:
-            self.engine.close()
-            self.engine = None
+        if self.rasterizer is not None:
+            self.rasterizer.close()
 
     def look(self, delta_yaw, delta_pitch):
         if self.mode in ("won", "dead"):
@@ -3910,6 +3991,11 @@ class WorldGame:
         self._set_message("Game control opened.")
 
     def trigger_damage(self):
+        if self.rasterizer is None:
+            self._set_message(
+                "Data fracture requires the Numba raster or GPU backend."
+            )
+            return
         result = self.damage_effect.trigger(
             self.rasterizer,
             self.camera.position,
@@ -3972,10 +4058,22 @@ class WorldGame:
                 ),
             )
             self.effect_engine.apply(commands, {actor.identifier: actor})
-            hit_positions = (
-                self.rasterizer.positions[list(hit.glyph_indexes)]
-                + self.rasterizer.offsets[list(hit.glyph_indexes)]
-            )
+            if self.rasterizer is None:
+                hit_positions = np.asarray([
+                    self.world.entity.glyphs[int(index)].position
+                    for index in hit.glyph_indexes
+                    if int(index) < len(self.world.entity.glyphs)
+                ], dtype=np.float32)
+            else:
+                hit_positions = (
+                    self.rasterizer.positions[list(hit.glyph_indexes)]
+                    + self.rasterizer.offsets[list(hit.glyph_indexes)]
+                )
+            if not len(hit_positions):
+                hit_positions = np.asarray(
+                    (self.camera.position,),
+                    dtype=np.float32,
+                )
             impact_point = tuple(
                 float(value)
                 for value in np.mean(hit_positions, axis=0)
@@ -4001,7 +4099,7 @@ class WorldGame:
                 else:
                     cut_strength = 0.42
                 self.boss_controller.flash = 0.22
-            if cut_parts:
+            if cut_parts and self.rasterizer is not None:
                 self.roster.cut_hit(
                     ActorSlashHit(
                         actor,
@@ -4584,21 +4682,88 @@ class WorldGame:
         self._set_message("The monument calls the colossus back to the ring.")
 
     def _draw_sky(self):
-        horizon = (
+        horizon = float(
             self.rows * 0.5
             + math.tan(self.camera.pitch) * self.rows * 1.05
         )
-        for y in range(max(0, min(self.rows, int(horizon) + 1))):
-            vertical = y / max(1.0, horizon)
-            if y > horizon - 8:
-                color = "#c78069"
-            elif vertical > 0.55:
-                color = "#597f9e"
-            else:
-                color = "#142d49"
-            for x in range(self.columns):
-                if (x * 17 + y * 31 + int(self.elapsed * 0.3)) % 19 == 0:
-                    self.grid.put(x, y, "'" if y < horizon * 0.45 else ".", color)
+        rows = np.arange(self.rows, dtype=np.float32)[:, None]
+        vertical = np.clip(
+            (rows + 0.5) / max(1.0, horizon),
+            0.0,
+            1.0,
+        )
+        top = np.asarray((4, 14, 31), dtype=np.float32)
+        middle = np.asarray((22, 54, 78), dtype=np.float32)
+        warm = np.asarray((129, 82, 72), dtype=np.float32)
+        upper = np.clip(vertical / 0.58, 0.0, 1.0)
+        lower = np.clip((vertical - 0.58) / 0.42, 0.0, 1.0)
+        sky_rgb = (
+            top[None, :] * (1.0 - upper)
+            + middle[None, :] * upper
+        ) * (1.0 - lower)
+        sky_rgb += warm[None, :] * lower
+        glow = np.exp(
+            -0.5 * ((rows + 0.5 - horizon) / max(4.0, self.rows * 0.11)) ** 2
+        )
+        sky_rgb = np.clip(
+            sky_rgb + glow * np.asarray((48, 20, 5), dtype=np.float32),
+            0,
+            255,
+        ).astype(np.uint32)
+        packed = (
+            sky_rgb[:, 0]
+            | (sky_rgb[:, 1] << 8)
+            | (sky_rgb[:, 2] << 16)
+        )
+        background = np.repeat(packed[:, None], self.columns, axis=1)
+        self.grid._bg_colors = array("I")
+        self.grid._bg_colors.frombytes(background.astype("<u4").tobytes())
+        self.grid._bg_alpha = bytearray(b"\xff" * self.grid.size)
+
+        ys = self._screen_y
+        xs = self._screen_x
+        phase = int(self.elapsed * 2.0)
+        star_hash = (
+            xs.astype(np.uint32) * 17
+            + ys.astype(np.uint32) * 31
+            + phase
+        )
+        star_mask = (star_hash % 23 == 0) & (ys < horizon * 0.88)
+        if np.any(star_mask):
+            chars = np.frombuffer(
+                self.grid._chars,
+                dtype="<u2",
+            ).copy()
+            colors = np.frombuffer(
+                self.grid._colors,
+                dtype="<u4",
+            ).copy()
+            alphas = np.frombuffer(
+                self.grid._alpha,
+                dtype=np.uint8,
+            ).copy()
+            flat_mask = star_mask.ravel()
+            faint = (star_hash % 3 == 0).ravel()
+            chars[flat_mask] = np.where(
+                faint[flat_mask],
+                ord("'"),
+                ord("."),
+            ).astype("<u2")
+            colors[flat_mask] = np.where(
+                faint[flat_mask],
+                0x00536A7D,
+                0x0081919B,
+            ).astype("<u4")
+            alphas[flat_mask] = np.where(
+                faint[flat_mask],
+                150,
+                220,
+            ).astype(np.uint8)
+            self.grid._chars = array("u")
+            self.grid._chars.frombytes(chars.tobytes())
+            self.grid._colors = array("I")
+            self.grid._colors.frombytes(colors.tobytes())
+            self.grid._alpha = bytearray(alphas.tobytes())
         self._draw_sun()
 
     def _project_world(self, point):
@@ -4617,6 +4782,41 @@ class WorldGame:
         if not (-8 <= x < self.columns + 8 and -5 <= y < self.rows + 5):
             return
         radius = max(2, int(self.rows * 0.046))
+        glow_radius = radius * 2
+        left = max(0, int(x) - glow_radius)
+        right = min(self.columns, int(x) + glow_radius + 1)
+        top = max(0, int(y) - glow_radius)
+        bottom = min(self.rows, int(y) + glow_radius + 1)
+        if left < right and top < bottom:
+            background = np.frombuffer(
+                self.grid._bg_colors,
+                dtype="<u4",
+            ).reshape(self.rows, self.columns)
+            glow_y, glow_x = np.indices(
+                (bottom - top, right - left),
+                dtype=np.float32,
+            )
+            distance = np.hypot(
+                glow_x + left + 0.5 - x,
+                (glow_y + top + 0.5 - y) * 1.8,
+            )
+            strength = np.clip(
+                1.0 - distance / max(1.0, glow_radius),
+                0.0,
+                1.0,
+            ) ** 1.65
+            region = background[top:bottom, left:right]
+            red = (region & 255).astype(np.float32)
+            green = ((region >> 8) & 255).astype(np.float32)
+            blue = ((region >> 16) & 255).astype(np.float32)
+            red += strength * 92.0
+            green += strength * 46.0
+            blue += strength * 12.0
+            background[top:bottom, left:right] = (
+                np.clip(red, 0, 255).astype(np.uint32)
+                | (np.clip(green, 0, 255).astype(np.uint32) << 8)
+                | (np.clip(blue, 0, 255).astype(np.uint32) << 16)
+            )
         for py in range(int(y) - radius * 2, int(y) + radius * 2 + 1):
             for px in range(int(x) - radius * 2, int(x) + radius * 2 + 1):
                 distance = math.hypot(px - x, (py - y) * 1.8)
@@ -4646,13 +4846,6 @@ class WorldGame:
             )
 
     def _render_batch(self):
-        if self.engine is not None:
-            frame = self.engine.render(
-                self.poses,
-                camera=self.camera,
-                cell_batch=True,
-            )
-            return frame.cell_batch, self.engine.glyph_chars, frame.elapsed_ms
         render = glyph_vectors.render_frame(
             (self.world.entity, *self.roster.scene_entities),
             self.poses,
@@ -4705,8 +4898,14 @@ class WorldGame:
             self.cell_aspect,
         )
         visible = np.flatnonzero(depth > -1.0e29)
-        background_colors = np.zeros(self.columns * self.rows, dtype=np.uint32)
-        background_alpha = np.zeros(self.columns * self.rows, dtype=np.uint8)
+        background_colors = np.frombuffer(
+            self.grid._bg_colors,
+            dtype="<u4",
+        ).copy()
+        background_alpha = np.frombuffer(
+            self.grid._bg_alpha,
+            dtype=np.uint8,
+        ).copy()
         if len(visible):
             xs = visible % self.columns
             ys = visible // self.columns
@@ -4745,6 +4944,44 @@ class WorldGame:
                 ).astype(np.uint32)
                 background_colors[base_indexes] = red | (green << 8) | (blue << 16)
                 background_alpha[base_indexes] = 255
+
+            solid = (depth > -1.0e29).reshape(self.rows, self.columns)
+            part_grid = parts.reshape(self.rows, self.columns)
+            boss_mask = np.isin(
+                part_grid,
+                np.asarray([
+                    value
+                    for name, value in PART_IDS.items()
+                    if name.startswith("boss-")
+                ], dtype=np.uint8),
+            )
+            boundary = np.zeros_like(solid)
+            for offset_y, offset_x in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                neighbor_solid = np.roll(solid, (offset_y, offset_x), axis=(0, 1))
+                neighbor_parts = np.roll(
+                    part_grid,
+                    (offset_y, offset_x),
+                    axis=(0, 1),
+                )
+                boundary |= ~neighbor_solid | (neighbor_parts != part_grid)
+            rim = np.flatnonzero((boss_mask & boundary).ravel())
+            if len(rim):
+                rim_colors = background_colors[rim]
+                rim_red = np.minimum(
+                    255,
+                    (rim_colors & 255).astype(np.uint32) * 118 // 100 + 8,
+                )
+                rim_green = np.minimum(
+                    255,
+                    ((rim_colors >> 8) & 255).astype(np.uint32) * 114 // 100 + 6,
+                )
+                rim_blue = np.minimum(
+                    255,
+                    ((rim_colors >> 16) & 255).astype(np.uint32) * 108 // 100 + 4,
+                )
+                background_colors[rim] = (
+                    rim_red | (rim_green << 8) | (rim_blue << 16)
+                )
 
             density_lookup = np.asarray(
                 [DETAIL_DENSITY.get(name, 0.65) for name in PART_NAMES],
@@ -5116,7 +5353,58 @@ class WorldGame:
         self.grid._bg_colors.frombytes(bg_colors.tobytes())
         self.grid._bg_alpha = bytearray(bg_alpha.tobytes())
 
+    def _apply_cinematic_postprocess(self):
+        rows = np.arange(self.rows, dtype=np.float32)
+        horizon = (
+            self.rows * 0.5
+            + math.tan(self.camera.pitch) * self.rows * 1.05
+        )
+        haze = np.exp(
+            -0.5
+            * ((rows + 0.5 - horizon) / max(5.0, self.rows * 0.09)) ** 2
+        ).astype(np.float32)
+        background = np.frombuffer(self.grid._bg_colors, dtype="<u4")
+        glyphs = np.frombuffer(self.grid._colors, dtype="<u4")
+        alpha = np.frombuffer(self.grid._alpha, dtype=np.uint8)
+        chars = np.frombuffer(self.grid._chars, dtype="<u2")
+        if _POSTPROCESS_COMPILED:
+            _apply_postprocess_kernel(
+                background,
+                glyphs,
+                alpha,
+                chars,
+                haze,
+                self._vignette,
+                self.columns,
+                self.rows,
+            )
+        else:
+            _apply_postprocess_numpy(
+                background,
+                glyphs,
+                alpha,
+                chars,
+                haze,
+                self._vignette,
+                self.columns,
+                self.rows,
+            )
+
+
     def _draw_hud(self, fps):
+        hud_rows = self.rows - 5
+        background = np.frombuffer(
+            self.grid._bg_colors,
+            dtype="<u4",
+        ).reshape(self.rows, self.columns)
+        hue = 0x000B1720
+        for row in range(hud_rows, self.rows):
+            background[row, :] = hue
+        alpha = np.frombuffer(
+            self.grid._bg_alpha,
+            dtype=np.uint8,
+        ).reshape(self.rows, self.columns)
+        alpha[hud_rows:, :] = 225
         if self.challenge_active:
             boss = self.world.boss
             if boss.armor_intact:
@@ -5306,6 +5594,9 @@ class WorldGame:
         self._draw_sky()
         if self.rasterizer is not None:
             self._compose_raster()
+            if self.backend == "gpu" and self.rasterizer.gpu_error:
+                self.backend = "raster-fallback"
+                self.backend_detail = self.rasterizer.gpu_error
         else:
             batch, glyph_chars, engine_ms = self._render_batch()
             self._compose_batch(batch, glyph_chars)
@@ -5323,6 +5614,7 @@ class WorldGame:
         self._draw_shockwaves()
         self._draw_battle_bindings()
         self._draw_vector_control_fields()
+        self._apply_cinematic_postprocess()
         self.last_fps = fps
         self._draw_hud(fps)
         return self.grid
@@ -5640,6 +5932,8 @@ def _key_down(vk):
 
 
 def run_window(args):
+    fps_limit = max(0.0, float(args.fps_limit))
+    frame_budget = 1.0 / fps_limit if fps_limit else 0.0
     desktop.set_dpi_aware()
     monitors = desktop.list_monitors()
     monitor = next(
@@ -5701,7 +5995,7 @@ def run_window(args):
             if deadline is not None and now >= deadline:
                 break
             if previous_loop_started is None:
-                dt = 1.0 / TARGET_FPS
+                dt = frame_budget or 1.0 / TARGET_FPS
             else:
                 interval = max(1e-6, now - previous_loop_started)
                 loop_times.append(interval)
@@ -5808,7 +6102,7 @@ def run_window(args):
                 slash_camera = None
             frame_times.append(max(1e-6, time.perf_counter() - frame_started))
             frame_times = frame_times[-120:]
-            sleep_time = max(0.0, 1.0 / TARGET_FPS - frame_times[-1])
+            sleep_time = max(0.0, frame_budget - frame_times[-1])
             if sleep_time:
                 time.sleep(sleep_time)
     finally:
@@ -5821,6 +6115,7 @@ def run_window(args):
                 "paint_ms": round(statistics.median(paint_times), 3),
                 "frame_ms": round(statistics.median(loop_times) * 1000, 3),
                 "fps": round(statistics.mean(1.0 / value for value in loop_times), 2),
+                "fps_limit": fps_limit,
                 "frames": len(frame_times),
             }, ensure_ascii=False))
 
@@ -5848,6 +6143,12 @@ def main(argv=None):
     parser.add_argument("--benchmark-frames", type=int)
     parser.add_argument("--size", nargs=2, type=int, default=(254, 70))
     parser.add_argument("--seconds", type=float)
+    parser.add_argument(
+        "--fps-limit",
+        type=float,
+        default=0.0,
+        help="0 renders at the machine limit; positive values cap FPS",
+    )
     parser.add_argument("--hidden", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.preview_dir is not None:

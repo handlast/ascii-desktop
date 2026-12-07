@@ -27,22 +27,21 @@ class ControlPanelTest(unittest.TestCase):
         import runpy
 
         app = runpy.run_path(os.path.join(HERE, "ascii_wallpaper.pyw"), run_name="wallpaper_test")
+        expected = {
+            "shark", "semantic", "diversity", "school", "constructs",
+            "magic", "magic-caster", "interaction-lab",
+            "mythic", "ascll",
+        }
+        if app["vector_scene"].doctor_doom is not None:
+            expected.add("abyss-machine")
         self.assertEqual(
             set(app["ALL_SCENES"]),
-            {
-                "shark", "semantic", "diversity", "school", "constructs",
-                "magic", "abyss-machine", "magic-caster", "interaction-lab",
-                "mythic", "ascll",
-            },
+            expected,
         )
         self.assertEqual(app["THEMES"]["aquarium"]["bg"], "#071820")
         self.assertEqual(
             set(app["scenes"].SCENES),
-            {
-                "shark", "semantic", "diversity", "school", "constructs",
-                "magic", "abyss-machine", "magic-caster", "interaction-lab",
-                "mythic", "ascll",
-            },
+            expected,
         )
         self.assertEqual(set(app["light_scenes"].SCENES), {"ascll"})
         self.assertEqual(set(control_panel.SCENE_LABELS), {"shark", "ascll"})

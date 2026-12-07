@@ -15,6 +15,8 @@ import vector_scene  # noqa: E402
 
 class VectorSceneTest(unittest.TestCase):
     def test_abyss_machine_scene_draws_machine_and_flickering_lightning(self):
+        if vector_scene.doctor_doom is None:
+            self.skipTest("optional local doctor_doom module is unavailable")
         scene = vector_scene.AbyssMachineAquarium(
             240, 72, random.Random(22), 2.1
         )
@@ -40,6 +42,8 @@ class VectorSceneTest(unittest.TestCase):
         self.assertTrue(any(char in first_text for char in ("-", "|", "/", "\\")))
 
     def test_abyss_machine_uses_gpu_detail_when_available(self):
+        if vector_scene.doctor_doom is None:
+            self.skipTest("optional local doctor_doom module is unavailable")
         try:
             import gpu_vector_engine
         except ImportError as error:
@@ -61,6 +65,8 @@ class VectorSceneTest(unittest.TestCase):
             scene.close()
 
     def test_abyss_machine_uses_perspective_camera_depth(self):
+        if vector_scene.doctor_doom is None:
+            self.skipTest("optional local doctor_doom module is unavailable")
         scene = vector_scene.AbyssMachineAquarium(
             200, 64, random.Random(24), 2.0
         )
@@ -123,6 +129,8 @@ class VectorSceneTest(unittest.TestCase):
         self.assertFalse(scene.handle_click(0, 0, 1.0))
 
     def test_colossal_vector_uses_silhouette_depth_and_normals(self):
+        if not vector_scene.MODEL_PATH.exists():
+            self.skipTest("optional colossal-squid draft is not checked in")
         entity, width, height = vector_scene.build_colossal_entity()
         self.assertEqual((width, height), (184, 64))
         self.assertGreater(len(entity.glyphs), 500)
@@ -205,6 +213,8 @@ class VectorSceneTest(unittest.TestCase):
             self.assertGreater(max(columns) - min(columns), 150)
 
     def test_wallpaper_baseline_does_not_select_the_anatomy_candidate(self):
+        if not vector_scene.MODEL_PATH.exists():
+            self.skipTest("optional colossal-squid draft is not checked in")
         expected, _, _ = vector_scene.build_colossal_entity()
         with patch.object(aquarium_scene, "RELEASE_BASELINE", True):
             for scene_type in (vector_scene.ColossalAquarium, vector_scene.ColossalSquidScene):

@@ -84,6 +84,22 @@ class WorldGenerationTest(unittest.TestCase):
         )
         self.assertTrue(all(glyph.part for glyph in self.world.entity.glyphs))
 
+    def test_sky_background_has_a_depth_cued_gradient(self):
+        game = world_game.WorldGame(120, 40, backend="raster")
+        try:
+            grid = game.render()
+            colors = np.frombuffer(grid._bg_colors, dtype="<u4").reshape(
+                grid.rows,
+                grid.cols,
+            )
+            self.assertGreater(len(np.unique(colors[:, 0])), 6)
+            self.assertNotEqual(int(colors[0, 0]), int(colors[grid.rows // 2, 0]))
+            self.assertTrue(
+                np.all(np.frombuffer(grid._bg_alpha, dtype=np.uint8) > 0)
+            )
+        finally:
+            game.close()
+
     def test_game_can_collect_all_fires_and_win(self):
         game = world_game.WorldGame(96, 32, backend="cpu")
         try:
@@ -104,6 +120,31 @@ class WorldGenerationTest(unittest.TestCase):
             game.player_y = world_game.ground_height(game.player_x, game.player_z)
             game.update(1 / 60)
             self.assertEqual(game.mode, "won")
+        finally:
+            game.close()
+
+    def test_cpu_fallback_keeps_normal_slash_collision(self):
+        game = world_game.WorldGame(96, 32, backend="cpu")
+        try:
+            actor = game.roster.actors["sunfall-colossus"]
+            positions = np.asarray([
+                game.world.entity.glyphs[int(index)].position
+                for index in actor.glyph_indexes
+            ], dtype=np.float32)
+            center = positions.mean(axis=0)
+            curve = world_game.skill_effects.SpatialCurve(
+                points=(
+                    tuple(center - np.asarray((5.0, 0.0, 0.0))),
+                    tuple(center + np.asarray((5.0, 0.0, 0.0))),
+                ),
+                segment_lengths=(10.0,),
+                path_distance=10.0,
+            )
+            hits = game.roster.hit_curve(curve, half_width=2.0)
+            self.assertTrue(any(hit.actor is actor for hit in hits))
+            before = actor.hp
+            game._apply_slash_hits(curve, hits)
+            self.assertLess(actor.hp, before)
         finally:
             game.close()
 

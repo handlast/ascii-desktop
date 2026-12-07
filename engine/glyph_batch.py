@@ -18,6 +18,9 @@ try:
     import glyph_numba
 except ImportError:  # pragma: no cover - environment-dependent
     glyph_numba = None
+else:
+    if glyph_numba.njit is None:
+        glyph_numba = None
 
 
 @dataclass(frozen=True)

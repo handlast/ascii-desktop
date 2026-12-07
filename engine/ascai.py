@@ -74,14 +74,6 @@ def _entity_id(item, next_id):
     return item["_ascai_id"]
 
 
-def _entity_dimensions(item):
-    if item.get("authored"):
-        width = round(item["authored"]["width"] * item["scale"])
-        height = round(item["authored"]["height"] * item["scale"])
-        return max(1, width), max(1, height)
-    width = max(1, round(max(map(len, item["pattern"])) * item["scale"]))
-    height = max(1, round(len(item["pattern"]) * item["scale"]))
-    return width, height
 
 
 def _screen_position(scene, item, timestamp):

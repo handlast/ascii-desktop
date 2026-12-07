@@ -7,10 +7,18 @@ effects and HUD text through one glyph-vector scene:
 
 1. `build_world()` emits procedural terrain, the eastern stone ring, the colossus
    and roster creatures as `GlyphVector` samples.
-2. `CoverageRasterizer` projects every source glyph through one shared z-buffer.
+2. `CoverageRasterizer` projects every source glyph through one shared z-buffer;
+   the optional `gpu_coverage.py` backend consumes the same mutable offsets and
+   active masks through one instanced OpenGL pass.
 3. `SkillEffectEngine` resolves renderer-independent `SkillCommand` objects.
 4. `MonsterRoster` reconciles live actors with `world-roster/1`.
 5. `save_preview()` provides deterministic headless PNG acceptance frames.
+
+The Numba raster path remains the default. At the current 254×70 cell surface,
+GPU readback costs more than its raster work; `--backend gpu` exists for
+correctness/parity work and larger future swap-chain presentation, not as a
+100× production claim. A GPU-only environment selects it automatically instead
+of dropping into the slower scalar CPU path.
 
 The colossus is 2,500-3,000 glyphs, stands 16-18 world units tall, has three
 permanently fracturable armor regions, a core exposed in phase two, 750 HP and
@@ -46,9 +54,6 @@ arrays directly. Commands are resolved once per target and cast. Multiplicative
 buffs are combined before damage and poise resolution, so registration order does
 not change the result. Every skill also declares a `VectorControlSpec`, so damage
 numbers cannot exist without a concrete behavior for the affected glyph vectors.
-`EffectLifecycle` reserves the future
-`charging -> projectile -> impact field` lifecycle.
-
 The left and right mouse slots store one or two cores in `skill-loadout/1`.
 `skill_composition.py` merges their declared actions without depending on slot
 order:

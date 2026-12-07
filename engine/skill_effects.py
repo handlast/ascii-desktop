@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from enum import Enum
-from typing import Protocol
 
 
 SKILL_SPEC_FORMAT = "skill-spec/1"
@@ -182,18 +180,6 @@ class BuffModifier:
                 raise ValueError(f"{name} must be finite and positive")
 
 
-class EffectTarget(Protocol):
-    identifier: str
-
-    def apply_hp_damage(self, amount: float) -> float: ...
-
-    def apply_poise_damage(self, amount: float) -> float: ...
-
-    def apply_control(self, seconds: float, source: str, payload: dict) -> float: ...
-
-    def add_buff(self, modifier: BuffModifier) -> None: ...
-
-
 @dataclass
 class EffectHit:
     target_id: str
@@ -300,12 +286,6 @@ class SkillEffectEngine:
                     applied,
                 ))
         return result
-
-
-class EffectLifecycle(str, Enum):
-    CHARGING = "charging"
-    PROJECTILE = "projectile"
-    IMPACT_FIELD = "impact_field"
 
 
 @dataclass(frozen=True)

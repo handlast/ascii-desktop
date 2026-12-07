@@ -652,41 +652,6 @@ class BossController:
             rasterizer.active[list(self.actor.core_indexes)] = core_visible
 
 
-def _add_ellipsoid(
-    builder,
-    center,
-    radii,
-    *,
-    part,
-    color,
-    char,
-    latitude_steps,
-    longitude_steps,
-):
-    cx, cy, cz = center
-    rx, ry, rz = radii
-    for latitude in range(latitude_steps):
-        phi = math.pi * (latitude + 0.5) / latitude_steps
-        for longitude in range(longitude_steps):
-            theta = math.tau * (
-                longitude + (0.5 if latitude % 2 else 0.0)
-            ) / longitude_steps
-            normal = _normalize((
-                math.sin(phi) * math.cos(theta) / max(rx, 0.01),
-                math.cos(phi) / max(ry, 0.01),
-                math.sin(phi) * math.sin(theta) / max(rz, 0.01),
-            ))
-            builder.add(
-                (
-                    cx + rx * math.sin(phi) * math.cos(theta),
-                    cy + ry * math.cos(phi),
-                    cz + rz * math.sin(phi) * math.sin(theta),
-                ),
-                normal,
-                char,
-                color,
-                part,
-            )
 
 
 def add_colossus(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1]):

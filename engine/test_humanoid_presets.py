@@ -5,9 +5,13 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import doctor_doom  # noqa: E402
 import model_fidelity  # noqa: E402
 import humanoid_presets  # noqa: E402
+
+try:
+    import doctor_doom  # noqa: E402
+except ImportError:
+    doctor_doom = None
 
 
 class HumanoidPresetTest(unittest.TestCase):
@@ -55,6 +59,7 @@ class HumanoidPresetTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             humanoid_presets.morph_vector("female", [0.1])
 
+    @unittest.skipUnless(doctor_doom, "optional local doctor_doom module is unavailable")
     def test_doctor_doom_is_derived_from_the_standard_mannequin(self):
         preset = doctor_doom.build_doctor_doom()
         parts = {part["id"] for part in preset.asset.document["parts"]}
