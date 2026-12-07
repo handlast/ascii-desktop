@@ -303,6 +303,7 @@ def material_profile(part: str, context: str = "") -> MaterialProfile:
     return PROFILES[classify_material(part, context)]
 
 
+@lru_cache(maxsize=1024)
 def glyph_shade(part: str, context: str = "") -> float:
     """Return a material tint without changing legacy unclassified colours."""
     profile = material_profile(part, context)
