@@ -10,7 +10,6 @@ import time
 import uuid
 from pathlib import Path
 
-import semantic_plan
 import skill_composition
 
 
@@ -108,6 +107,8 @@ def validate_roster(document, *, seed=None):
         if preset == "custom":
             if not isinstance(plan, dict):
                 raise ValueError("custom spawns require a semantic model plan")
+            import semantic_plan
+
             semantic_plan.validate_plan(plan)
     command = document.get("command")
     if command is not None:
@@ -174,6 +175,8 @@ def basic_spawn(
 
 
 def custom_spawn(plan, *, anchor, hp=100.0, speed=1.0, size=1.0):
+    import semantic_plan
+
     semantic_plan.validate_plan(plan)
     return {
         "id": f"custom-{plan['entity']['id']}-{uuid.uuid4().hex[:10]}",

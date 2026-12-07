@@ -248,7 +248,7 @@ class WorldGenerationTest(unittest.TestCase):
         finally:
             cpu_game.close()
 
-    def test_planar_cut_is_permanent_and_leaves_immune_monster_intact(self):
+    def test_curved_cut_is_permanent_and_leaves_immune_monster_intact(self):
         game = world_game.WorldGame(120, 40, backend="raster")
         try:
             slash = game.slash_system
@@ -257,18 +257,16 @@ class WorldGenerationTest(unittest.TestCase):
                 for index, glyph in enumerate(self.world.entity.glyphs)
                 if glyph.part == "building-wall"
             )
-            origin = slash.rasterizer.positions[source] - np.array(
-                (0.0, 0.0, 4.0),
-                dtype=np.float32,
+            position = slash.rasterizer.positions[source]
+            curve = world_game.skill_effects.SpatialCurve(
+                points=(
+                    tuple(position - np.asarray((4.0, 0.0, 0.0))),
+                    tuple(position + np.asarray((4.0, 0.0, 0.0))),
+                ),
+                segment_lengths=(8.0,),
+                path_distance=8.0,
             )
-            wave = world_game.SpatialSlashWave(
-                origin=tuple(float(value) for value in origin),
-                direction=(0.0, 0.0, 1.0),
-                right=(1.0, 0.0, 0.0),
-                half_width=2.2,
-                max_distance=12.0,
-            )
-            slash._emit_hits(wave, 0.0, 12.0)
+            self.assertGreater(slash.emit_curve(curve, half_width=2.2), 0)
             self.assertTrue(slash.cuts)
             cut = slash.cuts[0]
             self.assertTrue(slash.claimed[cut.indices].all())
@@ -289,18 +287,23 @@ class WorldGenerationTest(unittest.TestCase):
 
             monster_index = game.world.monster.glyph_indexes[0]
             monster_position = slash.rasterizer.positions[monster_index]
-            monster_wave = world_game.SpatialSlashWave(
-                origin=(
-                    float(monster_position[0] + 8.0),
-                    float(monster_position[1]),
-                    float(monster_position[2]),
+            monster_curve = world_game.skill_effects.SpatialCurve(
+                points=(
+                    (
+                        float(monster_position[0] - 4.0),
+                        float(monster_position[1]),
+                        float(monster_position[2]),
+                    ),
+                    (
+                        float(monster_position[0] + 4.0),
+                        float(monster_position[1]),
+                        float(monster_position[2]),
+                    ),
                 ),
-                direction=(-1.0, 0.0, 0.0),
-                right=(0.0, 0.0, 1.0),
-                half_width=3.0,
-                max_distance=20.0,
+                segment_lengths=(8.0,),
+                path_distance=8.0,
             )
-            slash._emit_hits(monster_wave, 0.0, 20.0)
+            slash.emit_curve(monster_curve, half_width=3.0)
             monster_indices = list(game.world.monster.glyph_indexes)
             self.assertFalse(slash.claimed[monster_indices].any())
         finally:

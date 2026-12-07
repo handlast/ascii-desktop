@@ -31,14 +31,6 @@ def _sub(left, right):
     return tuple(a - b for a, b in zip(left, right))
 
 
-def _cross(left, right):
-    return (
-        left[1] * right[2] - left[2] * right[1],
-        left[2] * right[0] - left[0] * right[2],
-        left[0] * right[1] - left[1] * right[0],
-    )
-
-
 def _distance_to_segment(point, start, end):
     segment = _sub(end, start)
     length_squared = sum(value * value for value in segment)
@@ -614,29 +606,6 @@ class BossController:
             )
         return False, ""
 
-    def destroy_or_chip_armor(self, hit_point):
-        intact = [
-            (index, plate)
-            for index, plate in enumerate(self.actor.armor)
-            if not plate.destroyed
-        ]
-        if not intact:
-            return []
-        centers = {
-            0: "boss-armor-heart",
-            1: "boss-armor-left",
-            2: "boss-armor-right",
-        }
-        chosen = min(
-            intact,
-            key=lambda item: abs(hit_point[0] - self.actor.center()[0])
-            + (0 if item[1].identifier == centers[0] else 1.5),
-        )[0]
-        destroyed = self.actor.destroy_armor({chosen})
-        if self.actor.phase == 2:
-            return destroyed
-        return destroyed
-
     def _sync_visibility(self, rasterizer):
         if rasterizer is None:
             return
@@ -700,19 +669,19 @@ def add_colossus(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1]):
     for side, suffix in ((-1.0, "left"), (1.0, "right")):
         ellipsoid((
             side * 4.4, 13.1, 0.2, 2.25, 2.0, 2.1,
-            f"boss-shoulder-{suffix}", "▓", "#62655b", 5, 20,
+            f"boss-shoulder-{suffix}", "▓", "#77705f", 5, 20,
         ))
         ellipsoid((
             side * 5.7, 10.0, 0.45, 1.55, 3.1, 1.55,
-            f"boss-upper-arm-{suffix}", "▓", "#565a52", 6, 18,
+            f"boss-upper-arm-{suffix}", "▓", "#686758", 6, 18,
         ))
         ellipsoid((
             side * 6.7, 5.8, 1.5, 1.35, 2.8, 1.45,
-            f"boss-forearm-{suffix}", "▒", "#4e544d", 6, 16,
+            f"boss-forearm-{suffix}", "▒", "#5e6154", 6, 16,
         ))
         ellipsoid((
             side * 7.0, 2.1, 2.2, 1.65, 1.15, 1.8,
-            f"boss-fist-{suffix}", "▓", "#656258", 4, 14,
+            f"boss-fist-{suffix}", "▓", "#7b7460", 4, 14,
         ))
         ellipsoid((
             side * 2.1, 2.5, 0.0, 1.65, 2.9, 1.7,

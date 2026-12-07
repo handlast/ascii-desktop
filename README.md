@@ -12,6 +12,7 @@ Sunfall Colossus, and claim its Stone Heart.
 ```
 
 - `WASD` move, mouse turns the camera, `Space` jumps, `Shift` runs.
+- `F` fractures the nearby cyan data stone.
 - Hold and drag the left mouse button to draw a spatial slash. Its world length
   grows from 10 to 32 units, and a bright curved wave travels down that path.
 - The left and right buttons use the loadout configured in the game console.

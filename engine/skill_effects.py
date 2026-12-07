@@ -193,11 +193,6 @@ class EffectResult:
     hits: list[EffectHit] = field(default_factory=list)
     skipped_duplicates: int = 0
 
-    @property
-    def total_applied(self):
-        return sum(hit.applied for hit in self.hits)
-
-
 def _buff_value(command):
     payload = dict(command.payload)
     return BuffModifier(
