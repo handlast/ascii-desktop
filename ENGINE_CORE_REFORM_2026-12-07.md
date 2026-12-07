@@ -56,11 +56,11 @@ characters. Offscreen values are medians of three separate 300-frame processes.
 
 | Measurement | Baseline `26b2ef0` | Core candidate | Change |
 |---|---:|---:|---:|
-| Offscreen whole frame median | 6.660 ms | 4.116 ms | 1.62x faster |
-| Offscreen whole frame P95 | 8.939 ms | 6.317 ms | 1.42x faster |
-| Reported offscreen FPS | 150.15 | 242.96 | 1.62x |
-| Raster core median | 1.407 ms | 1.742 ms | +19% visual cost |
-| Raster core P95 | 1.616 ms | 1.982 ms | +23% visual cost |
+| Offscreen whole frame median | 6.660 ms | 3.854 ms | 1.73x faster |
+| Offscreen whole frame P95 | 8.939 ms | 5.623 ms | 1.59x faster |
+| Reported offscreen FPS | 150.15 | 259.45 | 1.73x |
+| Raster core median | 1.407 ms | 1.729 ms | +23% visual cost |
+| Raster core P95 | 1.616 ms | 1.884 ms | +17% visual cost |
 
 The raster core is slower because this pass adds gradient lighting, bloom,
 postprocess and the revised material passes. The complete frame is still faster
@@ -71,13 +71,13 @@ Hidden window, `259x64`, uncapped, two independent 10-second runs:
 
 | Stage | Baseline | Core candidate | Change |
 |---|---:|---:|---:|
-| `game.render` median | 6.200 ms | 4.989 ms | 1.24x faster |
-| `game.render` P95 | 6.677 ms | 5.323 ms | 1.25x faster |
-| `surface.draw` median | 4.766 ms | 2.395 ms | 1.99x faster |
-| `surface.draw` P95 | 5.272 ms | 3.095 ms | 1.70x faster |
-| Whole loop median | 11.739 ms | 8.123 ms | 1.45x faster |
-| Whole loop P95 | 13.473 ms | 9.484 ms | 1.42x faster |
-| FPS | 83.8 | 122.3 | 1.46x |
+| `game.render` median | 6.200 ms | 4.925 ms | 1.26x faster |
+| `game.render` P95 | 6.677 ms | 5.299 ms | 1.26x faster |
+| `surface.draw` median | 4.766 ms | 2.347 ms | 2.03x faster |
+| `surface.draw` P95 | 5.272 ms | 3.065 ms | 1.72x faster |
+| Whole loop median | 11.739 ms | 7.993 ms | 1.47x faster |
+| Whole loop P95 | 13.473 ms | 9.510 ms | 1.42x faster |
+| FPS | 83.8 | 124.3 | 1.48x |
 
 With both versions capped at 60 FPS, the loop remains approximately 58.8 FPS.
 The cap is therefore reported separately from throughput. At that cap, render
@@ -101,9 +101,9 @@ Objective proxies over the matching frames:
 
 | Scene | Unique RGB | Luminance standard deviation |
 |---|---:|---:|
-| Arena wide | 10,749 -> 15,396 | 15.21 -> 20.19 |
-| Boss front | 13,094 -> 19,825 | 16.27 -> 22.11 |
-| Slash flight | 14,328 -> 21,098 | 16.62 -> 22.69 |
+| Arena wide | 10,749 -> 15,300 | 15.21 -> 20.29 |
+| Boss front | 13,094 -> 19,420 | 16.27 -> 22.08 |
+| Slash flight | 14,328 -> 20,852 | 16.62 -> 22.73 |
 
 High-frequency edge density fell at the same time, consistent with replacing
 uniform glyph noise with larger material forms and selected detail. These
@@ -127,7 +127,7 @@ passed; both auto/GPU smoke paths completed without Numba.
 ## Remaining limits
 
 - The literal request for 100x frame rate is impossible behind a 60 Hz display
-  and Windows GDI presentation. The measured hidden-window throughput is 1.46x,
+  and Windows GDI presentation. The measured hidden-window throughput is 1.48x,
   not 100x.
 - A safe whole-repository 50% deletion was not proven. Remaining files back
   wallpaper, model authoring, local scenes, exports, tests and optional fallback

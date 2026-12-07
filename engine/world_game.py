@@ -3602,6 +3602,8 @@ class WorldGame:
             yaw=0.0,
             pitch=-0.035,
         )
+        self._projector_key = None
+        self._projector = None
         self.poses = {}
         self.backend_requested = backend
         self.rasterizer = None
@@ -4636,12 +4638,22 @@ class WorldGame:
         self._draw_sun()
 
     def _project_world(self, point):
-        return self.camera.project(
-            point,
-            self.columns,
-            self.rows,
-            self.cell_aspect,
+        key = (
+            self.camera.position,
+            self.camera.yaw,
+            self.camera.pitch,
+            self.camera.fov_y,
+            self.camera.near,
+            self.camera.far,
         )
+        if key != self._projector_key:
+            self._projector_key = key
+            self._projector = self.camera.projector(
+                self.columns,
+                self.rows,
+                self.cell_aspect,
+            )
+        return self._projector(point)
 
     def _draw_sun(self):
         projected = self._project_world(SUN_POSITION)
@@ -5030,6 +5042,8 @@ class WorldGame:
                     )
 
     def _draw_shockwaves(self):
+        outer_color = self.grid._resolve_color("#ffb554")
+        inner_color = self.grid._resolve_color("#7d6b4a")
         for wave in self.boss_controller.shockwaves:
             cx, cz = wave.center
             for ratio, char in ((0.0, "~"), (-1.1, "."), (-2.2, "'")):
@@ -5044,14 +5058,19 @@ class WorldGame:
                     self._put_world(
                         (x, ground_height(x, z) + 0.22, z),
                         char,
-                        "#ffb554" if ratio == 0.0 else "#7d6b4a",
+                        outer_color if ratio == 0.0 else inner_color,
                     )
 
     def _draw_vector_control_fields(self):
+        field_colors = tuple(
+            self.grid._resolve_color(color)
+            for color in ("#d7a5ff", "#6ee7ff", "#34294f")
+        )
+        time_color = self.grid._resolve_color("#8df8ff")
         for field_effect in self.black_holes:
             cx, cy, cz = field_effect.center
             phase = self.elapsed * 4.0
-            for layer, color in enumerate(("#d7a5ff", "#6ee7ff", "#34294f")):
+            for layer, color in enumerate(field_colors):
                 radius = max(0.8, field_effect.radius * (0.22 + layer * 0.31))
                 for index in range(70):
                     angle = math.tau * index / 70.0 - phase
@@ -5077,10 +5096,15 @@ class WorldGame:
                             cz + 1.0 * math.sin(angle),
                         ),
                         "◇",
-                        "#8df8ff",
+                        time_color,
                     )
 
     def _draw_slash_impacts(self):
+        hot = self.grid._resolve_color("#fffbe8")
+        warm = self.grid._resolve_color("#f1b656")
+        ember = self.grid._resolve_color("#9a5a34")
+        spoke_hot = self.grid._resolve_color("#fff4c2")
+        spoke_warm = self.grid._resolve_color("#b66d39")
         for impact in self.slash_impacts:
             if impact.age < impact.delay:
                 continue
@@ -5108,18 +5132,15 @@ class WorldGame:
                             shown = char
                         else:
                             shown = "-"
-                        color = (
-                            "#fffbe8"
-                            if taper < 0.35 and fade > 0.35
-                            else "#f1b656"
-                            if taper < 0.72
-                            else "#9a5a34"
-                        )
                         self.grid.put_color(
                             x,
                             y,
                             shown,
-                            self.grid._resolve_color(color),
+                            hot
+                            if taper < 0.35 and fade > 0.35
+                            else warm
+                            if taper < 0.72
+                            else ember,
                         )
             radius = (3.0 + progress * 18.0) * impact.scale
             for spoke in range(14):
@@ -5138,11 +5159,9 @@ class WorldGame:
                         x,
                         y,
                         "*" if step <= 5 else ("-" if abs(math.cos(angle)) > 0.7 else "|"),
-                        self.grid._resolve_color(
-                            "#fff4c2"
-                            if falloff < 0.42 and fade > 0.25
-                            else "#b66d39"
-                        ),
+                        spoke_hot
+                        if falloff < 0.42 and fade > 0.25
+                        else spoke_warm,
                     )
 
     def _draw_stone_heart_and_debris(self):

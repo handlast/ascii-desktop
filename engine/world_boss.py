@@ -669,19 +669,19 @@ def add_colossus(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1]):
     for side, suffix in ((-1.0, "left"), (1.0, "right")):
         ellipsoid((
             side * 4.4, 13.1, 0.2, 2.25, 2.0, 2.1,
-            f"boss-shoulder-{suffix}", "▓", "#77705f", 5, 20,
+            f"boss-shoulder-{suffix}", "▒", "#77705f", 5, 20,
         ))
         ellipsoid((
             side * 5.7, 10.0, 0.45, 1.55, 3.1, 1.55,
-            f"boss-upper-arm-{suffix}", "▓", "#686758", 6, 18,
+            f"boss-upper-arm-{suffix}", "▒", "#686758", 6, 18,
         ))
         ellipsoid((
             side * 6.7, 5.8, 1.5, 1.35, 2.8, 1.45,
-            f"boss-forearm-{suffix}", "▒", "#5e6154", 6, 16,
+            f"boss-forearm-{suffix}", "=", "#5e6154", 6, 16,
         ))
         ellipsoid((
             side * 7.0, 2.1, 2.2, 1.65, 1.15, 1.8,
-            f"boss-fist-{suffix}", "▓", "#7b7460", 4, 14,
+            f"boss-fist-{suffix}", "o", "#7b7460", 4, 14,
         ))
         ellipsoid((
             side * 2.1, 2.5, 0.0, 1.65, 2.9, 1.7,
