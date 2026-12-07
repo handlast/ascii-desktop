@@ -26,19 +26,19 @@ def _vector(values):
 
 
 def _add(left, right):
-    return tuple(a + b for a, b in zip(left, right))
+    return left[0] + right[0], left[1] + right[1], left[2] + right[2]
 
 
 def _subtract(left, right):
-    return tuple(a - b for a, b in zip(left, right))
+    return left[0] - right[0], left[1] - right[1], left[2] - right[2]
 
 
 def _scale(vector, factor):
-    return tuple(value * factor for value in vector)
+    return vector[0] * factor, vector[1] * factor, vector[2] * factor
 
 
 def _dot(left, right):
-    return sum((left[0] * right[0], left[1] * right[1], left[2] * right[2]))
+    return left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
 
 
 def _normalize(vector):
@@ -293,21 +293,50 @@ def _chain_poses(bones, angles):
 
 
 def _skin_glyph(glyph, bone_poses, rest_joints):
-    if not glyph.weights:
+    weights = glyph.weights
+    if not weights:
         return glyph.position, glyph.normal
-    position = (0.0, 0.0, 0.0)
-    normal = (0.0, 0.0, 0.0)
-    for identifier, weight in glyph.weights:
+    px, py, pz = glyph.position
+    nx, ny, nz = glyph.normal
+    if len(weights) == 1:
+        identifier, _weight = weights[0]
         joint, rotation = bone_poses[identifier]
-        rest_joint = rest_joints[identifier]
-        position = _add(
-            position,
-            _scale(_add(joint, _matrix_vector(rotation,
-                                              _subtract(glyph.position, rest_joint))),
-                   weight),
+        rest_x, rest_y, rest_z = rest_joints[identifier]
+        dx, dy, dz = px - rest_x, py - rest_y, pz - rest_z
+        a, b, c = rotation
+        return (
+            joint[0] + a[0] * dx + a[1] * dy + a[2] * dz,
+            joint[1] + b[0] * dx + b[1] * dy + b[2] * dz,
+            joint[2] + c[0] * dx + c[1] * dy + c[2] * dz,
+        ), (
+            a[0] * nx + a[1] * ny + a[2] * nz,
+            b[0] * nx + b[1] * ny + b[2] * nz,
+            c[0] * nx + c[1] * ny + c[2] * nz,
         )
-        normal = _add(normal, _scale(_matrix_vector(rotation, glyph.normal), weight))
-    return position, _normalize(normal)
+    position_x = position_y = position_z = 0.0
+    normal_x = normal_y = normal_z = 0.0
+    for identifier, weight in weights:
+        joint, rotation = bone_poses[identifier]
+        rest_x, rest_y, rest_z = rest_joints[identifier]
+        dx, dy, dz = px - rest_x, py - rest_y, pz - rest_z
+        a, b, c = rotation
+        position_x += weight * (
+            joint[0] + a[0] * dx + a[1] * dy + a[2] * dz
+        )
+        position_y += weight * (
+            joint[1] + b[0] * dx + b[1] * dy + b[2] * dz
+        )
+        position_z += weight * (
+            joint[2] + c[0] * dx + c[1] * dy + c[2] * dz
+        )
+        normal_x += weight * (a[0] * nx + a[1] * ny + a[2] * nz)
+        normal_y += weight * (b[0] * nx + b[1] * ny + b[2] * nz)
+        normal_z += weight * (c[0] * nx + c[1] * ny + c[2] * nz)
+    return (
+        position_x,
+        position_y,
+        position_z,
+    ), _normalize((normal_x, normal_y, normal_z))
 
 
 def _prepare_bones(bones, angles):
@@ -452,16 +481,59 @@ def _splat_offsets(radius):
 def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                  light=DEFAULT_LIGHT, ambient=DEFAULT_AMBIENT, diffuse=DEFAULT_DIFFUSE,
                  deformer=None, *, cells_only=False, coverage="source",
-                 on_world_glyph=None):
+                 on_world_glyph=None, camera=None, backend="auto",
+                 compact=False):
     """Project glyphs into a z-buffer. An optional observer sees all glyphs before clipping.
 
     Observer coordinates are +x right, +y up, +z toward the viewer, in
     glyph units (one column horizontally). The canvas top-left is x=y=0.
+    With camera=None, pose anchors remain screen-cell positions. With an
+    OrbitCamera, anchors are world positions and perspective is applied.
+    ``compact=True`` returns array-backed cells for large realtime scenes;
+    otherwise ``cells_only`` keeps the existing tuple trace contract.
     """
     if columns < 8 or rows < 6:
         raise ValueError("画布至少为 8 × 6")
     if coverage not in ("source", "detail"):
         raise ValueError("coverage 必须为 source 或 detail")
+    if backend not in ("auto", "cpu", "numpy"):
+        raise ValueError("backend 必须为 auto、cpu 或 numpy")
+    entities = tuple(entities)
+    batch_eligible = (
+        cells_only
+        and coverage == "source"
+        and deformer is None
+        and on_world_glyph is None
+    )
+    if compact and not batch_eligible:
+        raise ValueError("compact 需要 source 覆盖且不能使用 deformer/on_world_glyph")
+    if (
+        backend in ("auto", "numpy")
+        and batch_eligible
+        and (
+            backend == "numpy"
+            or compact
+        )
+    ):
+        try:
+            import glyph_batch
+        except ImportError:
+            if backend == "numpy":
+                raise
+        else:
+            return glyph_batch.render_cells(
+                entities,
+                poses,
+                columns,
+                rows,
+                cell_aspect,
+                light,
+                ambient,
+                diffuse,
+                camera=camera,
+                include_trace=not compact,
+            )
+    detail_coverage = coverage == "detail"
     light = _normalize(light)
     depth = [-math.inf] * (columns * rows)
     visible = {entity.identifier: 0 for entity in entities}
@@ -469,17 +541,26 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
     cross_events = {}
     owners = [None] * (columns * rows)
     by_id = {entity.identifier: entity for entity in entities}
-    components_by_entity = {
-        entity.identifier: entity_component_ids(entity)
-        for entity in entities
-    }
-    inkable_by_entity = {
-        entity.identifier: entity_component_inkable(entity)
-        for entity in entities
-    }
+    if detail_coverage:
+        components_by_entity = {
+            entity.identifier: entity_component_ids(entity)
+            for entity in entities
+        }
+        inkable_by_entity = {
+            entity.identifier: entity_component_inkable(entity)
+            for entity in entities
+        }
+    else:
+        components_by_entity = {}
+        inkable_by_entity = {}
     report_occlusions = not cells_only and len(by_id) > 1
     floor = math.floor
     shade_transforms = {}
+    camera_project = (
+        camera.projector(columns, rows, cell_aspect)
+        if camera is not None
+        else None
+    )
     top, bottom = rows, 0
     for identifier in poses:
         if identifier not in by_id:
@@ -507,11 +588,23 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                 position, normal = deformer(glyph, position, normal)
             px, py, pz = position
             wx, wy, wz = _matrix_vector(rotation, (px * sx, py * sy, pz * sz))
-            z = az + wz
+            if camera_project is None:
+                x_world, y_world, z_world = ax + wx, wy - ay * cell_aspect, az + wz
+                z = z_world
+            else:
+                x_world, y_world, z_world = ax + wx, ay + wy, az + wz
+                projected = camera_project((x_world, y_world, z_world))
+                if projected is None:
+                    continue
+                projected_x, projected_y, z = projected
             if on_world_glyph is not None:
-                on_world_glyph(entity, glyph_index, (ax + wx, wy - ay * cell_aspect, z))
-            x = floor(ax + wx + 0.5)
-            y = floor(ay - wy / cell_aspect + 0.5)
+                on_world_glyph(entity, glyph_index, (x_world, y_world, z_world))
+            if camera_project is None:
+                x = floor(ax + wx + 0.5)
+                y = floor(ay - wy / cell_aspect + 0.5)
+            else:
+                x = floor(projected_x + 0.5)
+                y = floor(projected_y + 0.5)
             if not (0 <= x < columns and 0 <= y < rows):
                 continue
             if y - radius < top:
@@ -583,11 +676,12 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
             lambert = max(0.0, _dot(world_normal, light))
             shaded = owner[4] = _shade(glyph.color, ambient + diffuse * lambert)
         y, x = divmod(index, columns)
-        cell_components[(x, y)] = (
-            identifier,
-            components_by_entity[identifier][glyph_index],
-            inkable_by_entity[identifier][glyph_index],
-        )
+        if detail_coverage:
+            cell_components[(x, y)] = (
+                identifier,
+                components_by_entity[identifier][glyph_index],
+                inkable_by_entity[identifier][glyph_index],
+            )
         z = round(depth[index], 4)
         if cells_only:
             trace.append((x, y, z, glyph.char, shaded, glyph.alpha))
@@ -598,7 +692,7 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                 "color": shaded, "alpha": glyph.alpha,
             })
     if cells_only:
-        if coverage == "detail":
+        if detail_coverage:
             trace = _repair_cell_trace(
                 trace,
                 columns,
@@ -611,7 +705,7 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
                 rows,
                 components=cell_components,
             )
-        return {"trace": trace}
+        return {"trace": trace, "visible_glyphs": visible}
 
     chars = [" "] * (columns * rows)
     colors = [None] * (columns * rows)

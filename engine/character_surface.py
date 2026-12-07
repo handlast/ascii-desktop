@@ -3,7 +3,222 @@ import ctypes
 import re
 from ctypes import wintypes as wt
 
+import numpy as np
 from PIL import Image
+
+try:
+    from numba import njit, prange
+except ImportError:
+    njit = None
+    prange = None
+
+
+def _composite_cells(
+    canvas,
+    uniform_rgb,
+    bg_colors,
+    bg_alphas,
+    layer_chars,
+    layer_colors,
+    layer_alphas,
+    atlas,
+    cell_width,
+    cell_height,
+    columns,
+    rows,
+):
+    """Composite the complete character-cell frame directly into the RGBX DIB."""
+    for cell in prange(columns * rows):
+        cell_y = cell // columns
+        cell_x = cell % columns
+        bg_alpha = bg_alphas[cell]
+        layer_char_0 = layer_chars[0, cell]
+        layer_char_1 = layer_chars[1, cell]
+        layer_char_2 = layer_chars[2, cell]
+        if (
+            bg_alpha == 0
+            and layer_char_0 < 0
+            and layer_char_1 < 0
+            and layer_char_2 < 0
+        ):
+            continue
+        bg_color = bg_colors[cell]
+        red = uniform_rgb[0]
+        green = uniform_rgb[1]
+        blue = uniform_rgb[2]
+        if bg_alpha > 0:
+            inverse = 255 - bg_alpha
+            red = (red * inverse + (bg_color & 255) * bg_alpha + 127) // 255
+            green = (
+                green * inverse
+                + ((bg_color >> 8) & 255) * bg_alpha
+                + 127
+            ) // 255
+            blue = (
+                blue * inverse
+                + ((bg_color >> 16) & 255) * bg_alpha
+                + 127
+            ) // 255
+        layer_color_0 = layer_colors[0, cell]
+        layer_color_1 = layer_colors[1, cell]
+        layer_color_2 = layer_colors[2, cell]
+        layer_alpha_0 = layer_alphas[0, cell]
+        layer_alpha_1 = layer_alphas[1, cell]
+        layer_alpha_2 = layer_alphas[2, cell]
+        for pixel_y in range(cell_height):
+            pixel_row = cell_y * cell_height + pixel_y
+            for pixel_x in range(cell_width):
+                pixel_red = red
+                pixel_green = green
+                pixel_blue = blue
+                if layer_char_0 >= 0:
+                    alpha = (atlas[layer_char_0, pixel_y, pixel_x] * layer_alpha_0 + 127) // 255
+                    if alpha:
+                        inverse = 255 - alpha
+                        pixel_red = (
+                            pixel_red * inverse
+                            + (layer_color_0 & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_green = (
+                            pixel_green * inverse
+                            + ((layer_color_0 >> 8) & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_blue = (
+                            pixel_blue * inverse
+                            + ((layer_color_0 >> 16) & 255) * alpha
+                            + 127
+                        ) // 255
+                if layer_char_1 >= 0:
+                    alpha = (atlas[layer_char_1, pixel_y, pixel_x] * layer_alpha_1 + 127) // 255
+                    if alpha:
+                        inverse = 255 - alpha
+                        pixel_red = (
+                            pixel_red * inverse
+                            + (layer_color_1 & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_green = (
+                            pixel_green * inverse
+                            + ((layer_color_1 >> 8) & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_blue = (
+                            pixel_blue * inverse
+                            + ((layer_color_1 >> 16) & 255) * alpha
+                            + 127
+                        ) // 255
+                if layer_char_2 >= 0:
+                    alpha = (atlas[layer_char_2, pixel_y, pixel_x] * layer_alpha_2 + 127) // 255
+                    if alpha:
+                        inverse = 255 - alpha
+                        pixel_red = (
+                            pixel_red * inverse
+                            + (layer_color_2 & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_green = (
+                            pixel_green * inverse
+                            + ((layer_color_2 >> 8) & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_blue = (
+                            pixel_blue * inverse
+                            + ((layer_color_2 >> 16) & 255) * alpha
+                            + 127
+                        ) // 255
+                pixel_column = cell_x * cell_width + pixel_x
+                canvas[pixel_row, pixel_column] = (
+                    pixel_blue
+                    | (pixel_green << 8)
+                    | (pixel_red << 16)
+                    | 0xFF000000
+                )
+
+
+def _composite_single_layer(
+    canvas,
+    uniform_rgb,
+    bg_colors,
+    bg_alphas,
+    layer_chars,
+    layer_colors,
+    layer_alphas,
+    atlas,
+    cell_width,
+    cell_height,
+    columns,
+    rows,
+):
+    """Fast path for a color-block frame with one character-detail layer."""
+    for cell in prange(columns * rows):
+        cell_y = cell // columns
+        cell_x = cell % columns
+        char_id = layer_chars[cell]
+        bg_alpha = bg_alphas[cell]
+        if bg_alpha == 0 and char_id < 0:
+            continue
+        bg_color = bg_colors[cell]
+        red = uniform_rgb[0]
+        green = uniform_rgb[1]
+        blue = uniform_rgb[2]
+        if bg_alpha > 0:
+            inverse = 255 - bg_alpha
+            red = (red * inverse + (bg_color & 255) * bg_alpha + 127) // 255
+            green = (
+                green * inverse
+                + ((bg_color >> 8) & 255) * bg_alpha
+                + 127
+            ) // 255
+            blue = (
+                blue * inverse
+                + ((bg_color >> 16) & 255) * bg_alpha
+                + 127
+            ) // 255
+        layer_color = layer_colors[cell]
+        layer_alpha = layer_alphas[cell]
+        for pixel_y in range(cell_height):
+            pixel_row = cell_y * cell_height + pixel_y
+            for pixel_x in range(cell_width):
+                pixel_red = red
+                pixel_green = green
+                pixel_blue = blue
+                if char_id >= 0:
+                    alpha = (atlas[char_id, pixel_y, pixel_x] * layer_alpha + 127) // 255
+                    if alpha:
+                        inverse = 255 - alpha
+                        pixel_red = (
+                            pixel_red * inverse
+                            + (layer_color & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_green = (
+                            pixel_green * inverse
+                            + ((layer_color >> 8) & 255) * alpha
+                            + 127
+                        ) // 255
+                        pixel_blue = (
+                            pixel_blue * inverse
+                            + ((layer_color >> 16) & 255) * alpha
+                            + 127
+                        ) // 255
+                pixel_column = cell_x * cell_width + pixel_x
+                canvas[pixel_row, pixel_column] = (
+                    pixel_blue
+                    | (pixel_green << 8)
+                    | (pixel_red << 16)
+                    | 0xFF000000
+                )
+
+
+if njit is not None:
+    _composite_cells = njit(cache=True, parallel=True, nogil=True)(
+        _composite_cells
+    )
+    _composite_single_layer = njit(cache=True, parallel=True, nogil=True)(
+        _composite_single_layer
+    )
 
 
 class BitmapInfoHeader(ctypes.Structure):
@@ -98,10 +313,135 @@ class CharacterSurface:
             adjusted = self.opacity_masks[key] = adjusted.im
         return adjusted
 
+    def _draw_grid_fast(self, grid, bg_hex):
+        if (
+            _composite_cells is None
+            or not any(grid._bg_alpha)
+            or grid._multi
+            or any(grid._base_offset)
+            or any(grid._under_offset)
+            or any(grid._offset)
+        ):
+            return False
+        layers = (
+            (grid._base_chars, grid._base_colors, grid._base_alpha),
+            (grid._under_chars, grid._under_colors, grid._under_alpha),
+            (grid._chars, grid._colors, grid._alpha),
+        )
+        texts = tuple(chars.tounicode() for chars, _colors, _alphas in layers)
+        value = bg_hex.lstrip("#")
+        uniform_rgb = np.asarray((
+            int(value[0:2], 16),
+            int(value[2:4], 16),
+            int(value[4:6], 16),
+        ), dtype=np.uint8)
+        canvas = np.frombuffer(
+            self.buffer,
+            dtype=np.uint32,
+        ).reshape(self.height, self.width)
+        canvas.fill(
+            int(uniform_rgb[2])
+            | (int(uniform_rgb[1]) << 8)
+            | (int(uniform_rgb[0]) << 16)
+            | 0xFF000000
+        )
+        if not texts[0].strip() and not texts[1].strip():
+            characters = {
+                char for char in texts[2] if char != " "
+            }
+            atlas_ids = {
+                char: index for index, char in enumerate(sorted(characters))
+            }
+            if atlas_ids:
+                atlas = np.zeros(
+                    (len(atlas_ids), self.ch, self.cw),
+                    dtype=np.uint8,
+                )
+                for char, index in atlas_ids.items():
+                    self._mask(char, 255)
+                    atlas[index] = np.asarray(
+                        self.masks[char],
+                        dtype=np.uint8,
+                    )
+            else:
+                atlas = np.zeros((1, self.ch, self.cw), dtype=np.uint8)
+            layer_chars = np.full(grid.size, -1, dtype=np.int16)
+            for index, char in enumerate(texts[2]):
+                atlas_index = atlas_ids.get(char)
+                if atlas_index is not None:
+                    layer_chars[index] = atlas_index
+            _composite_single_layer(
+                canvas,
+                uniform_rgb,
+                np.asarray(grid._bg_colors, dtype=np.uint32),
+                np.asarray(grid._bg_alpha, dtype=np.uint8),
+                layer_chars,
+                np.asarray(grid._colors, dtype=np.uint32),
+                np.asarray(grid._alpha, dtype=np.uint8),
+                atlas,
+                self.cw,
+                self.ch,
+                grid.cols,
+                grid.rows,
+            )
+            return True
+        characters = {
+            char for text in texts for char in text if char != " "
+        }
+        atlas_ids = {
+            char: index for index, char in enumerate(sorted(characters))
+        }
+        if atlas_ids:
+            atlas = np.zeros(
+                (len(atlas_ids), self.ch, self.cw),
+                dtype=np.uint8,
+            )
+            for char, index in atlas_ids.items():
+                self._mask(char, 255)
+                atlas[index] = np.asarray(self.masks[char], dtype=np.uint8)
+        else:
+            atlas = np.zeros((1, self.ch, self.cw), dtype=np.uint8)
+        layer_chars = np.full(
+            (3, grid.size),
+            -1,
+            dtype=np.int16,
+        )
+        for layer, text in enumerate(texts):
+            for index, char in enumerate(text):
+                atlas_index = atlas_ids.get(char)
+                if atlas_index is not None:
+                    layer_chars[layer, index] = atlas_index
+        layer_colors = np.stack([
+            np.asarray(colors, dtype=np.uint32)
+            for _chars, colors, _alphas in layers
+        ])
+        layer_alphas = np.stack([
+            np.asarray(alphas, dtype=np.uint8)
+            for _chars, _colors, alphas in layers
+        ])
+        _composite_cells(
+            canvas,
+            uniform_rgb,
+            np.asarray(grid._bg_colors, dtype=np.uint32),
+            np.asarray(grid._bg_alpha, dtype=np.uint8),
+            layer_chars,
+            layer_colors,
+            layer_alphas,
+            atlas,
+            self.cw,
+            self.ch,
+            grid.cols,
+            grid.rows,
+        )
+        return True
+
     def draw(self, grid, bg_hex):
+        if self._draw_grid_fast(grid, bg_hex):
+            return
         value = bg_hex.lstrip("#")
         background = (int(value[4:6], 16), int(value[2:4], 16), int(value[0:2], 16), 255)
         self.canvas.paste(background, (0, 0, self.width, self.height))
+        self._draw_cell_backgrounds(grid)
         cw, ch, ox, oy = self.cw, self.ch, self.ox, self.oy
         columns = grid.cols
         x_positions = tuple(ox + x * cw for x in range(columns))
@@ -152,6 +492,26 @@ class CharacterSurface:
                 (index % grid.cols, index // grid.cols, char, color, alpha, offset)
                 for index, stack in multi.items() for char, color, alpha, offset in stack
             )
+
+    def _draw_cell_backgrounds(self, grid):
+        if not any(grid._bg_alpha):
+            return
+        colors = np.frombuffer(grid._bg_colors, dtype=np.uint32).reshape(
+            grid.rows,
+            grid.cols,
+        )
+        alphas = np.frombuffer(grid._bg_alpha, dtype=np.uint8).reshape(
+            grid.rows,
+            grid.cols,
+        )
+        rgb = np.empty((grid.rows, grid.cols, 3), dtype=np.uint8)
+        rgb[..., 0] = colors & 255
+        rgb[..., 1] = (colors >> 8) & 255
+        rgb[..., 2] = (colors >> 16) & 255
+        size = (grid.cols * self.cw, grid.rows * self.ch)
+        image = Image.fromarray(rgb, "RGB").resize(size, Image.Resampling.NEAREST)
+        mask = Image.fromarray(alphas, "L").resize(size, Image.Resampling.NEAREST)
+        self.canvas.paste(image, (self.ox, self.oy), mask)
 
     def draw_sparse(self, glyphs, bg_hex="#000000"):
         """Compose any number of sparse character layers in their given order."""

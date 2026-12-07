@@ -1,0 +1,173 @@
+{
+  "format": "interaction-rules/1",
+  "rules": [
+    {
+      "id": "pull-carrot",
+      "domain": "physical",
+      "when": {
+        "event": "click",
+        "target": {
+          "has_tag": "carrot"
+        }
+      },
+      "require": [
+        {
+          "subject": "target",
+          "state": "grounded",
+          "equals": true
+        }
+      ],
+      "do": [
+        {
+          "op": "set_state",
+          "subject": "target",
+          "key": "grounded",
+          "value": false
+        },
+        {
+          "op": "set_state",
+          "subject": "target",
+          "key": "pulled",
+          "value": true
+        },
+        {
+          "op": "translate",
+          "subject": "target",
+          "delta": [0, 4.5, 0]
+        },
+        {
+          "op": "hold",
+          "subject": "target"
+        },
+        {
+          "op": "emit",
+          "event": "carrot.pulled",
+          "subject": "target"
+        }
+      ]
+    },
+    {
+      "id": "rabbit-eats-carrot",
+      "domain": "biological",
+      "when": {
+        "event": "click",
+        "target": {
+          "category": "animal",
+          "has_tag": "rabbit"
+        }
+      },
+      "require": [
+        {
+          "subject": "held",
+          "exists": true
+        },
+        {
+          "subject": "held",
+          "has_tag": "edible"
+        },
+        {
+          "subject": "held",
+          "has_tag": "carrot"
+        },
+        {
+          "subject": "target",
+          "trait": "diet",
+          "includes": "plant"
+        },
+        {
+          "subject": "target",
+          "state": "fed",
+          "equals": false
+        }
+      ],
+      "do": [
+        {
+          "op": "set_state",
+          "subject": "target",
+          "key": "fed",
+          "value": true
+        },
+        {
+          "op": "set_state",
+          "subject": "held",
+          "key": "consumed",
+          "value": true
+        },
+        {
+          "op": "hide",
+          "subject": "held"
+        },
+        {
+          "op": "schedule",
+          "subject": "held",
+          "event": "carrot.regrow",
+          "delay": 5.0
+        },
+        {
+          "op": "release"
+        },
+        {
+          "op": "emit",
+          "event": "rabbit.fed",
+          "subject": "target"
+        }
+      ]
+    },
+    {
+      "id": "regrow-carrot",
+      "domain": "biological",
+      "when": {
+        "event": "carrot.regrow",
+        "target": {
+          "has_tag": "carrot"
+        }
+      },
+      "require": [
+        {
+          "subject": "target",
+          "state": "consumed",
+          "equals": true
+        }
+      ],
+      "do": [
+        {
+          "op": "reset_pose",
+          "subject": "target"
+        },
+        {
+          "op": "show",
+          "subject": "target"
+        },
+        {
+          "op": "set_state",
+          "subject": "target",
+          "key": "grounded",
+          "value": true
+        },
+        {
+          "op": "set_state",
+          "subject": "target",
+          "key": "pulled",
+          "value": false
+        },
+        {
+          "op": "set_state",
+          "subject": "target",
+          "key": "consumed",
+          "value": false
+        },
+        {
+          "op": "set_state",
+          "subject": "interactive-rabbit",
+          "key": "fed",
+          "value": false
+        },
+        {
+          "op": "emit",
+          "event": "carrot.regrown",
+          "subject": "target"
+        }
+      ]
+    }
+  ]
+}

@@ -68,6 +68,15 @@ class CharacterSurfaceTest(unittest.TestCase):
             surface.draw_sparse([(0, 0, "█", 0x0000FF, 255, 0),
                                  (0, 0, "█", 0x000000, 128, 0)])
             self.assertLess(surface.canvas.getpixel(point)[2], bright * 0.8)
+
+            fast_grid = aquarium_scene.CompactGrid(1, 1)
+            fast_grid._bg_colors[0] = 0x0000FF
+            fast_grid._bg_alpha[0] = 255
+            surface.draw(fast_grid, "#000000")
+            blue, green, red, _ = surface.canvas.getpixel((0, 0))
+            self.assertGreater(red, 240)
+            self.assertLess(green, 16)
+            self.assertLess(blue, 16)
         finally:
             surface.close()
             desktop.DeleteObject(bitmap)

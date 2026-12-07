@@ -368,7 +368,7 @@ class CompactGrid:
         "_base_chars", "_base_colors", "_base_alpha", "_base_offset",
         "_under_chars", "_under_colors", "_alpha", "_under_alpha",
         "_offset", "_under_offset", "_blank", "_blank_colors", "_blank_depth",
-        "_multi", "palette",
+        "_multi", "_bg_colors", "_bg_alpha", "palette",
     )
 
     def __init__(self, cols, rows, palette=None):
@@ -390,6 +390,8 @@ class CompactGrid:
         self._under_offset = bytearray(self.size)
         self._blank_colors = array("I", [0]) * self.size
         self._blank_depth = bytearray(self.size)
+        self._bg_colors = array("I", [0]) * self.size
+        self._bg_alpha = bytearray(self.size)
         self._multi = {}
         self.palette = palette or {}
 
@@ -407,6 +409,8 @@ class CompactGrid:
         self._under_alpha[:] = self._blank_depth
         self._offset[:] = self._blank_depth
         self._under_offset[:] = self._blank_depth
+        self._bg_colors[:] = self._blank_colors
+        self._bg_alpha[:] = self._blank_depth
         self._multi.clear()
 
     def get(self, x, y):
@@ -528,6 +532,8 @@ class CompactGrid:
                 self._base_chars[start + x] = " "
                 self._alpha[start + x] = 0
                 self._offset[start + x] = 0
+                self._bg_colors[start + x] = 0
+                self._bg_alpha[start + x] = 0
 
     def out(self):
         chars, colors = [], []

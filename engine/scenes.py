@@ -53,6 +53,12 @@ class Scene:
         """Handle one new desktop click; return True when the scene consumed it."""
         return False
 
+    def handle_pointer(self, action, column, row, now):
+        """Handle a preview or desktop pointer action."""
+        if action in {"down", "tap"} and column is not None:
+            return self.handle_click(column, row, now)
+        return False
+
     def frame(self, g, t, dt):
         raise NotImplementedError
 

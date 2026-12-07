@@ -5,6 +5,7 @@ import sys
 import unittest
 from collections import Counter
 from unittest.mock import patch
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -13,6 +14,66 @@ import vector_scene  # noqa: E402
 
 
 class VectorSceneTest(unittest.TestCase):
+    def test_abyss_machine_scene_draws_machine_and_flickering_lightning(self):
+        scene = vector_scene.AbyssMachineAquarium(
+            240, 72, random.Random(22), 2.1
+        )
+        self.assertEqual(scene.render_backend, "cpu-detail")
+        self.assertTrue(scene.machine_fidelity["passed"])
+        self.assertEqual(scene.machine_fidelity["tier"], "fine")
+        self.assertGreaterEqual(scene.machine_fidelity["counts"]["glyphs"], 2500)
+        self.assertGreaterEqual(scene.machine_fidelity["counts"]["parts"], 12)
+        first = aquarium_scene.CompactGrid(240, 72)
+        second = aquarium_scene.CompactGrid(240, 72)
+        scene.frame(first, 0.0, 0.03)
+        scene.frame(second, 0.23, 0.03)
+        first_text = "".join(first._chars)
+        second_text = "".join(second._chars)
+        self.assertTrue(first_text.strip())
+        self.assertTrue(scene.lightning_cells)
+        self.assertIsNotNone(scene.machine_bounds)
+        self.assertGreater(
+            scene.machine_bounds[2] - scene.machine_bounds[0],
+            first.cols // 7,
+        )
+        self.assertNotEqual(first_text, second_text)
+        self.assertTrue(any(char in first_text for char in ("-", "|", "/", "\\")))
+
+    def test_abyss_machine_uses_gpu_detail_when_available(self):
+        try:
+            import gpu_vector_engine
+        except ImportError as error:
+            self.skipTest(str(error))
+        available, reason = gpu_vector_engine.availability()
+        if not available:
+            self.skipTest(reason)
+        scene = vector_scene.AbyssMachineAquarium(
+            160, 60, random.Random(23), 2.0
+        )
+        scene.attach_surface(SimpleNamespace(cw=9, ch=18))
+        try:
+            self.assertEqual(scene.render_backend, "gpu-detail")
+            grid = aquarium_scene.CompactGrid(160, 60)
+            scene.frame(grid, 0.0, 0.03)
+            self.assertTrue(any(grid._chars))
+            self.assertTrue(scene.lightning_cells)
+        finally:
+            scene.close()
+
+    def test_abyss_machine_uses_perspective_camera_depth(self):
+        scene = vector_scene.AbyssMachineAquarium(
+            200, 64, random.Random(24), 2.0
+        )
+        center = aquarium_scene.CompactGrid(200, 64)
+        oblique = aquarium_scene.CompactGrid(200, 64)
+        scene.camera.yaw = 0.0
+        scene.frame(center, 0.0, 0.03)
+        center_cells = set(scene.last_cells)
+        scene.camera.distance = 120
+        scene.frame(oblique, 0.0, 0.03)
+        self.assertNotEqual(center_cells, scene.last_cells)
+        self.assertGreater(max(center._depth), min(center._depth))
+
     def test_performance_uses_last_120_frames_and_reports_at_five_seconds(self):
         monitor = vector_scene.AquariumPerformance()
         for index in range(125):
@@ -303,6 +364,106 @@ class VectorSceneTest(unittest.TestCase):
         for fish in scene.fish:
             motion = scene._motion_geometry(fish["pattern"], fish, 0.8, 8)
             self.assertTrue(motion["semantic_pose"])
+
+    def test_magic_caster_preview_renders_both_semantic_entities(self):
+        scene = vector_scene.SemanticMagicCasterAquarium(
+            160, 80, random.Random(31), 2.1
+        )
+        self.assertEqual(
+            set(scene.semantic_visible_glyphs),
+            set(),
+        )
+        first = aquarium_scene.CompactGrid(160, 80)
+        second = aquarium_scene.CompactGrid(160, 80)
+        scene.frame(first, 0.0, 0.03)
+        first_glyphs = dict(scene.semantic_visible_glyphs)
+        scene.frame(second, 1.5, 0.03)
+        self.assertTrue(scene.last_cells)
+        self.assertTrue(all(count > 0 for count in first_glyphs.values()))
+        self.assertTrue(all(count > 0 for count in scene.semantic_visible_glyphs.values()))
+        self.assertNotEqual("".join(first._chars), "".join(second._chars))
+
+    def test_magic_caster_preview_orbits_and_zooms_the_perspective_camera(self):
+        scene = vector_scene.SemanticMagicCasterAquarium(
+            160, 80, random.Random(32), 2.1
+        )
+        before = scene.camera.snapshot()
+        self.assertTrue(scene.handle_pointer("down", 80, 40, 1.0))
+        self.assertTrue(scene.handle_pointer("move", 96, 44, 1.1))
+        self.assertTrue(scene.handle_pointer("up", 96, 44, 1.2))
+        after_orbit = scene.camera.snapshot()
+        delta = (
+            after_orbit["yaw_degrees"] - before["yaw_degrees"] + 180
+        ) % 360 - 180
+        self.assertLess(delta, 0)
+        self.assertNotEqual(before["pitch_degrees"], after_orbit["pitch_degrees"])
+        self.assertTrue(scene.handle_pointer("zoom_in", None, None, 1.3))
+        self.assertLess(
+            scene.camera.snapshot()["distance"],
+            after_orbit["distance"],
+        )
+
+    def test_interaction_lab_pulls_and_feeds_by_clicking_whole_entities(self):
+        scene = vector_scene.InteractiveGardenAquarium(
+            160, 80, random.Random(33), 2.1
+        )
+        first = aquarium_scene.CompactGrid(160, 80)
+        scene.frame(first, 0.0, 0.03)
+        carrot = scene.interactions.get(scene.CARROT_ID)
+        carrot_cell = next(iter(carrot.hit_cells))
+        self.assertTrue(scene.handle_click(*carrot_cell, 1.0))
+        self.assertEqual(scene.interactions.held_id, scene.CARROT_ID)
+        self.assertEqual(
+            [trace.rule_id for trace in scene.last_interaction],
+            ["pull-carrot"],
+        )
+        second = aquarium_scene.CompactGrid(160, 80)
+        scene.frame(second, 1.2, 0.03)
+        rabbit = scene.interactions.get(scene.RABBIT_ID)
+        rabbit_cell = next(iter(rabbit.hit_cells))
+        self.assertTrue(scene.handle_click(*rabbit_cell, 2.0))
+        self.assertFalse(carrot.visible)
+        self.assertTrue(rabbit.state["fed"])
+        self.assertIsNone(scene.interactions.held_id)
+        self.assertEqual(
+            [trace.rule_id for trace in scene.last_interaction],
+            ["rabbit-eats-carrot"],
+        )
+
+    def test_interaction_lab_supports_drag_and_rabbit_idle_motion(self):
+        scene = vector_scene.InteractiveGardenAquarium(
+            160, 80, random.Random(35), 2.1
+        )
+        grid = aquarium_scene.CompactGrid(160, 80)
+        scene.frame(grid, 0.0, 0.03)
+        carrot = scene.interactions.get(scene.CARROT_ID)
+        rabbit = scene.interactions.get(scene.RABBIT_ID)
+        carrot_cell = next(iter(carrot.hit_cells))
+        rabbit_cell = next(iter(rabbit.hit_cells))
+        self.assertTrue(scene.handle_pointer("down", *carrot_cell, 1.0))
+        self.assertTrue(scene.dragging_carrot)
+        self.assertTrue(scene.handle_pointer("move", *rabbit_cell, 1.2))
+        moved = scene.interactions.pose_for(scene.CARROT_ID)["anchor"]
+        self.assertLess(abs(moved[0] - rabbit_cell[0]), 2)
+        scene.frame(grid, 1.3, 0.03)
+        self.assertTrue(scene.handle_pointer("up", *rabbit_cell, 1.4))
+        self.assertTrue(rabbit.state["fed"])
+        self.assertFalse(carrot.visible)
+        actions = {
+            action["id"] for action in rabbit.semantic["actions"]
+        }
+        self.assertIn("limb-wave", actions)
+        first = scene._poses(0.0)
+        second = scene._poses(0.8)
+        self.assertNotEqual(
+            first[scene.RABBIT_ID]["anchor"],
+            second[scene.RABBIT_ID]["anchor"],
+        )
+        scene.frame(grid, 7.0, 0.03)
+        self.assertTrue(carrot.visible)
+        self.assertTrue(carrot.state["grounded"])
+        self.assertFalse(carrot.state["consumed"])
+        self.assertFalse(rabbit.state["fed"])
 
     def test_over_budget_aquarium_translates_once_and_reprojects_during_turns(self):
         scene = vector_scene.ColossalAquarium(512, 152, random.Random(16), 2.1)

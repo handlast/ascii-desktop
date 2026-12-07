@@ -8,6 +8,7 @@ cell selection, not model or ASCAI semantics.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -56,6 +57,8 @@ uniform mat4 u_entities[16];
 uniform mat4 u_entity_rotations[16];
 uniform vec3 u_light;
 uniform vec2 u_cell_grid;
+uniform vec2 u_cell_size;
+uniform int u_perspective;
 
 out vec4 v_color;
 flat out float v_glyph;
@@ -85,16 +88,26 @@ void main() {
 
     int entity = int(in_entity + 0.5);
     vec4 screen = u_entities[entity] * local_position;
-    vec2 cell_coord = screen.xy / vec2(6.0, 12.0) + in_splat_offset;
+    vec3 view_position = screen.xyz / max(abs(screen.w), 0.000001);
+    vec2 cell_coord = view_position.xy / u_cell_size + in_splat_offset;
     vec2 cell_center = floor(cell_coord + 0.5) + 0.5;
     vec2 ndc = cell_center / u_cell_grid * 2.0 - 1.0;
     // Keep the full model-depth range in the 24-bit depth buffer. Smaller
     // OpenGL depth means nearer, matching glyph_vectors' z-buffer.
-    float depth = clamp(
-        0.70 - screen.z * 0.005 - in_entity * 0.00001 + in_splat_bias * 0.005,
-        0.01,
-        0.99
-    );
+    float depth = u_perspective == 1
+        ? clamp(
+            view_position.z * 0.5 + 0.5
+            - in_entity * 0.00001,
+            0.01,
+            0.99
+        )
+        : clamp(
+            0.70 - screen.z * 0.005
+            - in_entity * 0.00001
+            + in_splat_bias * 0.005,
+            0.01,
+            0.99
+        );
     gl_Position = vec4(ndc.x, -ndc.y, depth, 1.0);
     gl_PointSize = 1.0;
 
@@ -107,7 +120,9 @@ void main() {
     v_glyph = in_glyph;
     v_source_index = in_source_index;
     v_entity = in_entity;
-    v_world_z = screen.z - in_splat_bias;
+    v_world_z = (
+        u_perspective == 1 ? -screen.w : screen.z
+    ) - in_splat_bias;
     v_component = in_component;
     v_inkable = in_inkable;
 }
@@ -393,7 +408,59 @@ def _flat_matrices(matrices: "np.ndarray") -> bytes:
     ).tobytes()
 
 
-def _entity_transform(pose: dict, cell_size=CELL_SIZE) -> tuple["np.ndarray", "np.ndarray"]:
+def _camera_projection(camera, cell_size, columns, rows, cell_aspect):
+    eye, forward, right, camera_up = camera.basis()
+    forward = np.asarray(forward, dtype="f4")
+    right = np.asarray(right, dtype="f4")
+    camera_up = np.asarray(camera_up, dtype="f4")
+    focal = rows * cell_aspect / (2.0 * math.tan(camera.fov_y * 0.5))
+    half_columns = columns * 0.5
+    half_rows = rows * 0.5
+    cell_width, cell_height = cell_size
+
+    def dot(left, right_values):
+        return sum(a * b for a, b in zip(left, right_values))
+
+    eye_right = dot(right, eye)
+    eye_up = dot(camera_up, eye)
+    eye_forward = dot(forward, eye)
+    x_base = focal * right
+    y_base = -(focal / cell_aspect) * camera_up
+    near, far = camera.near, camera.far
+    z_scale = -(far + near) / (far - near)
+    z_offset = 2.0 * far * near / (far - near)
+    return np.asarray((
+        (
+            *(cell_width * (x_base[i] + half_columns * forward[i])
+              for i in range(3)),
+            cell_width * (
+                -focal * eye_right + half_columns * -eye_forward
+            ),
+        ),
+        (
+            *(cell_height * (y_base[i] + half_rows * forward[i])
+              for i in range(3)),
+            cell_height * (
+                (focal / cell_aspect) * eye_up + half_rows * -eye_forward
+            ),
+        ),
+        (
+            *(z_scale * forward[i] for i in range(3)),
+            z_scale * -eye_forward + z_offset,
+        ),
+        (*forward, -eye_forward),
+    ), dtype="f4")
+
+
+def _entity_transform(
+    pose: dict,
+    cell_size=CELL_SIZE,
+    *,
+    camera=None,
+    columns=None,
+    rows=None,
+    cell_aspect=None,
+) -> tuple["np.ndarray", "np.ndarray"]:
     anchor_x, anchor_y, _anchor_z = pose.get("anchor", (0.0, 0.0, 0.0))
     scale_x, scale_y, scale_z = pose.get("scale", (1.0, 1.0, 1.0))
     rotation = np.asarray(
@@ -403,14 +470,28 @@ def _entity_transform(pose: dict, cell_size=CELL_SIZE) -> tuple["np.ndarray", "n
     linear = rotation @ np.diag(
         np.asarray((scale_x, scale_y, scale_z), dtype="f4")
     )
-    entity = _identity()
-    cell_x, cell_y = cell_size
-    entity[0, :3] = linear[0] * cell_x
-    entity[1, :3] = -linear[1] * cell_y / 2.1
-    entity[2, :3] = linear[2]
-    entity[0, 3] = anchor_x * cell_x
-    entity[1, 3] = anchor_y * cell_y
-    entity[2, 3] = _anchor_z
+    if camera is None:
+        entity = _identity()
+        cell_x, cell_y = cell_size
+        entity[0, :3] = linear[0] * cell_x
+        entity[1, :3] = -linear[1] * cell_y / 2.1
+        entity[2, :3] = linear[2]
+        entity[0, 3] = anchor_x * cell_x
+        entity[1, 3] = anchor_y * cell_y
+        entity[2, 3] = _anchor_z
+    else:
+        if columns is None or rows is None or cell_aspect is None:
+            raise ValueError("透视渲染需要 columns、rows 和 cell_aspect")
+        world = _identity()
+        world[:3, :3] = linear
+        world[:3, 3] = (anchor_x, anchor_y, _anchor_z)
+        entity = _camera_projection(
+            camera,
+            cell_size,
+            columns,
+            rows,
+            cell_aspect,
+        ) @ world
     normal_rotation = _identity()
     normal_rotation[:3, :3] = rotation
     return entity, normal_rotation
@@ -471,6 +552,7 @@ class GpuVectorEngine:
         self.columns = columns
         self.rows = rows
         self.cell_size = tuple(cell_size)
+        self.cell_aspect = self.cell_size[1] / self.cell_size[0]
         self.font_path = font_path
         self.light = tuple(light)
         self.background = tuple(background)
@@ -551,6 +633,8 @@ class GpuVectorEngine:
             fragment_shader=CELL_FRAGMENT_SHADER,
         )
         self._cell_program["u_cell_grid"].value = (self.columns, self.rows)
+        self._cell_program["u_cell_size"].value = self.cell_size
+        self._cell_program["u_perspective"].value = 0
         self._cell_program["u_light"].value = self.light
         self._present_program = self.ctx.program(
             vertex_shader=PRESENT_VERTEX_SHADER,
@@ -627,9 +711,7 @@ class GpuVectorEngine:
 
     def _build_atlas(self, characters) -> None:
         unique = tuple(dict.fromkeys(characters))
-        columns = 16
         tile_width, tile_height = self.cell_size
-        rows = (len(unique) + columns - 1) // columns
         layers = np.zeros(
             (len(unique), tile_height, tile_width, 4),
             dtype="u1",
@@ -889,6 +971,7 @@ class GpuVectorEngine:
         self,
         poses: dict,
         *,
+        camera=None,
         image: bool = False,
         cells: bool = False,
         cell_batch: bool = False,
@@ -913,6 +996,10 @@ class GpuVectorEngine:
             entity, rotation = _entity_transform(
                 poses[identifier],
                 self.cell_size,
+                camera=camera,
+                columns=self.columns,
+                rows=self.rows,
+                cell_aspect=self.cell_aspect,
             )
             entity_matrices[slot] = entity
             entity_rotations[slot] = rotation
@@ -925,6 +1012,7 @@ class GpuVectorEngine:
         self._cell_program["u_entity_rotations"].write(
             _flat_matrices(entity_rotations)
         )
+        self._cell_program["u_perspective"].value = 0 if camera is None else 1
 
         self._cell_fbo.use()
         self.ctx.viewport = (0, 0, self.columns, self.rows)

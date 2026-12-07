@@ -375,7 +375,7 @@ def _infer_actions(entity, category, behavior):
             (
                 "arm-", "tentacle-", "oral-arm-", "tail-", "wing-",
                 "claw-", "leg-", "crest-", "spine-ray-", "dorsal-ray-",
-                "branch-",
+                "branch-", "ear-",
             )
         )
     ]

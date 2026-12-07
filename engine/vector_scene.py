@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import random
+import sys
 import time
 from collections import deque
 from functools import cache, lru_cache
@@ -13,9 +15,14 @@ from statistics import median
 
 import aquarium_scene
 import ascii_model
+import camera3d
+import doctor_doom
 import glyph_vectors
+import interaction_rules
+import model_fidelity
 import representative_models
 import semantic_composition
+import semantic_plan
 import semantic_volume
 import world_rules
 from scenes import Scene
@@ -1171,6 +1178,928 @@ class MagicSealAquarium(SemanticConstructsAquarium):
             },
         })
         self._paint_construct(g, self.seal, pose, 180, 225)
+
+
+class AbyssMachineAquarium(Scene):
+    """Doctor Doom as a sorcerous machine in a black abyss."""
+
+    def setup(self):
+        self.doom = doctor_doom.build_doctor_doom()
+        self.machine = self.doom.asset
+        self.shock_source = self.doom.emitter
+        self.shock_glyph = self.doom.emitter_glyph
+        self.machine_fidelity = model_fidelity.audit_model(
+            self.machine.entity,
+            self.machine.document,
+            tier="fine",
+            importance=1.0,
+        )
+        if not self.machine_fidelity["passed"]:
+            failed = [
+                check["name"]
+                for check in self.machine_fidelity["checks"]
+                if not check["pass"]
+            ]
+            raise ValueError(f"深渊机械未通过精模门禁: {failed}")
+        self.machine_rotation = (0.02, 0.10, -0.045)
+        self.camera = camera3d.OrbitCamera(
+            target=(0, 8, 0),
+            yaw=-0.40,
+            pitch=0.08,
+            distance=180,
+            fov_y=math.radians(38),
+            min_distance=80,
+            max_distance=360,
+        )
+        ys = [glyph.position[1] for glyph in self.machine.entity.glyphs]
+        focal = (
+            self.rows * self.aspect
+            / (2.0 * math.tan(self.camera.fov_y * 0.5))
+        )
+        self.machine_scale = (
+            self.rows * 0.80 * self.aspect * self.camera.distance
+            / (focal * (max(ys) - min(ys)))
+        )
+        self.machine_bounds = None
+        self.last_cells = set()
+        self.lightning_cells = set()
+        self._gpu_engine = None
+        self._gpu_chars = ()
+        self.render_backend = "cpu-detail"
+        self._colorref = lru_cache(maxsize=4096)(ascii_model.colorref)
+        self.dust = [
+            (
+                self.rng.randrange(self.cols),
+                self.rng.randrange(self.rows),
+                self.rng.uniform(0, math.tau),
+                self.rng.choice((1, 2, 3)),
+            )
+            for _ in range(max(90, self.cols * self.rows // 420))
+        ]
+        self.floor = [
+            (
+                x,
+                min(self.rows - 2, int(self.rows * 0.84 + self.rng.uniform(-5, 8))),
+                "~" if self.rng.random() < 0.22 else (
+                    "_" if self.rng.random() < 0.6 else "-"
+                ),
+            )
+            for x in range(0, self.cols, max(2, self.cols // 150))
+        ]
+
+    def attach_surface(self, surface):
+        """Attach the GPU detail backend once the real character cell is known."""
+        site_packages = (
+            Path(__file__).resolve().parents[1]
+            / "tmp"
+            / "vector-engine-research"
+            / "venv"
+            / "Lib"
+            / "site-packages"
+        )
+        if site_packages.exists() and str(site_packages) not in sys.path:
+            sys.path.insert(0, str(site_packages))
+        try:
+            import gpu_vector_engine
+        except ImportError as error:
+            logging.warning("abyss-machine keeps CPU detail: %s", error)
+            return
+        available, reason = gpu_vector_engine.availability()
+        if not available:
+            logging.warning("abyss-machine keeps CPU detail: %s", reason)
+            return
+        engine = gpu_vector_engine.GpuVectorEngine(
+            self.cols,
+            self.rows,
+            cell_size=(surface.cw, surface.ch),
+            coverage="detail",
+            temporal_smoothing=0.88,
+            glyph_hold_frames=2,
+            component_hold_frames=2,
+        )
+        try:
+            engine.prepare((self.machine.entity,))
+        except Exception:
+            engine.close()
+            raise
+        self._gpu_engine = engine
+        self._gpu_chars = engine.glyph_chars
+        self.render_backend = "gpu-detail"
+        logging.info(
+            "abyss-machine backend=gpu-detail grid=%dx%d cell=%dx%d glyphs=%d",
+            self.cols,
+            self.rows,
+            surface.cw,
+            surface.ch,
+            len(self.machine.entity.glyphs),
+        )
+
+    def close(self):
+        if self._gpu_engine is not None:
+            self._gpu_engine.close()
+            self._gpu_engine = None
+
+    def _pose(self, timestamp):
+        pose = semantic_composition.sample_actions(
+            self.machine.entity,
+            self.machine.document,
+            ["limb-wave", "breathe"],
+            timestamp,
+            {
+                "limb-wave": {"amplitude": 0.035, "frequency": 0.22},
+                "breathe": {"amplitude": 0.006, "frequency": 0.18},
+            },
+        )
+        pose.setdefault("bones", {}).update({
+            "arm-right": (0, 0, 2.18),
+            "forearm-right": (0, 0, 0.08),
+        })
+        pulse = 1.0 + math.sin(timestamp * 1.35) * 0.008
+        pose.update({
+            "anchor": (
+                0,
+                math.sin(timestamp * 0.42) * 0.24,
+                0,
+            ),
+            "rotation": (
+                self.machine_rotation[0],
+                self.machine_rotation[1] + math.sin(timestamp * 0.27) * 0.012,
+                self.machine_rotation[2] + math.sin(timestamp * 0.36) * 0.008,
+            ),
+            "scale": tuple(self.machine_scale * pulse * value
+                           for value in pose.get("scale", (1, 1, 1))),
+        })
+        return pose
+
+    def _local_to_cell(self, pose, point):
+        rotation = glyph_vectors.rotation_matrix(pose["rotation"])
+        scale = pose["scale"]
+        world = glyph_vectors._matrix_vector(
+            rotation,
+            tuple(value * factor for value, factor in zip(point, scale)),
+        )
+        anchor = pose["anchor"]
+        projected = self.camera.project(
+            tuple(anchor[index] + world[index] for index in range(3)),
+            self.cols,
+            self.rows,
+            self.aspect,
+        )
+        if projected is None:
+            return (0, 0)
+        return (round(projected[0]), round(projected[1]))
+
+    def _emitter_cell(self, pose):
+        bone_poses, rest_joints = glyph_vectors._prepare_bones(
+            self.machine.entity.bones,
+            pose.get("bones", {}),
+        )
+        position, _normal = glyph_vectors._skin_glyph(
+            self.shock_glyph,
+            bone_poses,
+            rest_joints,
+        )
+        return self._local_to_cell(pose, position)
+
+    def _draw_abyss(self, g, timestamp):
+        deep = self._colorref("#07151c")
+        rust = self._colorref("#21100c")
+        ember = self._colorref("#5a2417")
+        for x, y, phase, layer in self.dust:
+            pulse = math.sin(timestamp * (0.22 + layer * 0.09) + phase)
+            if pulse < -0.55:
+                continue
+            char = "·" if layer > 1 else "."
+            color = ember if layer == 3 and pulse > 0.72 else (
+                rust if layer == 2 and pulse > 0.4 else deep
+            )
+            g.put_authored(x, y, char, color, 8 + layer * 4, 95 + layer * 22, 0)
+        for side in (0.055, 0.945):
+            base = int(self.cols * side)
+            for y in range(0, self.rows, 2):
+                sway = int(math.sin(y * 0.073 + side * 31) * 3)
+                x = base + sway
+                char = "/" if y % 4 else "\\"
+                g.put_authored(x, y, char, rust if y % 6 == 0 else deep,
+                               6 + (y % 12), 105, 0)
+        floor_color = self._colorref("#1b1110")
+        floor_lit = self._colorref("#274a50")
+        for x, y, char in self.floor:
+            g.put_authored(x, y, char, floor_lit if (x // 7) % 9 == 0 else floor_color,
+                           30, 125, 0)
+
+    def _paint_machine(self, g, pose):
+        if self._gpu_engine is not None:
+            batch = self._gpu_engine.render(
+                {self.machine.entity.identifier: pose},
+                camera=self.camera,
+                cell_batch=True,
+            ).cell_batch
+            xs = batch.xs.tolist()
+            ys = batch.ys.tolist()
+            self.last_cells = set(zip(xs, ys))
+            if not xs:
+                return
+            depths = batch.zs
+            low = float(depths.min())
+            high = float(depths.max())
+            span = max(1e-6, high - low)
+            depth_values = (
+                88 + (high - depths) / span * 126
+            ).round().astype("u1").tolist()
+            colors = batch.colors.tolist()
+            glyph_indexes = batch.glyph_indexes.tolist()
+            alphas = batch.alphas.tolist()
+            for index, x in enumerate(xs):
+                g.put_authored(
+                    x,
+                    ys[index],
+                    self._gpu_chars[glyph_indexes[index]],
+                    colors[index],
+                    depth_values[index],
+                    alphas[index],
+                    0,
+                )
+            self.machine_bounds = (min(xs), min(ys), max(xs), max(ys))
+            return
+        render = glyph_vectors.render_frame(
+            (self.machine.entity,),
+            {self.machine.entity.identifier: pose},
+            self.cols,
+            self.rows,
+            cell_aspect=self.aspect,
+            ambient=0.68,
+            diffuse=0.36,
+            cells_only=True,
+            coverage="detail",
+            camera=self.camera,
+        )
+        trace = render["trace"]
+        xs = [cell[0] for cell in trace]
+        ys = [cell[1] for cell in trace]
+        self.last_cells = set(zip(xs, ys))
+        if not xs:
+            return
+        depths = [cell[2] for cell in trace]
+        low = min(depths)
+        high = max(depths)
+        span = max(1e-6, high - low)
+        for index, (x, y, z, char, color, alpha) in enumerate(trace):
+            depth = 88 + round((high - z) / span * 126)
+            g.put_authored(
+                x,
+                y,
+                char,
+                ascii_model.colorref(color),
+                depth,
+                alpha,
+                0,
+            )
+        self.machine_bounds = (
+            min(xs),
+            min(ys),
+            max(xs),
+            max(ys),
+        )
+
+    def _stroke(self, g, start, end, color, depth, alpha=255):
+        x0, y0 = start
+        x1, y1 = end
+        steps = max(1, max(abs(x1 - x0), abs(y1 - y0)))
+        for step in range(steps + 1):
+            amount = step / steps
+            x = round(x0 + (x1 - x0) * amount)
+            y = round(y0 + (y1 - y0) * amount)
+            dx, dy = x1 - x0, y1 - y0
+            if abs(dx) > abs(dy) * 1.4:
+                char = "-"
+            elif abs(dy) > abs(dx) * 1.4:
+                char = "|"
+            else:
+                char = "\\" if dx * dy >= 0 else "/"
+            g.put_authored(x, y, char, color, depth, alpha, 0)
+            self.last_cells.add((x, y))
+            self.lightning_cells.add((x, y))
+
+    def _draw_lightning(self, g, timestamp, pose):
+        source = self._emitter_cell(pose)
+        rng = random.Random(int(timestamp * 8.0) + 917)
+        hot = self._colorref("#efffe8")
+        cyan = self._colorref("#68ff9a")
+        blue = self._colorref("#22b780")
+        gold = self._colorref("#e9d06e")
+        glow = self._colorref("#0b3828")
+        surge = max(0.0, math.sin(timestamp * 2.25 - 0.7)) ** 7
+        bolt_count = 4 if surge > 0.16 else 3
+        for bolt in range(bolt_count):
+            end = (
+                source[0] + int(self.cols * (0.12 + rng.random() * 0.23)),
+                source[1] - int(self.rows * (0.08 + rng.random() * 0.38)),
+            )
+            points = [(source[0] + rng.randint(-1, 2),
+                       source[1] + rng.randint(-2, 2))]
+            steps = rng.randint(7, 11)
+            for step in range(1, steps + 1):
+                amount = step / steps
+                jitter = math.sin(math.pi * amount) * (3.0 + 6.0 * rng.random())
+                sign = -1 if rng.random() < 0.5 else 1
+                x = round(source[0] + (end[0] - source[0]) * amount + sign * jitter)
+                y = round(
+                    source[1]
+                    + (end[1] - source[1]) * amount
+                    + rng.uniform(-2.2, 2.2) * math.sin(math.pi * amount)
+                )
+                points.append((x, y))
+            color = (hot, cyan, blue, gold)[bolt % 4]
+            for start, finish in zip(points, points[1:]):
+                self._stroke(g, start, finish, glow, 214, 82)
+                self._stroke(g, start, finish, color, 238, 255)
+            branch_origin = points[rng.randint(2, max(2, len(points) - 3))]
+            branch_end = (
+                branch_origin[0] + rng.randint(-18, 20),
+                branch_origin[1] - rng.randint(5, 23),
+            )
+            self._stroke(g, branch_origin, branch_end, cyan if bolt % 2 else gold,
+                         244, 235)
+            for _ in range(5):
+                x = end[0] + rng.randint(-12, 12)
+                y = end[1] + rng.randint(-10, 10)
+                g.put_authored(x, y, rng.choice(("+", "·", "'", "`")),
+                               gold if rng.random() < 0.32 else cyan,
+                               246, rng.choice((145, 210, 255)), 0)
+                self.last_cells.add((x, y))
+                self.lightning_cells.add((x, y))
+        for index in range(28):
+            angle = math.tau * index / 28 + timestamp * 0.4
+            radius = 5.5 + 2.4 * (0.5 + 0.5 * math.sin(timestamp * 7.0 + index))
+            x = round(source[0] + math.cos(angle) * radius * 1.2)
+            y = round(source[1] + math.sin(angle) * radius / self.aspect)
+            g.put_authored(x, y, "+" if index % 5 == 0 else "·",
+                           hot if index % 7 == 0 else cyan,
+                           234, 140 + round(95 * surge), 0)
+            self.last_cells.add((x, y))
+            self.lightning_cells.add((x, y))
+        sigil = [
+            (
+                round(source[0] + math.cos(math.tau * index / 6 + timestamp * 0.24)
+                      * 13.0),
+                round(source[1] + math.sin(math.tau * index / 6 + timestamp * 0.24)
+                      * 6.2),
+            )
+            for index in range(6)
+        ]
+        for index, point in enumerate(sigil):
+            self._stroke(g, point, sigil[(index + 1) % len(sigil)],
+                         cyan if index % 2 else gold, 230, 178)
+            g.put_authored(*point, "✦", hot, 240, 225, 0)
+            self.last_cells.add(point)
+            self.lightning_cells.add(point)
+        for ring_radius, count in ((8.0, 18), (12.0, 24)):
+            for index in range(count):
+                angle = math.tau * index / count - timestamp * 0.31
+                x = round(source[0] + math.cos(angle) * ring_radius)
+                y = round(source[1] + math.sin(angle) * ring_radius * 0.48)
+                g.put_authored(
+                    x, y, "·" if index % 3 else "✧",
+                    cyan if (index + ring_radius) % 2 else gold,
+                    229, 168 if index % 3 else 230, 0,
+                )
+                self.last_cells.add((x, y))
+                self.lightning_cells.add((x, y))
+        for radius in (2, 4, 7):
+            for angle in (0.0, math.pi * 0.5, math.pi, math.pi * 1.5):
+                x = round(source[0] + math.cos(angle) * radius * 1.15)
+                y = round(source[1] + math.sin(angle) * radius / self.aspect)
+                self._stroke(g, source, (x, y), hot, 250, 255)
+
+    def frame(self, g, timestamp, dt):
+        self.lightning_cells = set()
+        self.camera.yaw = -0.40 + math.sin(timestamp * 0.12) * 0.045
+        self.camera.pitch = 0.08 + math.sin(timestamp * 0.17) * 0.012
+        self._draw_abyss(g, timestamp)
+        pose = self._pose(timestamp)
+        self._paint_machine(g, pose)
+        self._draw_lightning(g, timestamp, pose)
+
+
+class SemanticMagicCasterAquarium(SemanticConstructsAquarium):
+    """Live preview of a semantic humanoid caster over a giant command circle."""
+
+    def setup(self):
+        aquarium_scene.SharkAquarium.setup(self)
+        self.fish = []
+        self.large = []
+        self._enabled = []
+        self._next_hero_at = float("inf")
+        plan_dir = Path(__file__).with_name("examples") / "semantic-plan"
+        self.caster = semantic_plan.compile_plan(json.loads(
+            (plan_dir / "elf-caster.json").read_text(encoding="utf-8")
+        ))
+        self.circle = semantic_plan.compile_plan(json.loads(
+            (plan_dir / "grand-command-circle.json").read_text(encoding="utf-8")
+        ))
+        self.semantic_entities = (self.circle.entity, self.caster.entity)
+        self.circle_rotation = (math.pi * 0.5, 0, 0.03)
+        self.camera = camera3d.OrbitCamera(
+            target=(0, -4, 0),
+            yaw=0.16,
+            pitch=0.22,
+            distance=210,
+            min_distance=70,
+            max_distance=420,
+        )
+        focal = (
+            self.rows
+            * self.aspect
+            / (2.0 * math.tan(self.camera.fov_y * 0.5))
+        )
+        self.circle_scale = (
+            self.cols * 0.42
+            * self.camera.distance
+            / (focal * 72.0)
+        )
+        self.caster_scale = (
+            self.rows * 0.36 * self.aspect * self.camera.distance
+            / (focal * 43.0)
+        )
+        self._colorref = lru_cache(maxsize=4096)(ascii_model.colorref)
+        self.camera_drag = False
+        self.camera_last_cell = None
+        self.last_cells = set()
+        self.semantic_visible_glyphs = {}
+        logging.info(
+            "magic-caster layout grid=%dx%d aspect=%.3f circle=%.3f caster=%.3f",
+            self.cols,
+            self.rows,
+            self.aspect,
+            self.circle_scale,
+            self.caster_scale,
+        )
+
+    def _semantic_poses(self, timestamp):
+        caster_pose = semantic_composition.sample_actions(
+            self.caster.entity,
+            self.caster.document,
+            ["float", "limb-wave", "breathe"],
+            timestamp,
+            {
+                "float": {"amplitude": 0.48, "frequency": 0.18},
+                "limb-wave": {"amplitude": 0.13, "frequency": 0.34},
+                "breathe": {"amplitude": 0.009, "frequency": 0.18},
+            },
+        )
+        scale = tuple(
+            self.caster_scale * value
+            for value in caster_pose.get("scale", (1, 1, 1))
+        )
+        caster_pose.update({
+            "anchor": (
+                0,
+                -11 + caster_pose["anchor"][1],
+                10,
+            ),
+            "rotation": (0, 0, -0.015 + math.sin(timestamp * 0.19) * 0.012),
+            "scale": scale,
+        })
+        circle_pose = semantic_composition.sample_actions(
+            self.circle.entity,
+            self.circle.document,
+            ["counter-rotate", "rotate", "breathe"],
+            timestamp,
+            {
+                "counter-rotate": {"rate": 0.18},
+                "rotate": {"rate": 0.16},
+                "breathe": {"amplitude": 0.006, "frequency": 0.22},
+            },
+        )
+        circle_pose.update({
+            "anchor": (0, -27, 0),
+            "rotation": (
+                self.circle_rotation[0],
+                math.sin(timestamp * 0.17) * 0.018,
+                self.circle_rotation[2],
+            ),
+            "scale": tuple(
+                self.circle_scale * value
+                for value in circle_pose.get("scale", (1, 1, 1))
+            ),
+        })
+        return {
+            self.caster.entity.identifier: caster_pose,
+            self.circle.entity.identifier: circle_pose,
+        }
+
+    def frame(self, g, timestamp, dt):
+        aquarium_scene.SharkAquarium.frame(self, g, timestamp, dt)
+        render = glyph_vectors.render_frame(
+            self.semantic_entities,
+            self._semantic_poses(timestamp),
+            self.cols,
+            self.rows,
+            cell_aspect=self.aspect,
+            ambient=0.76,
+            diffuse=0.34,
+            camera=self.camera,
+            cells_only=True,
+            compact=True,
+        )
+        cells = render["cells"]
+        self.semantic_visible_glyphs = render["visible_glyphs"]
+        xs = cells.xs.tolist()
+        ys = cells.ys.tolist()
+        self.last_cells = set(zip(xs, ys))
+        if not xs:
+            return
+        depths = cells.zs
+        low = float(depths.min())
+        high = float(depths.max())
+        span = max(1e-6, high - low)
+        depth_values = (
+            72 + (high - depths) / span * 150
+        ).round().astype("u1").tolist()
+        red = cells.colors[:, 0].astype("u4")
+        green = cells.colors[:, 1].astype("u4") << 8
+        blue = cells.colors[:, 2].astype("u4") << 16
+        colors = (red | green | blue).tolist()
+        char_indexes = cells.char_indexes.tolist()
+        alphas = cells.alphas.tolist()
+        for index, x in enumerate(xs):
+            g.put_authored(
+                x,
+                ys[index],
+                cells.glyph_chars[char_indexes[index]],
+                colors[index],
+                depth_values[index],
+                alphas[index],
+                0,
+            )
+        g.text(3, 2, "ORBIT CAMERA", "6")
+        g.text(3, 4, "LEFT DRAG: ROTATE | WHEEL: ZOOM", "7")
+        snapshot = self.camera.snapshot()
+        g.text(
+            3,
+            6,
+            (
+                f"YAW {snapshot['yaw_degrees']:+.1f}  "
+                f"PITCH {snapshot['pitch_degrees']:+.1f}  "
+                f"DIST {snapshot['distance']:.1f}"
+            ),
+            "5",
+        )
+
+    def handle_pointer(self, action, column, row, now):
+        if action == "down" and column is not None:
+            self.camera_drag = True
+            self.camera_last_cell = (column, row)
+            return True
+        if (
+            action == "move"
+            and self.camera_drag
+            and column is not None
+            and self.camera_last_cell is not None
+        ):
+            dx = column - self.camera_last_cell[0]
+            dy = row - self.camera_last_cell[1]
+            self.camera.orbit(-dx * 0.018, dy * 0.014)
+            self.camera_last_cell = (column, row)
+            return True
+        if action == "up":
+            was_dragging = self.camera_drag
+            self.camera_drag = False
+            self.camera_last_cell = None
+            return was_dragging
+        if action in {"zoom_in", "zoom_out"}:
+            self.camera.zoom(1 if action == "zoom_in" else -1)
+            return True
+        return False
+
+
+class InteractiveGardenAquarium(SemanticConstructsAquarium):
+    """Small live proof of click, holding, feeding, collision and rule state."""
+
+    CARROT_ID = "interactive-carrot"
+    RABBIT_ID = "interactive-rabbit"
+
+    def setup(self):
+        aquarium_scene.SharkAquarium.setup(self)
+        self.fish = []
+        self.large = []
+        self._enabled = []
+        self._next_hero_at = float("inf")
+        plan_dir = Path(__file__).with_name("examples") / "semantic-plan"
+        self.carrot = semantic_plan.compile_plan(json.loads(
+            (plan_dir / "interactive-carrot.json").read_text(encoding="utf-8")
+        ))
+        rabbit_base = semantic_plan.compile_plan(json.loads(
+            (plan_dir / "interactive-rabbit.json").read_text(encoding="utf-8")
+        ))
+        rabbit_edit = json.loads((
+            Path(__file__).with_name("examples")
+            / "component-edits"
+            / "rabbit-ears-volume.json"
+        ).read_text(encoding="utf-8"))
+        self.rabbit_edit = model_fidelity.apply_component_edit(
+            rabbit_base.entity,
+            rabbit_base.document,
+            rabbit_edit,
+        )
+        self.rabbit_fidelity = model_fidelity.audit_model(
+            self.rabbit_edit.entity,
+            self.rabbit_edit.semantic,
+            tier="coarse",
+            importance=0.5,
+        )
+        self.carrot_fidelity = model_fidelity.audit_model(
+            self.carrot.entity,
+            self.carrot.document,
+            tier="coarse",
+            importance=0.3,
+        )
+        rules = interaction_rules.load_rule_set(
+            Path(__file__).with_name("examples")
+            / "interaction-rules"
+            / "carrot-rabbit.json"
+        )
+        self.interactions = interaction_rules.InteractionWorld(rules)
+        carrot_scale = self._fit_scale(
+            self.carrot.entity,
+            self.cols * 0.16,
+            self.rows * 0.42,
+            (0, 0, 0),
+            self.aspect,
+        )
+        rabbit_scale = self._fit_scale(
+            self.rabbit_edit.entity,
+            self.cols * 0.25,
+            self.rows * 0.42,
+            (0, 0, 0),
+            self.aspect,
+        )
+        self.interactions.register(
+            self.carrot.entity,
+            self.carrot.document,
+            tags=("carrot", "edible", "plant", "pullable"),
+            traits={"food_class": "plant"},
+            state={"grounded": True, "pulled": False, "consumed": False},
+            pose={
+                "anchor": [self.cols * 0.28, self.rows * 0.70, 40],
+                "rotation": [0, 0, 0],
+                "scale": [carrot_scale, carrot_scale, carrot_scale],
+            },
+        )
+        self.interactions.register(
+                self.rabbit_edit.entity,
+                self.rabbit_edit.semantic,
+            tags=("rabbit", "animal", "herbivore"),
+            traits={"diet": ["plant"]},
+            state={"fed": False},
+            pose={
+                "anchor": [self.cols * 0.70, self.rows * 0.68, 20],
+                "rotation": [0, 0, 0],
+                "scale": [rabbit_scale, rabbit_scale, rabbit_scale],
+            },
+        )
+        self._colorref = lru_cache(maxsize=4096)(ascii_model.colorref)
+        self.last_cells = set()
+        self.last_interaction = ()
+        self.contacts = ()
+        self.dragging_carrot = False
+        self.drag_offset = (0.0, 0.0)
+        logging.info(
+            "interaction-lab layout grid=%dx%d carrot=%.3f rabbit=%.3f",
+            self.cols,
+            self.rows,
+            carrot_scale,
+            rabbit_scale,
+        )
+        logging.info(
+            "interaction-lab fidelity carrot=%s rabbit=%s edit=%r",
+            self.carrot_fidelity["passed"],
+            self.rabbit_fidelity["passed"],
+            self.rabbit_edit.report,
+        )
+
+    def _poses(self, timestamp):
+        rabbit = self.interactions.get(self.RABBIT_ID)
+        carrot_pose = self.interactions.pose_for(self.CARROT_ID)
+        if self.interactions.held_id == self.CARROT_ID:
+            carrot_pose["anchor"][1] += math.sin(timestamp * 2.4) * 0.2
+        rabbit_pose = semantic_composition.sample_actions(
+            rabbit.entity,
+            rabbit.semantic,
+            ["float", "limb-wave", "breathe"],
+            timestamp,
+            {
+                "float": {"amplitude": 0.32, "frequency": 0.38},
+                "limb-wave": {
+                    "amplitude": 0.28 if rabbit.state.get("fed") else 0.18,
+                    "frequency": 1.15 if rabbit.state.get("fed") else 0.62,
+                    "phase_step": 0.8,
+                },
+                "breathe": {"amplitude": 0.012, "frequency": 0.25},
+            },
+        )
+        rabbit_base = self.interactions.pose_for(self.RABBIT_ID)
+        rabbit_pose["anchor"] = [
+            rabbit_base["anchor"][0],
+            rabbit_base["anchor"][1] + rabbit_pose["anchor"][1],
+            rabbit_base["anchor"][2],
+        ]
+        rabbit_pose["rotation"] = rabbit_base["rotation"]
+        rabbit_pose["scale"] = [
+            base * animated
+            for base, animated in zip(
+                rabbit_base["scale"],
+                rabbit_pose.get("scale", (1, 1, 1)),
+            )
+        ]
+        if rabbit.state.get("fed"):
+            rabbit_pose["anchor"][1] -= 0.35 + abs(
+                math.sin(timestamp * 3.0)
+            ) * 1.1
+            rabbit_pose["anchor"][0] += math.sin(timestamp * 4.0) * 0.35
+            rabbit_pose["rotation"][2] += math.sin(timestamp * 2.4) * 0.04
+        else:
+            rabbit_pose["anchor"][1] -= (
+                max(0.0, math.sin(timestamp * 1.1)) ** 8
+            ) * 1.25
+            rabbit_pose["anchor"][0] += math.sin(timestamp * 0.42) * 0.35
+        return {
+            self.CARROT_ID: carrot_pose,
+            self.RABBIT_ID: rabbit_pose,
+        }
+
+    def frame(self, g, timestamp, dt):
+        aquarium_scene.SharkAquarium.frame(self, g, timestamp, dt)
+        timed = self.interactions.update(timestamp)
+        if timed:
+            self.last_interaction = timed
+            logging.info(
+                "interaction timed rules=%s",
+                [trace.rule_id for trace in timed],
+            )
+        visible = [
+            actor
+            for actor in self.interactions.actors.values()
+            if actor.visible
+        ]
+        entities = tuple(actor.entity for actor in visible)
+        poses = self._poses(timestamp)
+        render = glyph_vectors.render_frame(
+            entities,
+            {entity.identifier: poses[entity.identifier] for entity in entities},
+            self.cols,
+            self.rows,
+            cell_aspect=self.aspect,
+            ambient=0.78,
+            diffuse=0.32,
+        )
+        self.interactions.observe(render)
+        self.contacts = self.interactions.contact_pairs()
+        if not getattr(self, "_interaction_bounds_logged", False):
+            logging.info(
+                "interaction-lab hit bounds carrot=%r rabbit=%r",
+                self.interactions.get(self.CARROT_ID).screen_bounds,
+                self.interactions.get(self.RABBIT_ID).screen_bounds,
+            )
+            self._interaction_bounds_logged = True
+        self.last_cells = {
+            (cell["x"], cell["y"])
+            for cell in render["trace"]
+        }
+        trace = render["trace"]
+        if trace:
+            depths = [cell["z"] for cell in trace]
+            low, high = min(depths), max(depths)
+            span = max(1e-6, high - low)
+            for cell in trace:
+                depth = round(64 + (high - cell["z"]) / span * 150)
+                g.put_authored(
+                    cell["x"],
+                    cell["y"],
+                    cell["char"],
+                    self._colorref(cell["color"]),
+                    depth,
+                    cell["alpha"],
+                    0,
+                )
+        carrot = self.interactions.get(self.CARROT_ID)
+        rabbit = self.interactions.get(self.RABBIT_ID)
+        g.text(3, 2, "NATIVE INTERACTION LAB", "6")
+        g.text(
+            3,
+            8,
+            (
+                f"RABBIT {self.rabbit_fidelity['tier'].upper()} "
+                f"{self.rabbit_fidelity['counts']['glyphs']}G | EAR EDIT: VOLUME"
+            ),
+            "5",
+        )
+        if rabbit.state.get("fed"):
+            instruction = "BIOLOGICAL RULE: RABBIT FED; CARROT CONSUMED"
+        elif self.interactions.held_id == self.CARROT_ID:
+            instruction = "DRAG CARROT ONTO RABBIT OR CLICK RABBIT"
+        elif carrot.state.get("grounded"):
+            instruction = "CLICK OR DRAG CARROT TO PULL IT OUT"
+        else:
+            instruction = "CLICK RABBIT TO FEED IT"
+        g.text(3, 4, instruction, "7")
+        if self.last_interaction:
+            trace_text = " / ".join(
+                f"{trace.domain}:{trace.rule_id}"
+                for trace in self.last_interaction
+            )
+            g.text(3, 6, trace_text, "5")
+
+    def handle_click(self, column, row, now):
+        self.last_interaction = self.interactions.click(column, row, now)
+        if self.last_interaction:
+            logging.info(
+                "interaction rules=%s held=%s",
+                [trace.rule_id for trace in self.last_interaction],
+                self.interactions.held_id,
+            )
+        if self.interactions.held_id == self.CARROT_ID:
+            pose = self.interactions.pose_for(self.CARROT_ID)
+            self.dragging_carrot = True
+            self.drag_offset = (
+                pose["anchor"][0] - column,
+                pose["anchor"][1] - row,
+            )
+        return bool(self.last_interaction)
+
+    def handle_pointer(self, action, column, row, now):
+        if action == "tap":
+            return (
+                self.handle_click(column, row, now)
+                if column is not None
+                else False
+            )
+        if action == "down":
+            if column is None:
+                return False
+            hit = self.interactions.hit_test(column, row)
+            if hit is None:
+                return False
+            if hit.entity_id == self.CARROT_ID:
+                if self.interactions.held_id != self.CARROT_ID:
+                    self.handle_click(column, row, now)
+                if self.interactions.held_id == self.CARROT_ID:
+                    pose = self.interactions.pose_for(self.CARROT_ID)
+                    self.dragging_carrot = True
+                    self.drag_offset = (
+                        pose["anchor"][0] - column,
+                        pose["anchor"][1] - row,
+                    )
+                    return True
+                return False
+            if hit.entity_id == self.RABBIT_ID:
+                return self.handle_click(column, row, now)
+            return False
+        if (
+            action == "move"
+            and column is not None
+            and self.dragging_carrot
+            and self.interactions.held_id == self.CARROT_ID
+        ):
+            self.interactions.set_display_anchor(
+                self.CARROT_ID,
+                column + self.drag_offset[0],
+                row + self.drag_offset[1],
+            )
+            return True
+        if action == "up":
+            was_dragging = self.dragging_carrot
+            self.dragging_carrot = False
+            if (
+                was_dragging
+                and column is not None
+                and self.interactions.held_id == self.CARROT_ID
+            ):
+                rabbit = self.interactions.get(self.RABBIT_ID)
+                bounds = rabbit.screen_bounds
+                over_rabbit = (
+                    bounds is not None
+                    and bounds[0] <= column <= bounds[2]
+                    and bounds[1] <= row <= bounds[3]
+                )
+                if over_rabbit:
+                    self.last_interaction = self.interactions.dispatch_click(
+                        self.RABBIT_ID,
+                        now,
+                    )
+                    if self.last_interaction:
+                        logging.info(
+                            "interaction drop rules=%s held=%s",
+                            [
+                                trace.rule_id
+                                for trace in self.last_interaction
+                            ],
+                            self.interactions.held_id,
+                        )
+                    return bool(self.last_interaction)
+            return was_dragging
+        return False
 
 
 class MythicReefAquarium(VectorFishAquarium):

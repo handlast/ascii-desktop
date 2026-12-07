@@ -71,6 +71,81 @@ class FeedInteractionTest(unittest.TestCase):
         desktop._last_left_down = False
         desktop._left_down_since = None
 
+    def test_desktop_pointer_tracks_down_move_and_up_after_origin_on_desktop(self):
+        position = [120, 240]
+
+        def cursor_position(reference):
+            reference._obj.x, reference._obj.y = position
+            return 1
+
+        desktop._last_pointer_down = False
+        desktop._pointer_origin_ok = False
+        desktop._last_pointer_point = None
+        with mock.patch.object(desktop, "GetAsyncKeyState", return_value=0x8000), \
+                mock.patch.object(desktop, "GetCursorPos", side_effect=cursor_position), \
+                mock.patch.object(desktop, "WindowFromPoint", return_value=123), \
+                mock.patch.object(desktop, "class_name", return_value="SysListView32"):
+            self.assertEqual(
+                desktop.poll_desktop_pointer(),
+                {"action": "down", "x": 120, "y": 240},
+            )
+            self.assertIsNone(desktop.poll_desktop_pointer())
+            position[:] = [150, 270]
+            self.assertEqual(
+                desktop.poll_desktop_pointer(),
+                {"action": "move", "x": 150, "y": 270},
+            )
+        with mock.patch.object(desktop, "GetAsyncKeyState", return_value=0), \
+                mock.patch.object(desktop, "GetCursorPos", side_effect=cursor_position):
+            self.assertEqual(
+                desktop.poll_desktop_pointer(),
+                {"action": "up", "x": 150, "y": 270},
+            )
+            self.assertIsNone(desktop.poll_desktop_pointer())
+
+    def test_preview_surface_is_hit_testable_and_queues_pointer_events(self):
+        surface = object.__new__(desktop.Surface)
+        surface.preview = True
+        surface.pointer_events = []
+        surface.cell_at = lambda x, y: (x // 10, y // 20)
+        lp = (40 << 16) | 120
+        with mock.patch.object(desktop, "SetCapture") as capture, \
+                mock.patch.object(desktop, "ReleaseCapture") as release, \
+                mock.patch.object(
+                    desktop, "DefWindowProcW", return_value=1
+                ) as default, \
+                mock.patch.object(
+                    desktop, "ScreenToClient", return_value=1
+                ):
+            self.assertEqual(surface.on_message(
+                1, desktop.WM_NCHITTEST, 0, 0
+            ), 1)
+            default.assert_called_once_with(
+                1, desktop.WM_NCHITTEST, 0, 0
+            )
+            self.assertEqual(surface.on_message(
+                1, desktop.WM_LBUTTONDOWN, 0, lp
+            ), 0)
+            surface.on_message(1, desktop.WM_MOUSEMOVE, desktop.MK_LBUTTON, lp)
+            surface.on_message(1, desktop.WM_LBUTTONUP, 0, lp)
+            surface.on_message(
+                1,
+                desktop.WM_MOUSEWHEEL,
+                120 << 16,
+                lp,
+            )
+            capture.assert_called_once_with(1)
+            release.assert_called_once_with()
+        self.assertEqual(
+            surface.take_pointer_events(),
+            [
+                ("down", 120, 40, (12, 2)),
+                ("move", 120, 40, (12, 2)),
+                ("up", 120, 40, (12, 2)),
+                ("zoom_in", 120, 40, (12, 2)),
+            ],
+        )
+
     def test_nearby_fish_reaches_and_eats_food(self):
         scene = aquarium_scene.SharkAquarium(220, 90, random.Random(11), 2.1)
         fish = scene._spawn("shark", "near", 0)

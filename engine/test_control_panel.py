@@ -31,7 +31,8 @@ class ControlPanelTest(unittest.TestCase):
             set(app["ALL_SCENES"]),
             {
                 "shark", "semantic", "diversity", "school", "constructs",
-                "magic", "mythic", "ascll",
+                "magic", "abyss-machine", "magic-caster", "interaction-lab",
+                "mythic", "ascll",
             },
         )
         self.assertEqual(app["THEMES"]["aquarium"]["bg"], "#071820")
@@ -39,7 +40,8 @@ class ControlPanelTest(unittest.TestCase):
             set(app["scenes"].SCENES),
             {
                 "shark", "semantic", "diversity", "school", "constructs",
-                "magic", "mythic", "ascll",
+                "magic", "abyss-machine", "magic-caster", "interaction-lab",
+                "mythic", "ascll",
             },
         )
         self.assertEqual(set(app["light_scenes"].SCENES), {"ascll"})

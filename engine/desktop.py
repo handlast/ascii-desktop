@@ -85,6 +85,9 @@ ScreenToClient = _f(user32, "ScreenToClient", wt.BOOL, wt.HWND, ctypes.POINTER(w
 GetForegroundWindow = _f(user32, "GetForegroundWindow", wt.HWND)
 GetWindowRect = _f(user32, "GetWindowRect", wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
 GetClientRect = _f(user32, "GetClientRect", wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+ClientToScreen = _f(user32, "ClientToScreen", wt.BOOL, wt.HWND, ctypes.POINTER(wt.POINT))
+SetCursorPos = _f(user32, "SetCursorPos", wt.BOOL, _I, _I)
+ShowCursor = _f(user32, "ShowCursor", _I, wt.BOOL)
 IsZoomed = _f(user32, "IsZoomed", wt.BOOL, wt.HWND)
 IsIconic = _f(user32, "IsIconic", wt.BOOL, wt.HWND)
 OpenInputDesktop = _f(user32, "OpenInputDesktop", wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
@@ -140,6 +143,9 @@ GWL_EXSTYLE = -20
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
 WM_DESTROY, WM_PAINT, WM_CLOSE, WM_ERASEBKGND, WM_QUIT = 0x2, 0xF, 0x10, 0x14, 0x12
 WM_KEYDOWN, VK_ESCAPE = 0x0100, 0x1B
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_RBUTTONDOWN = 0x0200, 0x0201, 0x0204
+WM_MOUSEWHEEL = 0x020A
+MK_LBUTTON, MK_RBUTTON = 0x0001, 0x0002
 WM_NCHITTEST, HTTRANSPARENT = 0x84, -1
 PM_REMOVE = 1
 SMTO_NORMAL = 0
@@ -418,6 +424,16 @@ def session_locked():
 
 _last_left_down = False
 _left_down_since = None
+_desktop_classes = {
+    "Progman",
+    "WorkerW",
+    "SHELLDLL_DefView",
+    "SysListView32",
+    "SysHeader32",
+}
+_last_pointer_down = False
+_pointer_origin_ok = False
+_last_pointer_point = None
 
 
 def poll_desktop_click():
@@ -447,10 +463,61 @@ def poll_desktop_click():
     target = WindowFromPoint(point)
     if not target:
         return None
-    if class_name(target) not in {"Progman", "WorkerW", "SHELLDLL_DefView",
-                                  "SysListView32", "SysHeader32"}:
+    if class_name(target) not in _desktop_classes:
         return None
     return point.x, point.y
+
+
+def poll_desktop_pointer():
+    """Return one bare-desktop pointer action: down, move, up or tap."""
+    global _last_pointer_down, _pointer_origin_ok, _last_pointer_point
+    state = GetAsyncKeyState(0x01)
+    down = bool(state & 0x8000)
+    pressed = bool(state & 0x0001)
+    previous_down = _last_pointer_down
+    _last_pointer_down = down
+    point = wt.POINT()
+    if not GetCursorPos(ctypes.byref(point)):
+        return None
+    if down and not previous_down:
+        target = WindowFromPoint(point)
+        _pointer_origin_ok = bool(
+            target and class_name(target) in _desktop_classes
+        )
+        _last_pointer_point = (point.x, point.y)
+        return (
+            {"action": "down", "x": point.x, "y": point.y}
+            if _pointer_origin_ok
+            else None
+        )
+    if down and _pointer_origin_ok:
+        current = (point.x, point.y)
+        if current != _last_pointer_point:
+            _last_pointer_point = current
+            return {"action": "move", "x": point.x, "y": point.y}
+        return None
+    if not down and previous_down and _pointer_origin_ok:
+        _pointer_origin_ok = False
+        _last_pointer_point = None
+        return {"action": "up", "x": point.x, "y": point.y}
+    if not down and pressed and not previous_down:
+        target = WindowFromPoint(point)
+        _pointer_origin_ok = False
+        _last_pointer_point = None
+        if target and class_name(target) in _desktop_classes:
+            return {"action": "tap", "x": point.x, "y": point.y}
+    if not down:
+        _pointer_origin_ok = False
+        _last_pointer_point = None
+    return None
+
+
+def lparam_point(lp):
+    """Decode a signed client point from a Windows mouse message LPARAM."""
+    return (
+        ctypes.c_short(lp & 0xFFFF).value,
+        ctypes.c_short((lp >> 16) & 0xFFFF).value,
+    )
 
 
 # --------------------------------------------------------------------------- taskbar
@@ -629,6 +696,18 @@ class Surface:
         self.ox = gx + (gw - self.cols * self.cw) // 2
         self.oy = gy + (gh - self.rows * self.ch) // 2
         self.aspect = self.ch / self.cw
+        if self.preview:
+            logging.info(
+                "preview grid=%dx%d cell=%dx%d origin=%d,%d size=%dx%d",
+                self.cols,
+                self.rows,
+                self.cw,
+                self.ch,
+                self.ox,
+                self.oy,
+                self.w,
+                self.h,
+            )
         if self.fast:
             try:
                 self.fast.configure(wdc, self.font, self.cw, self.ch, self.ox, self.oy)
@@ -642,7 +721,30 @@ class Surface:
         self.bg_hex = None
         self.brush = None
         self.prev = None                # last frame drawn, for row diffing
+        self.pointer_events = []
+        self.mouse_look = False
+        self._recenter_guard = False
         self.set_bg(bg)
+
+    def set_mouse_look(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self.mouse_look:
+            return
+        self.mouse_look = enabled
+        ShowCursor(not enabled)
+        if enabled:
+            self._recenter_cursor()
+
+    def _recenter_cursor(self):
+        if not self.preview or self._recenter_guard:
+            return
+        point = wt.POINT(self.w // 2, self.h // 2)
+        ClientToScreen(self.hwnd, ctypes.byref(point))
+        self._recenter_guard = True
+        try:
+            SetCursorPos(point.x, point.y)
+        finally:
+            self._recenter_guard = False
 
     def set_bg(self, bg_hex):
         if bg_hex == self.bg_hex:
@@ -655,7 +757,10 @@ class Surface:
     def cell_at(self, screen_x, screen_y):
         """Map a screen point to this monitor's character cell, if visible."""
         left, top, right, bottom = self.monitor["rect"]
-        local_x, local_y = screen_x - left, screen_y - top
+        if self.preview:
+            local_x, local_y = screen_x, screen_y
+        else:
+            local_x, local_y = screen_x - left, screen_y - top
         if not (0 <= local_x < self.w and 0 <= local_y < self.h):
             return None
         column = (local_x - self.ox) // self.cw
@@ -664,11 +769,66 @@ class Surface:
             return column, row
         return None
 
+    def take_pointer_events(self):
+        events, self.pointer_events = self.pointer_events, []
+        return events
+
     def on_message(self, hwnd, msg, wp, lp):
         if msg == WM_ERASEBKGND:
             return 1
         if msg == WM_NCHITTEST:
-            return HTTRANSPARENT
+            return (
+                DefWindowProcW(hwnd, msg, wp, lp)
+                if self.preview
+                else HTTRANSPARENT
+            )
+        if self.preview and msg == WM_LBUTTONDOWN:
+            x, y = lparam_point(lp)
+            cell = self.cell_at(x, y)
+            if cell is not None:
+                SetCapture(hwnd)
+                self.pointer_events.append(("down", x, y, cell))
+            return 0
+        if self.preview and msg == WM_RBUTTONDOWN:
+            x, y = lparam_point(lp)
+            cell = self.cell_at(x, y)
+            if cell is not None:
+                SetCapture(hwnd)
+                self.pointer_events.append(("right_down", x, y, cell))
+            return 0
+        if self.preview and msg == WM_MOUSEMOVE:
+            x, y = lparam_point(lp)
+            cell = self.cell_at(x, y)
+            if getattr(self, "mouse_look", False):
+                if not getattr(self, "_recenter_guard", False):
+                    action = "left_move" if wp & MK_LBUTTON else "motion"
+                    self.pointer_events.append((action, x, y, cell))
+                    self._recenter_cursor()
+            elif wp & MK_LBUTTON and cell is not None:
+                self.pointer_events.append(("move", x, y, cell))
+            elif wp & MK_RBUTTON and cell is not None:
+                self.pointer_events.append(("right_move", x, y, cell))
+            return 0
+        if self.preview and msg == WM_LBUTTONUP:
+            x, y = lparam_point(lp)
+            cell = self.cell_at(x, y)
+            self.pointer_events.append(("up", x, y, cell))
+            ReleaseCapture()
+            return 0
+        if self.preview and msg == WM_RBUTTONUP:
+            x, y = lparam_point(lp)
+            cell = self.cell_at(x, y)
+            self.pointer_events.append(("right_up", x, y, cell))
+            ReleaseCapture()
+            return 0
+        if self.preview and msg == WM_MOUSEWHEEL:
+            x, y = lparam_point(lp)
+            cell = self.cell_at(x, y)
+            wheel = ctypes.c_short((wp >> 16) & 0xFFFF).value
+            if wheel:
+                action = "zoom_in" if wheel > 0 else "zoom_out"
+                self.pointer_events.append((action, x, y, cell))
+            return 0
         if msg == WM_PAINT:
             ps = PAINTSTRUCT()
             hdc = BeginPaint(hwnd, ctypes.byref(ps))
@@ -787,6 +947,9 @@ class Surface:
         return True
 
     def destroy(self):
+        if self.mouse_look:
+            ShowCursor(True)
+            self.mouse_look = False
         if self.fast:
             self.fast.close()
             self.fast = None
@@ -833,6 +996,8 @@ TrackPopupMenu = _f(user32, "TrackPopupMenu", _I, wt.HMENU, wt.UINT, _I, _I, _I,
                     wt.LPVOID)
 DestroyMenu = _f(user32, "DestroyMenu", wt.BOOL, wt.HMENU)
 GetCursorPos = _f(user32, "GetCursorPos", wt.BOOL, ctypes.POINTER(wt.POINT))
+SetCapture = _f(user32, "SetCapture", wt.HWND, wt.HWND)
+ReleaseCapture = _f(user32, "ReleaseCapture", wt.BOOL)
 SetForegroundWindow = _f(user32, "SetForegroundWindow", wt.BOOL, wt.HWND)
 RegisterWindowMessageW = _f(user32, "RegisterWindowMessageW", wt.UINT, wt.LPCWSTR)
 GetSystemMetrics = _f(user32, "GetSystemMetrics", _I, _I)

@@ -43,6 +43,12 @@ scenes.SCENES["constructs"] = vector_scene.SemanticConstructsAquarium
 scenes.SCENE_LABELS["constructs"] = "Semantic Constructs"
 scenes.SCENES["magic"] = vector_scene.MagicSealAquarium
 scenes.SCENE_LABELS["magic"] = "Ancient Seal"
+scenes.SCENES["abyss-machine"] = vector_scene.AbyssMachineAquarium
+scenes.SCENE_LABELS["abyss-machine"] = "Doctor Doom in the Abyss"
+scenes.SCENES["magic-caster"] = vector_scene.SemanticMagicCasterAquarium
+scenes.SCENE_LABELS["magic-caster"] = "Elf Magic Caster"
+scenes.SCENES["interaction-lab"] = vector_scene.InteractiveGardenAquarium
+scenes.SCENE_LABELS["interaction-lab"] = "Carrot & Rabbit Interaction"
 scenes.SCENES["mythic"] = vector_scene.MythicReefAquarium
 scenes.SCENE_LABELS["mythic"] = "Sunken Mythic Reef"
 scenes.SCENES["ascll"] = ascll_scene.AscllAnimation
@@ -315,6 +321,17 @@ class App:
             return os.path.getmtime(CONFIG_PATH)
         except OSError:
             return 0
+
+    def dispatch_pointer(self, surface, action, x, y, now, cell=None):
+        if cell is None:
+            cell = surface.cell_at(x, y)
+        if cell is None and action in {"down", "tap", "up"}:
+            return False
+        column = cell[0] if cell else None
+        row = cell[1] if cell else None
+        if not surface.alive or surface.scene is None:
+            return False
+        return surface.scene.handle_pointer(action, column, row, now)
 
     def period(self):
         return max(0.1, float(self.cfg["cycle_minutes"])) * 60
@@ -668,18 +685,35 @@ class App:
                 self.update_tray()
             cfg = self.cfg
             frame = 1.0 / max(1.0, float(cfg["fps"]))
-            point = desktop.poll_desktop_click()
-            if point:
+            if self.preview:
                 for surface in self.surfaces:
-                    cell = surface.cell_at(*point)
-                    if cell is not None and surface.alive and surface.scene is not None:
-                        surface.scene.handle_click(*cell, now=t)
+                    for action, x, y, cell in surface.take_pointer_events():
+                        self.dispatch_pointer(
+                            surface, action, x, y, t, cell=cell
+                        )
+            else:
+                pointer = desktop.poll_desktop_pointer()
+                if pointer:
+                    for surface in self.surfaces:
+                        self.dispatch_pointer(
+                            surface,
+                            pointer["action"],
+                            pointer["x"],
+                            pointer["y"],
+                            t,
+                        )
             for s in self.surfaces:
                 if s.paused or not s.alive:
                     continue
                 name = self.scene_name_for(s.index)
                 if name != s.scene_name:
-                    s.scene = ALL_SCENES[name](s.cols, s.rows, self.rng, s.aspect)
+                    old_scene = s.scene
+                    if old_scene is not None and hasattr(old_scene, "close"):
+                        old_scene.close()
+                    scene = ALL_SCENES[name](s.cols, s.rows, self.rng, s.aspect)
+                    if hasattr(scene, "attach_surface"):
+                        scene.attach_surface(s)
+                    s.scene = scene
                     s.scene_name = name
                     self.update_tray()
                 g = s.grid
@@ -705,6 +739,9 @@ class App:
         self.shutdown()
 
     def shutdown(self):
+        for surface in self.surfaces:
+            if surface.scene is not None and hasattr(surface.scene, "close"):
+                surface.scene.close()
         for s in self.surfaces:
             s.destroy()
         self.surfaces = []

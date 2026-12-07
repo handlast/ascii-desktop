@@ -1,8 +1,38 @@
-# ASCAI DeepSea
+# ASCAI · Sunfall Vale
 
-AI-native character animation for Windows: editable fish and other creatures are
-composed from colored glyphs, animated with scene semantics, and exported as one
-self-describing ASCAI file that a text model can inspect without screenshots or OCR.
+Sunfall Vale is a playable first-person action prototype built on the existing
+ASCAI character-vector engine. Explore a procedural valley, wake five solar
+fires, enter the eastern stone ring, break the three armor plates of the original
+Sunfall Colossus, and claim its Stone Heart.
+
+## Play Sunfall Vale
+
+```powershell
+.\启动日光谷.cmd
+```
+
+- `WASD` move, mouse turns the camera, `Space` jumps, `Shift` runs.
+- Hold and drag the left mouse button to draw a spatial slash. Its world length
+  grows from 10 to 32 units, and a bright curved wave travels down that path.
+- The left and right buttons use the loadout configured in the game console.
+  Each slot accepts one or two skill cores; for example, spatial slash + golden
+  chain becomes a delayed Time Slash.
+- `M` opens the monster and skill console, `E` calls the colossus from the arena monument,
+  and `R` resets the run.
+
+For headless verification:
+
+```powershell
+python .\engine\world_game.py --headless --backend raster
+python -m pytest -q .\engine\test_world_game.py .\engine\test_world_boss.py
+python .\engine\world_game.py --preview-dir .\tmp\world-boss-previews
+python .\engine\world_game.py --benchmark-frames 120
+```
+
+The playable game, boss, skills and roster runtime are new work. The pre-existing
+ASCAI glyph-vector renderer, desktop surface and semantic model compiler are reused
+as the rendering and character-authoring engine. Architecture and file formats are
+documented in [engine/WORLD_GAME.md](engine/WORLD_GAME.md).
 
 ## Run the hackathon demo
 

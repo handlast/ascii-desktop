@@ -1,0 +1,30 @@
+{
+  "format": "component-edit/1",
+  "target": "interactive-rabbit",
+  "parts": {
+    "ear-left": {
+      "pivot": [5.2, 8.6, 0.6],
+      "rotation": [0, 0, 0.12],
+      "scale": [1.0, 1.04, 1.12],
+      "representation": "volume"
+    },
+    "ear-inner-left": {
+      "pivot": [5.2, 8.6, 0.6],
+      "rotation": [0, 0, 0.12],
+      "scale": [1.0, 1.04, 1.12],
+      "representation": "volume"
+    },
+    "ear-right": {
+      "pivot": [10.2, 8.8, 0.6],
+      "rotation": [0, 0, -0.12],
+      "scale": [1.0, 1.04, 1.12],
+      "representation": "volume"
+    },
+    "ear-inner-right": {
+      "pivot": [10.2, 8.8, 0.6],
+      "rotation": [0, 0, -0.12],
+      "scale": [1.0, 1.04, 1.12],
+      "representation": "volume"
+    }
+  }
+}

@@ -18,9 +18,20 @@
 坐标系为右手系：`+x` 向右、`+y` 向上、`+z` 指向观察者。画布使用字符单元，
 因此投影像素行高需要按 `cell_aspect` 折算。渲染时使用正交投影、逐字符深度缓冲
 和法线光照；`splat_radius` 控制稀疏样本在最终字符画中的局部覆盖半径。
+
+`render_frame(..., camera=OrbitCamera(...))` 提供透视轨道相机。相机开启时实体
+`anchor` 使用世界坐标 `(x, y, z)`；未开启时继续使用原有屏幕字符格坐标。相机只改变
+观察位置和透视，不改变实体、骨骼、部件、法线光源和逐字符遮挡语义。实现和许可：
+`CAMERA3D.md`、`THIRD_PARTY_NOTICES.md`。每帧通过 `OrbitCamera.projector()`
+预构建一次观察基向量和焦距，全部字符共享该投影上下文。
 - 默认演示包含逐格 `Render trace`，可追踪最终字符所属实体、源字符编号、深度、
   颜色和透明度；跨对象遮挡数量单列，不与被泼溅覆盖的格数混为一谈。
 - 跨对象遮挡事件会同时列出落败字符、获胜字符、示例格和双方深度。
+
+`render_frame(..., cells_only=True, compact=True)` 返回共享缓存、Numba JIT 或
+NumPy 后备路径生成的 `GlyphCellBatch`；每条源字符仍可追踪到实体和局部字符编号。
+批量后端要求 `coverage="source"`，且不能同时使用逐字符 `deformer` 或
+`on_world_glyph`。性能、输出契约和容量边界见 `GLYPH_BATCH.md`。
 
 ## 输出文件
 

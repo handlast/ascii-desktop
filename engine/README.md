@@ -3,6 +3,8 @@
 > 本地版本已移除上游自带的 32 个场景，保留自开发鱼群和原版 Ascll 动画；以下是上游原始说明。
 > 本地鱼群的透明字符和缓存绘制使用已安装的 Pillow；没有 Pillow 时回退到 GDI，
 > 不能表现完整的多层透明和亚字符运动。鱼体设计与验收规则见项目根目录的 `AGENTS.md`。
+> 大批量字符向量实时场景使用已安装的 NumPy/Numba 编译后备路径；缺少 Numba 时
+> 回退 NumPy，逐字符回调仍使用原标量 CPU 路径，见 `GLYPH_BATCH.md`。
 > 比赛入口和当前可运行说明以上一级 `README.md` 与 `比赛交付/README.md` 为准；
 > 下面“Nothing else needs installing”和上游场景列表不代表本地发行状态。
 
