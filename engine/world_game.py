@@ -29,6 +29,7 @@ if str(HERE) not in sys.path:
 import glyph_vectors  # noqa: E402
 import skill_composition  # noqa: E402
 import skill_effects  # noqa: E402
+import visual_director  # noqa: E402
 import world_boss  # noqa: E402
 import world_runtime  # noqa: E402
 from compact_grid import CompactGrid  # noqa: E402
@@ -145,150 +146,54 @@ PART_COVERAGE = {
     "arena-monument": 0.32,
 }
 
-PART_NAMES = tuple(PART_COVERAGE) + ("unknown",)
-PART_IDS = {name: index for index, name in enumerate(PART_NAMES)}
-
-DETAIL_DENSITY = {
-    "ground": 0.18,
-    "water": 0.68,
-    "bridge-deck": 0.62,
-    "bridge-rail": 1.0,
-    "bridge-post": 1.0,
-    "building-wall": 0.38,
-    "building-roof": 0.66,
-    "building-door": 1.0,
-    "building-window": 1.0,
-    "building-ridge": 1.0,
-    "tower-wall": 0.48,
-    "tower-roof": 0.66,
-    "shrine-base": 0.62,
-    "shrine-pillar": 0.90,
-    "shrine-core": 1.0,
-    "shard-pedestal": 0.76,
-    "tree-trunk": 0.72,
-    "tree-crown": 0.58,
-    "grass-blade": 1.0,
-    "monster-body": 0.94,
-    "monster-head": 0.96,
-    "monster-leg": 0.90,
-    "monster-horn": 1.0,
-    "mist-thrall-body": 0.90,
-    "mist-thrall-head": 0.92,
-    "mist-thrall-leg": 0.80,
-    "boss-torso": 0.78,
-    "boss-chest": 0.82,
-    "boss-pelvis": 0.76,
-    "boss-head": 0.82,
-    "boss-core": 1.0,
-    "boss-shoulder-left": 0.82,
-    "boss-shoulder-right": 0.82,
-    "boss-upper-arm-left": 0.78,
-    "boss-upper-arm-right": 0.78,
-    "boss-forearm-left": 0.74,
-    "boss-forearm-right": 0.74,
-    "boss-fist-left": 0.84,
-    "boss-fist-right": 0.84,
-    "boss-thigh-left": 0.80,
-    "boss-thigh-right": 0.80,
-    "boss-shin-left": 0.72,
-    "boss-shin-right": 0.72,
-    "boss-foot-left": 0.70,
-    "boss-foot-right": 0.70,
-    "boss-armor-heart": 1.0,
-    "boss-armor-left": 1.0,
-    "boss-armor-right": 1.0,
-    "boss-moss": 0.54,
-    "boss-crack": 1.0,
-    "boss-crown": 0.92,
-    "arena-rune": 0.76,
-    "arena-pillar": 0.72,
-    "arena-gate": 1.0,
-    "arena-monument": 0.94,
-    "unknown": 0.65,
+MATERIAL_PART_NAMES = tuple(
+    f"@material/{kind}"
+    for kind in visual_director.PROFILES
+)
+PART_NAMES = tuple(PART_COVERAGE) + MATERIAL_PART_NAMES + ("unknown",)
+PART_IDS = {
+    name: index
+    for index, name in enumerate(PART_NAMES)
+}
+MATERIAL_PART_IDS = {
+    kind: PART_IDS[f"@material/{kind}"]
+    for kind in visual_director.PROFILES
 }
 
-BASE_SHADE = {
-    "ground": 0.58,
-    "water": 0.44,
-    "bridge-deck": 0.56,
-    "building-wall": 0.66,
-    "building-roof": 0.68,
-    "tower-wall": 0.58,
-    "tower-roof": 0.68,
-    "shrine-base": 0.54,
-    "shrine-pillar": 0.62,
-    "shard-pedestal": 0.56,
-    "tree-trunk": 0.60,
-    "tree-crown": 0.58,
-    "monster-body": 0.45,
-    "monster-head": 0.48,
-    "monster-leg": 0.40,
-    "monster-horn": 0.56,
-    "mist-thrall-body": 0.42,
-    "mist-thrall-head": 0.46,
-    "mist-thrall-leg": 0.36,
-    "boss-torso": 0.42,
-    "boss-chest": 0.50,
-    "boss-pelvis": 0.40,
-    "boss-head": 0.62,
-    "boss-core": 0.88,
-    "boss-shoulder-left": 0.66,
-    "boss-shoulder-right": 0.66,
-    "boss-upper-arm-left": 0.70,
-    "boss-upper-arm-right": 0.70,
-    "boss-forearm-left": 0.68,
-    "boss-forearm-right": 0.68,
-    "boss-fist-left": 0.76,
-    "boss-fist-right": 0.76,
-    "boss-thigh-left": 0.54,
-    "boss-thigh-right": 0.54,
-    "boss-shin-left": 0.50,
-    "boss-shin-right": 0.50,
-    "boss-foot-left": 0.58,
-    "boss-foot-right": 0.58,
-    "boss-armor-heart": 0.84,
-    "boss-armor-left": 0.84,
-    "boss-armor-right": 0.84,
-    "boss-moss": 0.52,
-    "boss-crack": 0.94,
-    "boss-crown": 0.70,
-    "arena-rune": 0.68,
-    "arena-pillar": 0.54,
-    "arena-gate": 0.60,
-    "arena-monument": 0.58,
-    "unknown": 0.56,
-}
-
-NO_BLOCK_PARTS = {
-    "bridge-rail",
-    "bridge-post",
-    "building-door",
-    "building-window",
-    "building-ridge",
-    "shrine-core",
-    "grass-blade",
-}
-
+PART_PROFILES = tuple(
+    visual_director.PROFILES[name.removeprefix("@material/")]
+    if name.startswith("@material/")
+    else visual_director.material_profile(name)
+    for name in PART_NAMES
+)
 NO_BLOCK_MASK = np.asarray(
-    [name in NO_BLOCK_PARTS for name in PART_NAMES],
+    [not profile.occludes for profile in PART_PROFILES],
     dtype=np.bool_,
 )
-BOSS_PART_MASK = np.asarray(
-    [name.startswith("boss-") for name in PART_NAMES],
+RIM_MASK = np.asarray(
+    [profile.rim_rgb != (1.0, 1.0, 1.0) for profile in PART_PROFILES],
     dtype=np.bool_,
 )
-TREE_PART_MASK = np.asarray(
-    [name == "tree-crown" for name in PART_NAMES],
-    dtype=np.bool_,
+RIM_RGB = np.asarray(
+    [profile.rim_rgb for profile in PART_PROFILES],
+    dtype=np.float32,
 )
 PART_SHADE = np.asarray(
-    [BASE_SHADE.get(name, 0.56) for name in PART_NAMES],
+    [profile.shade for profile in PART_PROFILES],
     dtype=np.float32,
 )
 PART_DETAIL = np.asarray(
-    [DETAIL_DENSITY.get(name, 0.65) for name in PART_NAMES],
+    [profile.detail for profile in PART_PROFILES],
     dtype=np.float32,
 )
+
+
+def part_id_for_name(part):
+    """Return a registered id, falling back to the material-category id."""
+    registered = PART_IDS.get(str(part))
+    if registered is not None:
+        return registered
+    return MATERIAL_PART_IDS[visual_director.classify_material(part)]
 
 
 def _normalize(vector):
@@ -497,10 +402,11 @@ def _raster_cloud(
         )
         radius_x = focal * coverage[index] / distance
         radius_y = radius_x / cell_aspect
-        if radius_x < 0.52:
-            radius_x = 0.52
-        if radius_y < 0.52:
-            radius_y = 0.52
+        # A finite glyph must survive when its center sits between four cells.
+        if radius_x < 0.62:
+            radius_x = 0.62
+        if radius_y < 0.62:
+            radius_y = 0.62
         left = max(0, int(math.floor(projected_x - radius_x)))
         right_edge = min(columns - 1, int(math.ceil(projected_x + radius_x)))
         top = max(0, int(math.floor(projected_y - radius_y)))
@@ -538,139 +444,6 @@ def _raster_cloud(
 
 if njit is not None:
     _raster_cloud = njit(cache=True, nogil=True)(_raster_cloud)
-
-
-def _apply_postprocess_kernel(
-    background,
-    glyphs,
-    alpha,
-    chars,
-    haze,
-    vignette,
-    columns,
-    rows,
-):
-    for index in range(len(background)):
-        x = index % columns
-        y = index // columns
-        glow_red = 0.0
-        glow_green = 0.0
-        glow_blue = 0.0
-        for offset_y in range(-1, 2):
-            neighbor_y = y + offset_y
-            if neighbor_y < 0 or neighbor_y >= rows:
-                continue
-            for offset_x in range(-1, 2):
-                neighbor_x = x + offset_x
-                if neighbor_x < 0 or neighbor_x >= columns:
-                    continue
-                neighbor = neighbor_y * columns + neighbor_x
-                if alpha[neighbor] == 0:
-                    continue
-                glyph = glyphs[neighbor]
-                red = float(glyph & 255)
-                green = float((glyph >> 8) & 255)
-                blue = float((glyph >> 16) & 255)
-                maximum = max(red, max(green, blue))
-                minimum = min(red, min(green, blue))
-                char = chars[neighbor]
-                if (
-                    maximum <= 128.0
-                    or maximum - minimum <= 24.0
-                    or char == 46
-                    or char == 39
-                    or (
-                        neighbor_y < rows * 0.22
-                        and (char == 64 or char == 42 or char == 45)
-                    )
-                ):
-                    continue
-                glow_red = max(glow_red, red * 0.22)
-                glow_green = max(glow_green, green * 0.22)
-                glow_blue = max(glow_blue, blue * 0.22)
-
-        color = background[index]
-        red = (
-            float(color & 255)
-            + haze[y] * 4.0
-            + glow_red * 0.30
-        ) * vignette[index]
-        green = (
-            float((color >> 8) & 255)
-            + haze[y] * 9.0
-            + glow_green * 0.30
-        ) * vignette[index]
-        blue = (
-            float((color >> 16) & 255)
-            + haze[y] * 7.0
-            + glow_blue * 0.30
-        ) * vignette[index]
-        red = min(255.0, max(0.0, red))
-        green = min(255.0, max(0.0, green))
-        blue = min(255.0, max(0.0, blue))
-        background[index] = (
-            np.uint32(round(red))
-            | (np.uint32(round(green)) << 8)
-            | (np.uint32(round(blue)) << 16)
-        )
-
-
-_POSTPROCESS_COMPILED = njit is not None
-if _POSTPROCESS_COMPILED:
-    _apply_postprocess_kernel = njit(
-        cache=True,
-        nogil=True,
-    )(_apply_postprocess_kernel)
-
-
-def _apply_postprocess_numpy(
-    background,
-    glyphs,
-    alpha,
-    chars,
-    haze,
-    vignette,
-    columns,
-    rows,
-):
-    shape = (rows, columns)
-    glyph_values = glyphs.reshape(shape)
-    glyph_rgb = np.stack((
-        glyph_values & 255,
-        (glyph_values >> 8) & 255,
-        (glyph_values >> 16) & 255,
-    ), axis=2).astype(np.float32)
-    char_values = chars.reshape(shape)
-    alpha_values = alpha.reshape(shape)
-    bright = (
-        (alpha_values > 0)
-        & (glyph_rgb.max(axis=2) > 128)
-        & (
-            glyph_rgb.max(axis=2) - glyph_rgb.min(axis=2) > 24
-        )
-        & (char_values != 46)
-        & (char_values != 39)
-    )
-    signal = glyph_rgb * (bright[..., None] * 0.22)
-    glow = np.zeros_like(signal)
-    for dy in (-1, 0, 1):
-        for dx in (-1, 0, 1):
-            glow = np.maximum(glow, np.roll(signal, (dy, dx), axis=(0, 1)))
-
-    colors = background.reshape(shape)
-    red = (colors & 255).astype(np.float32)
-    green = ((colors >> 8) & 255).astype(np.float32)
-    blue = ((colors >> 16) & 255).astype(np.float32)
-    scale = vignette.reshape(shape)
-    red = (red + haze[:, None] * 4.0 + glow[..., 0] * 0.30) * scale
-    green = (green + haze[:, None] * 9.0 + glow[..., 1] * 0.30) * scale
-    blue = (blue + haze[:, None] * 7.0 + glow[..., 2] * 0.30) * scale
-    packed = (
-        np.clip(red, 0, 255).astype(np.uint32)
-        | (np.clip(green, 0, 255).astype(np.uint32) << 8)
-        | (np.clip(blue, 0, 255).astype(np.uint32) << 16)
-    )
-    background[:] = packed.ravel()
 
 
 class CoverageRasterizer:
@@ -735,13 +508,19 @@ class CoverageRasterizer:
             [ord(glyph.char) for glyph in entity.glyphs],
             dtype=np.uint32,
         )
-        coverage = np.asarray(
-            [PART_COVERAGE.get(glyph.part, 0.30) for glyph in entity.glyphs],
-            dtype=np.float32,
-        )
         part_ids = np.asarray(
-            [PART_IDS.get(glyph.part, PART_IDS["unknown"]) for glyph in entity.glyphs],
+            [part_id_for_name(glyph.part) for glyph in entity.glyphs],
             dtype=np.uint8,
+        )
+        coverage = np.asarray(
+            [
+                PART_COVERAGE.get(
+                    glyph.part,
+                    PART_PROFILES[int(part_ids[index])].coverage,
+                )
+                for index, glyph in enumerate(entity.glyphs)
+            ],
+            dtype=np.float32,
         )
         return (
             positions,
@@ -1367,6 +1146,20 @@ def _cut_group(part):
     return (part,)
 
 
+def _part_ids_for_group(part):
+    return {
+        part_id_for_name(name)
+        for name in _cut_group(part)
+    }
+
+
+def _is_anchored_part(part):
+    return (
+        part in SLASH_IMMUNE_PARTS
+        or visual_director.classify_material(part) == "terrain"
+    )
+
+
 def _cut_radius(part):
     if part == "water":
         return 3.2
@@ -1458,7 +1251,7 @@ class SpatialCutManager:
             return "Space slash missed."
         origin = self.entity.glyphs[source_index].position
         part = self.entity.glyphs[source_index].part
-        if part in SLASH_IMMUNE_PARTS:
+        if _is_anchored_part(part):
             return "Ground is anchored to the spatial fabric."
         if not allow_overlap and any(
             math.dist(origin, cut.origin) < cut.radius * 0.75
@@ -1467,8 +1260,7 @@ class SpatialCutManager:
         ):
             return "This space is already being rewritten."
 
-        group = _cut_group(part)
-        group_ids = {PART_IDS[name] for name in group if name in PART_IDS}
+        group_ids = _part_ids_for_group(part)
         radius = _cut_radius(part) + max(0.0, float(extra_radius))
         positions = self.rasterizer.positions
         distances = np.sum(
@@ -1677,8 +1469,11 @@ PASSIVE_CHARACTER_PREFIXES = ("boss-",)
 
 def _is_character_part(part):
     return (
-        part in PLANAR_SLASH_IMMUNE_PARTS
+        _is_anchored_part(part)
+        or part in PLANAR_SLASH_IMMUNE_PARTS
         or part.startswith(PASSIVE_CHARACTER_PREFIXES)
+        or visual_director.classify_material(part)
+        in {"creature", "boss-body", "boss-limb", "armor"}
     )
 
 
@@ -1877,11 +1672,7 @@ class PlanarSlashSystem:
                 continue
             source = int(eligible[0])
             part = self.entity.glyphs[source].part
-            group_ids = {
-                PART_IDS[name]
-                for name in _cut_group(part)
-                if name in PART_IDS
-            }
+            group_ids = _part_ids_for_group(part)
             radius = _cut_radius(part) + half_width * 0.35
             origin = (
                 self.rasterizer.positions[source]
@@ -2322,18 +2113,24 @@ def _terrain(builder):
                 ), "#9a744d"
                 alpha = 160
             else:
+                mix = (
+                    math.sin(x * 0.071 + z * 0.019)
+                    + math.cos(z * 0.056 - x * 0.013)
+                ) * 0.5
                 shade = _hash01(x, z, 4)
-                if shade < 0.24:
+                if slope > 0.24:
+                    char = "/" if normal[0] >= 0.0 else "\\"
+                elif shade < 0.32:
+                    char = "'"
+                elif shade < 0.72:
                     char = ","
-                elif shade < 0.58:
-                    char = "░"
-                elif shade < 0.90:
-                    char = "▒"
                 else:
                     char = "."
-                green = 106 + int(36 * _hash01(x, z, 5))
-                color = f"#5d{green:02x}7a"
-                alpha = 70 if char == "░" else 92 if char == "▒" else 165
+                green = 104 + int(20 * mix) + int(12 * _hash01(x, z, 5))
+                red = 76 + int(10 * mix)
+                blue = 92 + int(9 * math.cos(x * 0.031 - z * 0.043))
+                color = f"#{red:02x}{green:02x}{blue:02x}"
+                alpha = 150 if char in ("'", ",") else 175
             builder.add(
                 (x, height, z),
                 normal,
@@ -2727,15 +2524,20 @@ def _add_tree(builder, x, z, seed, pine):
         )
     if pine:
         layers = ((2.8, height * 0.52), (2.15, height * 0.70), (1.35, height * 0.86), (0.55, height))
+        rng = random.Random(seed * 7919 + 17)
         for ring, (radius, ring_height) in enumerate(layers):
             count = max(5, 14 - ring * 2)
             for index in range(count):
-                angle = math.tau * index / count
+                angle = (
+                    math.tau * index / count
+                    + rng.uniform(-0.12, 0.12)
+                )
+                local_radius = radius * rng.uniform(0.86, 1.12)
                 builder.add(
                     (
-                        x + radius * math.cos(angle),
-                        base + ring_height,
-                        z + radius * math.sin(angle),
+                        x + local_radius * math.cos(angle),
+                        base + ring_height + rng.uniform(-0.28, 0.28),
+                        z + local_radius * math.sin(angle),
                     ),
                     _normalize((math.cos(angle), 0.42, math.sin(angle))),
                     "^",
@@ -2743,23 +2545,47 @@ def _add_tree(builder, x, z, seed, pine):
                     "tree-crown",
                 )
     else:
-        for level in range(3):
-            radius = 3.1 - level * 0.65
-            y = base + height * (0.58 + level * 0.14)
-            count = 16 - level * 2
-            for index in range(count):
-                angle = math.tau * index / count + level * 0.18
-                builder.add(
-                    (
-                        x + radius * math.cos(angle),
-                        y + 0.8 * math.sin(index * 1.7),
-                        z + radius * math.sin(angle),
-                    ),
-                    _normalize((math.cos(angle), 0.35, math.sin(angle))),
-                    "*" if (index + level) % 3 else "o",
-                    "#4f9a64" if level else "#397d58",
-                    "tree-crown",
-                )
+        rng = random.Random(seed * 104729 + 31)
+        clusters = (
+            (0.0, 0.0, 0.72, 2.55, 1.75),
+            (-1.35, 0.25, 0.67, 1.85, 1.45),
+            (1.30, -0.30, 0.70, 1.95, 1.55),
+            (0.20, 1.20, 0.78, 1.80, 1.40),
+            (-0.45, -1.25, 0.64, 1.65, 1.30),
+        )
+        for cluster_x, cluster_z, center, radius_x, radius_y in clusters:
+            center_y = base + height * center + rng.uniform(-0.18, 0.18)
+            for latitude in range(4):
+                phi = math.pi * (latitude + 0.55) / 4.55
+                ring_radius = math.sin(phi)
+                for longitude in range(9):
+                    theta = (
+                        math.tau * longitude / 9
+                        + latitude * 0.31
+                        + rng.uniform(-0.08, 0.08)
+                    )
+                    normal = _normalize((
+                        math.sin(phi) * math.cos(theta) / radius_x,
+                        math.cos(phi) / radius_y,
+                        math.sin(phi) * math.sin(theta) / radius_x,
+                    ))
+                    builder.add(
+                        (
+                            x + cluster_x + radius_x * ring_radius * math.cos(theta),
+                            center_y + radius_y * math.cos(phi),
+                            z + cluster_z + radius_x * ring_radius * math.sin(theta),
+                        ),
+                        normal,
+                        "^" if normal[1] > 0.58 else "*" if rng.random() < 0.70 else "o",
+                        (
+                            "#5ca66b"
+                            if normal[1] > 0.42
+                            else "#43875c"
+                            if normal[1] > -0.20
+                            else "#326b4b"
+                        ),
+                        "tree-crown",
+                    )
     builder.colliders.append(CircleCollider(x, z, 0.72, "tree"))
 
 
@@ -2897,6 +2723,12 @@ def build_world():
     glyph_vectors._validate_entity(entity)
     stats = dict(builder.counts)
     stats["total-glyphs"] = len(builder.glyphs)
+    material_audit = visual_director.audit_materials(
+        glyph.part for glyph in builder.glyphs
+    )
+    stats["visual-material-categories"] = material_audit["categories"]
+    stats["visual-unknown-material-count"] = material_audit["unknown"]
+    stats["visual-material-warnings"] = material_audit["warnings"]
     stats["houses"] = len(HOUSES)
     stats["trees"] = sum(1 for item in builder.colliders if item.label == "tree")
     stats["shards"] = len(SHARDS)
@@ -4778,131 +4610,25 @@ class WorldGame:
             self.rows,
             self.cell_aspect,
         )
-        visible = np.flatnonzero(depth > -1.0e29)
-        background_colors = np.frombuffer(
-            self.grid._bg_colors,
-            dtype="<u4",
+        self.last_visible_cells = visual_director.compose_coverage(
+            np.frombuffer(self.grid._bg_colors, dtype="<u4"),
+            np.frombuffer(self.grid._bg_alpha, dtype=np.uint8),
+            np.frombuffer(self.grid._chars, dtype="<u2"),
+            np.frombuffer(self.grid._colors, dtype="<u4"),
+            np.frombuffer(self.grid._alpha, dtype=np.uint8),
+            depth,
+            colors,
+            alphas,
+            char_codes,
+            parts,
+            self.columns,
+            self.rows,
+            PART_SHADE,
+            PART_DETAIL,
+            NO_BLOCK_MASK,
+            RIM_MASK,
+            RIM_RGB,
         )
-        background_alpha = np.frombuffer(
-            self.grid._bg_alpha,
-            dtype=np.uint8,
-        )
-        if len(visible):
-            xs = visible % self.columns
-            ys = visible // self.columns
-            visible_parts = parts[visible].astype(np.intp)
-            base_mask = ~NO_BLOCK_MASK[visible_parts]
-            base_indexes = visible[base_mask]
-            if len(base_indexes):
-                base_parts = parts[base_indexes].astype(np.intp)
-                smooth_light = (
-                    np.sin(
-                        xs[base_mask] * 0.045
-                        + ys[base_mask] * 0.13
-                    ) * 0.035
-                    + np.sin(
-                        xs[base_mask] * 0.017
-                        - ys[base_mask] * 0.055
-                    ) * 0.020
-                )
-                fine_dither = (
-                    (xs[base_mask] * 41)
-                    ^ (ys[base_mask] * 73)
-                ) & 7
-                variation = (
-                    smooth_light
-                    + (fine_dither - 3) * 0.002
-                )
-                shade = PART_SHADE[base_parts] + variation
-                source = colors[base_indexes]
-                red = np.clip(
-                    (source & 255).astype(np.float32) * shade,
-                    0,
-                    255,
-                ).astype(np.uint32)
-                green = np.clip(
-                    ((source >> 8) & 255).astype(np.float32) * shade,
-                    0,
-                    255,
-                ).astype(np.uint32)
-                blue = np.clip(
-                    ((source >> 16) & 255).astype(np.float32) * shade,
-                    0,
-                    255,
-                ).astype(np.uint32)
-                background_colors[base_indexes] = red | (green << 8) | (blue << 16)
-                background_alpha[base_indexes] = 255
-
-            solid = (depth > -1.0e29).reshape(self.rows, self.columns)
-            part_grid = parts.reshape(self.rows, self.columns)
-            boss_mask = BOSS_PART_MASK[part_grid]
-            boundary = np.zeros_like(solid)
-            for offset_y, offset_x in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                neighbor_solid = np.roll(solid, (offset_y, offset_x), axis=(0, 1))
-                neighbor_parts = np.roll(
-                    part_grid,
-                    (offset_y, offset_x),
-                    axis=(0, 1),
-                )
-                boundary |= ~neighbor_solid | (neighbor_parts != part_grid)
-            rim = np.flatnonzero((boss_mask & boundary).ravel())
-            if len(rim):
-                rim_colors = background_colors[rim]
-                rim_red = np.minimum(
-                    255,
-                    (rim_colors & 255).astype(np.uint32) * 132 // 100 + 12,
-                )
-                rim_green = np.minimum(
-                    255,
-                    ((rim_colors >> 8) & 255).astype(np.uint32) * 124 // 100 + 10,
-                )
-                rim_blue = np.minimum(
-                    255,
-                    ((rim_colors >> 16) & 255).astype(np.uint32) * 108 // 100 + 6,
-                )
-                background_colors[rim] = (
-                    rim_red | (rim_green << 8) | (rim_blue << 16)
-                )
-            tree_rim = np.flatnonzero(
-                (TREE_PART_MASK[part_grid] & boundary).ravel()
-            )
-            if len(tree_rim):
-                tree_colors = background_colors[tree_rim]
-                tree_red = np.minimum(
-                    255,
-                    (tree_colors & 255).astype(np.uint32) * 118 // 100 + 4,
-                )
-                tree_green = np.minimum(
-                    255,
-                    ((tree_colors >> 8) & 255).astype(np.uint32) * 126 // 100 + 5,
-                )
-                tree_blue = np.minimum(
-                    255,
-                    ((tree_colors >> 16) & 255).astype(np.uint32) * 112 // 100,
-                )
-                background_colors[tree_rim] = (
-                    tree_red | (tree_green << 8) | (tree_blue << 16)
-                )
-
-            detail_hash = (
-                (xs * 73856093) ^ (ys * 19349663)
-            ) & 255
-            detail_mask = detail_hash < (PART_DETAIL[visible_parts] * 255.0)
-            detail_indexes = visible[detail_mask]
-            if len(detail_indexes):
-                chars = np.frombuffer(self.grid._chars, dtype="<u2")
-                current_colors = np.frombuffer(
-                    self.grid._colors,
-                    dtype="<u4",
-                )
-                current_alphas = np.frombuffer(
-                    self.grid._alpha,
-                    dtype=np.uint8,
-                )
-                chars[detail_indexes] = char_codes[detail_indexes].astype("<u2")
-                current_colors[detail_indexes] = colors[detail_indexes]
-                current_alphas[detail_indexes] = alphas[detail_indexes]
-        self.last_visible_cells = len(visible)
         self.last_engine_ms = (time.perf_counter() - started) * 1000
 
     def _draw_shards(self):
@@ -5255,28 +4981,16 @@ class WorldGame:
         glyphs = np.frombuffer(self.grid._colors, dtype="<u4")
         alpha = np.frombuffer(self.grid._alpha, dtype=np.uint8)
         chars = np.frombuffer(self.grid._chars, dtype="<u2")
-        if _POSTPROCESS_COMPILED:
-            _apply_postprocess_kernel(
-                background,
-                glyphs,
-                alpha,
-                chars,
-                haze,
-                self._vignette,
-                self.columns,
-                self.rows,
-            )
-        else:
-            _apply_postprocess_numpy(
-                background,
-                glyphs,
-                alpha,
-                chars,
-                haze,
-                self._vignette,
-                self.columns,
-                self.rows,
-            )
+        visual_director.apply_postprocess(
+            background,
+            glyphs,
+            alpha,
+            chars,
+            haze,
+            self._vignette,
+            self.columns,
+            self.rows,
+        )
 
 
     def _draw_hud(self, fps):

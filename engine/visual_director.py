@@ -1,0 +1,565 @@
+"""Scene-agnostic material defaults for glyph-vector rendering.
+
+Scene authors name semantic parts such as ``dragon-armor-left`` or
+``forest-canopy`` and receive safe detail, occlusion and silhouette defaults
+without hand-tuning every object.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+
+try:
+    from numba import njit
+except ImportError:
+    njit = None
+
+
+@dataclass(frozen=True)
+class MaterialProfile:
+    kind: str
+    shade: float
+    detail: float
+    coverage: float
+    occludes: bool = True
+    rim_rgb: tuple[float, float, float] = (1.0, 1.0, 1.0)
+
+
+PROFILES = {
+    "terrain": MaterialProfile("terrain", 0.62, 0.24, 1.15),
+    "water": MaterialProfile(
+        "water",
+        0.48,
+        0.68,
+        0.78,
+        rim_rgb=(1.08, 1.10, 1.16),
+    ),
+    "architecture": MaterialProfile(
+        "architecture",
+        0.64,
+        0.54,
+        0.55,
+        rim_rgb=(1.10, 1.09, 1.06),
+    ),
+    "structure": MaterialProfile(
+        "structure",
+        0.60,
+        0.82,
+        0.16,
+        occludes=False,
+        rim_rgb=(1.08, 1.08, 1.05),
+    ),
+    "vegetation": MaterialProfile(
+        "vegetation",
+        0.59,
+        0.60,
+        0.58,
+        rim_rgb=(1.18, 1.26, 1.12),
+    ),
+    "creature": MaterialProfile(
+        "creature",
+        0.56,
+        0.90,
+        0.34,
+        rim_rgb=(1.20, 1.16, 1.12),
+    ),
+    "boss-body": MaterialProfile(
+        "boss-body",
+        0.44,
+        0.78,
+        0.58,
+        rim_rgb=(1.32, 1.24, 1.08),
+    ),
+    "boss-limb": MaterialProfile(
+        "boss-limb",
+        0.68,
+        0.76,
+        0.28,
+        rim_rgb=(1.32, 1.24, 1.08),
+    ),
+    "armor": MaterialProfile(
+        "armor",
+        0.84,
+        0.96,
+        0.58,
+        rim_rgb=(1.36, 1.28, 1.10),
+    ),
+    "effect": MaterialProfile(
+        "effect",
+        0.90,
+        1.0,
+        0.22,
+        occludes=False,
+        rim_rgb=(1.40, 1.24, 1.08),
+    ),
+    "accent": MaterialProfile(
+        "accent",
+        0.78,
+        1.0,
+        0.18,
+        occludes=False,
+        rim_rgb=(1.24, 1.18, 1.08),
+    ),
+    "unknown": MaterialProfile("unknown", 0.56, 0.65, 0.30),
+}
+
+_BODY_PARTS = {"body", "torso", "chest", "pelvis", "head"}
+_LIMB_PARTS = {
+    "arm",
+    "forearm",
+    "shoulder",
+    "fist",
+    "hand",
+    "leg",
+    "thigh",
+    "shin",
+    "foot",
+    "wing",
+    "tail",
+}
+_VEGETATION_TOKENS = {
+    "tree",
+    "leaf",
+    "canopy",
+    "crown",
+    "grass",
+    "foliage",
+    "vine",
+    "flower",
+    "bush",
+    "moss",
+}
+_ARCHITECTURE_TOKENS = {
+    "building",
+    "wall",
+    "roof",
+    "tower",
+    "house",
+    "ship",
+    "bridge",
+    "column",
+    "pillar",
+    "window",
+    "door",
+    "ridge",
+    "arena",
+    "gate",
+    "pedestal",
+    "monument",
+    "shrine",
+}
+_CREATURE_TOKENS = {
+    "monster",
+    "thrall",
+    "creature",
+    "enemy",
+    "player",
+    "npc",
+    "dragon",
+    "wolf",
+    "bird",
+    "fish",
+    "squid",
+    "whale",
+    "cat",
+    "dog",
+    "horse",
+    "rabbit",
+    "deer",
+    "beast",
+    "animal",
+}
+_EFFECT_TOKENS = {
+    "core",
+    "crack",
+    "fire",
+    "flame",
+    "magic",
+    "glow",
+    "slash",
+    "impact",
+    "particle",
+    "beam",
+    "rune",
+    "portal",
+    "energy",
+}
+_STRUCTURE_TOKENS = {
+    "rail",
+    "post",
+    "wire",
+    "rope",
+    "antenna",
+    "horn",
+    "spike",
+    "blade",
+    "ridge",
+}
+_ACCENT_TOKENS = {"eye", "lamp", "lantern", "window", "door"}
+
+
+@lru_cache(maxsize=256)
+def classify_material(part: str) -> str:
+    """Resolve arbitrary agent-authored part names to a stable visual class."""
+    name = re.sub(r"[^a-z0-9]+", "-", str(part).lower()).strip("-")
+    tokens = set(name.split("-"))
+    if not name:
+        return "unknown"
+    if "armor" in tokens or "plate" in tokens or "shield" in tokens:
+        return "armor"
+    if name == "ground" or tokens & {"terrain", "land", "floor", "soil", "rock", "cliff"}:
+        return "terrain"
+    if tokens & {"water", "river", "lake", "ocean", "sea", "wave"}:
+        return "water"
+    if tokens & _EFFECT_TOKENS:
+        return "effect"
+    if tokens & _ACCENT_TOKENS:
+        return "accent"
+    if "boss" in tokens:
+        if tokens & _BODY_PARTS:
+            return "boss-body"
+        if tokens & _LIMB_PARTS:
+            return "boss-limb"
+        return "boss-body"
+    if tokens & _CREATURE_TOKENS:
+        return "creature"
+    if tokens & _STRUCTURE_TOKENS:
+        return "structure"
+    if tokens & _VEGETATION_TOKENS:
+        return "vegetation"
+    if tokens & _ARCHITECTURE_TOKENS:
+        return "architecture"
+    return "unknown"
+
+
+def material_profile(part: str) -> MaterialProfile:
+    return PROFILES[classify_material(part)]
+
+
+def audit_materials(parts) -> dict:
+    """Report semantic coverage before a generated scene is accepted."""
+    counts = Counter(classify_material(part) for part in parts)
+    total = sum(counts.values())
+    unknown = counts.get("unknown", 0)
+    environment = sum(
+        counts.get(kind, 0)
+        for kind in ("terrain", "water", "architecture", "vegetation")
+    )
+    focus = sum(
+        counts.get(kind, 0)
+        for kind in ("creature", "boss-body", "boss-limb", "armor", "accent", "effect")
+    )
+    warnings = []
+    if unknown:
+        warnings.append("unknown material names")
+    if not environment:
+        warnings.append("no environment material")
+    if not focus:
+        warnings.append("no visual focus material")
+    return {
+        "total": total,
+        "categories": dict(sorted(counts.items())),
+        "unknown": unknown,
+        "unknown_ratio": unknown / max(1, total),
+        "warnings": warnings,
+    }
+
+
+def _apply_postprocess_kernel(
+    background,
+    glyphs,
+    alpha,
+    chars,
+    haze,
+    vignette,
+    columns,
+    rows,
+):
+    for index in range(len(background)):
+        x = index % columns
+        y = index // columns
+        glow_red = 0.0
+        glow_green = 0.0
+        glow_blue = 0.0
+        for offset_y in range(-1, 2):
+            neighbor_y = y + offset_y
+            if neighbor_y < 0 or neighbor_y >= rows:
+                continue
+            for offset_x in range(-1, 2):
+                neighbor_x = x + offset_x
+                if neighbor_x < 0 or neighbor_x >= columns:
+                    continue
+                neighbor = neighbor_y * columns + neighbor_x
+                if alpha[neighbor] == 0:
+                    continue
+                glyph = glyphs[neighbor]
+                red = float(glyph & 255)
+                green = float((glyph >> 8) & 255)
+                blue = float((glyph >> 16) & 255)
+                maximum = max(red, max(green, blue))
+                minimum = min(red, min(green, blue))
+                char = chars[neighbor]
+                if (
+                    maximum <= 128.0
+                    or maximum - minimum <= 24.0
+                    or char == 46
+                    or char == 39
+                    or (
+                        neighbor_y < rows * 0.22
+                        and (char == 64 or char == 42 or char == 45)
+                    )
+                ):
+                    continue
+                glow_red = max(glow_red, red * 0.22)
+                glow_green = max(glow_green, green * 0.22)
+                glow_blue = max(glow_blue, blue * 0.22)
+
+        color = background[index]
+        red = (
+            float(color & 255)
+            + haze[y] * 4.0
+            + glow_red * 0.30
+        ) * vignette[index]
+        green = (
+            float((color >> 8) & 255)
+            + haze[y] * 9.0
+            + glow_green * 0.30
+        ) * vignette[index]
+        blue = (
+            float((color >> 16) & 255)
+            + haze[y] * 7.0
+            + glow_blue * 0.30
+        ) * vignette[index]
+        background[index] = (
+            np.uint32(round(min(255.0, max(0.0, red))))
+            | (np.uint32(round(min(255.0, max(0.0, green)))) << 8)
+            | (np.uint32(round(min(255.0, max(0.0, blue)))) << 16)
+        )
+
+
+_POSTPROCESS_COMPILED = njit is not None
+if _POSTPROCESS_COMPILED:
+    _apply_postprocess_kernel = njit(
+        cache=True,
+        nogil=True,
+    )(_apply_postprocess_kernel)
+
+
+def _apply_postprocess_numpy(
+    background,
+    glyphs,
+    alpha,
+    chars,
+    haze,
+    vignette,
+    columns,
+    rows,
+):
+    shape = (rows, columns)
+    glyph_values = glyphs.reshape(shape)
+    glyph_rgb = np.stack((
+        glyph_values & 255,
+        (glyph_values >> 8) & 255,
+        (glyph_values >> 16) & 255,
+    ), axis=2).astype(np.float32)
+    char_values = chars.reshape(shape)
+    alpha_values = alpha.reshape(shape)
+    bright = (
+        (alpha_values > 0)
+        & (glyph_rgb.max(axis=2) > 128)
+        & (glyph_rgb.max(axis=2) - glyph_rgb.min(axis=2) > 24)
+        & (char_values != 46)
+        & (char_values != 39)
+    )
+    top_token = (
+        ((char_values == 64) | (char_values == 42) | (char_values == 45))
+        & (np.arange(rows)[:, None] < rows * 0.22)
+    )
+    bright &= ~top_token
+    signal = glyph_rgb * (bright[..., None] * 0.22)
+    padded = np.pad(signal, ((1, 1), (1, 1), (0, 0)))
+    glow = np.lib.stride_tricks.sliding_window_view(
+        padded,
+        (3, 3),
+        axis=(0, 1),
+    ).max(axis=(-2, -1))
+
+    colors = background.reshape(shape)
+    red = (colors & 255).astype(np.float32)
+    green = ((colors >> 8) & 255).astype(np.float32)
+    blue = ((colors >> 16) & 255).astype(np.float32)
+    scale = vignette.reshape(shape)
+    red = (red + haze[:, None] * 4.0 + glow[..., 0] * 0.30) * scale
+    green = (green + haze[:, None] * 9.0 + glow[..., 1] * 0.30) * scale
+    blue = (blue + haze[:, None] * 7.0 + glow[..., 2] * 0.30) * scale
+    packed = (
+        np.rint(np.clip(red, 0, 255)).astype(np.uint32)
+        | (np.rint(np.clip(green, 0, 255)).astype(np.uint32) << 8)
+        | (np.rint(np.clip(blue, 0, 255)).astype(np.uint32) << 16)
+    )
+    background[:] = packed.ravel()
+
+
+def apply_postprocess(
+    background,
+    glyphs,
+    alpha,
+    chars,
+    haze,
+    vignette,
+    columns,
+    rows,
+):
+    """Apply the shared bloom/haze/vignette pass to any packed frame."""
+    if _POSTPROCESS_COMPILED:
+        _apply_postprocess_kernel(
+            background,
+            glyphs,
+            alpha,
+            chars,
+            haze,
+            vignette,
+            columns,
+            rows,
+        )
+    else:
+        _apply_postprocess_numpy(
+            background,
+            glyphs,
+            alpha,
+            chars,
+            haze,
+            vignette,
+            columns,
+            rows,
+        )
+
+
+def compose_coverage(
+    background_colors,
+    background_alpha,
+    grid_chars,
+    grid_colors,
+    grid_alpha,
+    depth,
+    colors,
+    alphas,
+    char_codes,
+    parts,
+    columns,
+    rows,
+    part_shade,
+    part_detail,
+    no_block_mask,
+    rim_mask,
+    rim_rgb,
+):
+    """Composite a coverage z-buffer through the shared material hierarchy."""
+    visible = np.flatnonzero(depth > -1.0e29)
+    if not len(visible):
+        return 0
+    xs = visible % columns
+    ys = visible // columns
+    visible_parts = parts[visible].astype(np.intp)
+    base_mask = ~no_block_mask[visible_parts]
+    base_indexes = visible[base_mask]
+    if len(base_indexes):
+        base_parts = parts[base_indexes].astype(np.intp)
+        base_x = xs[base_mask]
+        base_y = ys[base_mask]
+        smooth_light = (
+            np.sin(base_x * 0.045 + base_y * 0.13) * 0.050
+            + np.sin(
+                base_x * 0.017 - base_y * 0.055
+            )
+            * 0.030
+        )
+        fine_dither = (
+            (base_x * 41)
+            ^ (base_y * 73)
+        ) & 7
+        shade = (
+            part_shade[base_parts]
+            + smooth_light
+            + (fine_dither - 3) * 0.002
+        )
+        source = colors[base_indexes]
+        red = np.clip(
+            (source & 255).astype(np.float32) * shade,
+            0,
+            255,
+        ).astype(np.uint32)
+        green = np.clip(
+            ((source >> 8) & 255).astype(np.float32) * shade,
+            0,
+            255,
+        ).astype(np.uint32)
+        blue = np.clip(
+            ((source >> 16) & 255).astype(np.float32) * shade,
+            0,
+            255,
+        ).astype(np.uint32)
+        background_colors[base_indexes] = (
+            red | (green << 8) | (blue << 16)
+        )
+        background_alpha[base_indexes] = 255
+
+    solid = (depth > -1.0e29).reshape(rows, columns)
+    part_grid = parts.reshape(rows, columns)
+    boundary = np.zeros_like(solid)
+    boundary[1:, :] |= ~solid[:-1, :] | (part_grid[1:, :] != part_grid[:-1, :])
+    boundary[:-1, :] |= ~solid[1:, :] | (part_grid[:-1, :] != part_grid[1:, :])
+    boundary[:, 1:] |= ~solid[:, :-1] | (part_grid[:, 1:] != part_grid[:, :-1])
+    boundary[:, :-1] |= ~solid[:, 1:] | (part_grid[:, :-1] != part_grid[:, 1:])
+    boundary[0, :] |= solid[0, :]
+    boundary[-1, :] |= solid[-1, :]
+    boundary[:, 0] |= solid[:, 0]
+    boundary[:, -1] |= solid[:, -1]
+    rim = np.flatnonzero((rim_mask[part_grid] & boundary).ravel())
+    if len(rim):
+        rim_colors = background_colors[rim]
+        rim_scale = rim_rgb[parts[rim].astype(np.intp)]
+        rim_red = np.minimum(
+            255,
+            (
+                (rim_colors & 255).astype(np.float32)
+                * rim_scale[:, 0]
+                + 6
+            ).astype(np.uint32),
+        )
+        rim_green = np.minimum(
+            255,
+            (
+                ((rim_colors >> 8) & 255).astype(np.float32)
+                * rim_scale[:, 1]
+                + 6
+            ).astype(np.uint32),
+        )
+        rim_blue = np.minimum(
+            255,
+            (
+                ((rim_colors >> 16) & 255).astype(np.float32)
+                * rim_scale[:, 2]
+                + 6
+            ).astype(np.uint32),
+        )
+        background_colors[rim] = (
+            rim_red | (rim_green << 8) | (rim_blue << 16)
+        )
+
+    detail_hash = (
+        (xs * 73856093) ^ (ys * 19349663)
+    ) & 255
+    detail_indexes = visible[
+        detail_hash < (part_detail[visible_parts] * 255.0)
+    ]
+    if len(detail_indexes):
+        grid_chars[detail_indexes] = char_codes[detail_indexes].astype("<u2")
+        grid_colors[detail_indexes] = colors[detail_indexes]
+        grid_alpha[detail_indexes] = alphas[detail_indexes]
+    return int(len(visible))

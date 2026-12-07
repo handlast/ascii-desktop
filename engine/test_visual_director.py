@@ -1,0 +1,152 @@
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import visual_director  # noqa: E402
+
+
+class VisualDirectorTest(unittest.TestCase):
+    def test_agent_authored_material_names_are_classified(self):
+        cases = {
+            "dragon-armor-left": "armor",
+            "forest_canopy": "vegetation",
+            "harbor-water": "water",
+            "stone-floor": "terrain",
+            "magic-portal": "effect",
+            "tower-window": "accent",
+            "shrine-base": "architecture",
+            "bridge-rail": "structure",
+            "boss-upper-arm-left": "boss-limb",
+            "boss-torso": "boss-body",
+            "mist-wolf": "creature",
+            "unexpected-thing": "unknown",
+        }
+        for part, expected in cases.items():
+            with self.subTest(part=part):
+                self.assertEqual(
+                    visual_director.classify_material(part),
+                    expected,
+                )
+
+    def test_unknown_materials_keep_opaque_safe_defaults(self):
+        profile = visual_director.material_profile("unexpected-thing")
+        self.assertTrue(profile.occludes)
+        self.assertGreaterEqual(profile.detail, 0.5)
+        self.assertEqual(profile.rim_rgb, (1.0, 1.0, 1.0))
+
+    def test_effects_and_thin_structure_do_not_block_backgrounds(self):
+        for part in ("magic-portal", "bridge-rail", "torch-lamp"):
+            with self.subTest(part=part):
+                self.assertFalse(
+                    visual_director.material_profile(part).occludes
+                )
+
+    def test_material_audit_exposes_unknown_agent_parts(self):
+        report = visual_director.audit_materials((
+            "stone-floor",
+            "harbor-water",
+            "dragon-armor-left",
+            "mystery-symbol",
+        ))
+        self.assertEqual(report["total"], 4)
+        self.assertEqual(report["unknown"], 1)
+        self.assertAlmostEqual(report["unknown_ratio"], 0.25)
+        self.assertEqual(report["categories"]["armor"], 1)
+        self.assertEqual(report["warnings"], ["unknown material names"])
+
+    def test_material_audit_requires_environment_and_focus(self):
+        report = visual_director.audit_materials(("tree-branch",))
+        self.assertEqual(report["warnings"], ["no visual focus material"])
+
+    def test_shared_coverage_composer_handles_agent_material_slots(self):
+        columns, rows = 4, 3
+        size = columns * rows
+        depth = np.full(size, -1.0e30, dtype=np.float32)
+        depth[5] = -4.0
+        colors = np.zeros(size, dtype=np.uint32)
+        colors[5] = 0x00204080
+        alphas = np.zeros(size, dtype=np.uint8)
+        alphas[5] = 255
+        char_codes = np.full(size, ord(" "), dtype=np.uint32)
+        char_codes[5] = ord("#")
+        parts = np.zeros(size, dtype=np.uint8)
+        background = np.zeros(size, dtype=np.uint32)
+        background_alpha = np.zeros(size, dtype=np.uint8)
+        chars = np.full(size, ord(" "), dtype=np.uint16)
+        glyph_colors = np.zeros(size, dtype=np.uint32)
+        glyph_alpha = np.zeros(size, dtype=np.uint8)
+
+        visible = visual_director.compose_coverage(
+            background,
+            background_alpha,
+            chars,
+            glyph_colors,
+            glyph_alpha,
+            depth,
+            colors,
+            alphas,
+            char_codes,
+            parts,
+            columns,
+            rows,
+            np.asarray((0.8,), dtype=np.float32),
+            np.asarray((1.0,), dtype=np.float32),
+            np.asarray((False,), dtype=np.bool_),
+            np.asarray((False,), dtype=np.bool_),
+            np.asarray(((1.0, 1.0, 1.0),), dtype=np.float32),
+        )
+
+        self.assertEqual(visible, 1)
+        self.assertNotEqual(int(background[5]), 0)
+        self.assertEqual(int(background_alpha[5]), 255)
+        self.assertEqual(int(chars[5]), ord("#"))
+
+    def test_numpy_postprocess_matches_compiled_kernel(self):
+        columns, rows = 9, 6
+        size = columns * rows
+        background = (
+            np.arange(size, dtype=np.uint32) * 17 + 0x00102030
+        )
+        glyphs = np.full(size, 0x00F0C040, dtype=np.uint32)
+        alpha = np.full(size, 255, dtype=np.uint8)
+        chars = np.full(size, ord("#"), dtype=np.uint16)
+        chars[0] = ord("@")
+        chars[-1] = ord("-")
+        haze = np.linspace(0.0, 1.0, rows, dtype=np.float32)
+        vignette = np.linspace(0.92, 1.0, size, dtype=np.float32)
+        expected = background.copy()
+        actual = background.copy()
+
+        visual_director._apply_postprocess_kernel(
+            expected,
+            glyphs,
+            alpha,
+            chars,
+            haze,
+            vignette,
+            columns,
+            rows,
+        )
+        visual_director._apply_postprocess_numpy(
+            actual,
+            glyphs,
+            alpha,
+            chars,
+            haze,
+            vignette,
+            columns,
+            rows,
+        )
+
+        np.testing.assert_array_equal(actual, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

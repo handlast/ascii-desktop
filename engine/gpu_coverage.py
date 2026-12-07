@@ -72,7 +72,7 @@ void main() {
             - dot(relative, u_up) / distance * u_focal / u_aspect
     );
     vec2 radius = max(
-        vec2(0.52),
+        vec2(0.62),
         vec2(
             u_focal * in_coverage / distance,
             u_focal * in_coverage / distance / u_aspect

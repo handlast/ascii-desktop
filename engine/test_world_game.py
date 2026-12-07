@@ -75,6 +75,8 @@ class WorldGenerationTest(unittest.TestCase):
         self.assertEqual(stats["houses"], 6)
         self.assertGreaterEqual(stats["trees"], 40)
         self.assertEqual(len(self.world.shards), 5)
+        self.assertEqual(stats["visual-unknown-material-count"], 0)
+        self.assertEqual(stats["visual-material-warnings"], [])
         self.assertGreater(max(glyph.position[1] for glyph in self.world.entity.glyphs), 25.0)
 
     def test_all_glyphs_are_owned_by_generated_parts(self):
@@ -83,6 +85,109 @@ class WorldGenerationTest(unittest.TestCase):
             self.world.stats["total-glyphs"],
         )
         self.assertTrue(all(glyph.part for glyph in self.world.entity.glyphs))
+
+    def test_new_agent_material_names_receive_generic_visual_ids(self):
+        glyphs = tuple(
+            world_game.glyph_vectors.GlyphVector(
+                (float(index), 1.0, -8.0),
+                (0.0, 0.0, 1.0),
+                "*",
+                "#ffffff",
+                part=part,
+            )
+            for index, part in enumerate((
+                "forest-canopy",
+                "dragon-armor-left",
+                "magic-portal",
+                "unknown-prop",
+            ))
+        )
+        entity = SimpleNamespace(glyphs=glyphs)
+        arrays = world_game.CoverageRasterizer._glyph_arrays(entity)
+        coverage = arrays[5]
+        part_ids = arrays[6]
+        expected = (
+            world_game.MATERIAL_PART_IDS["vegetation"],
+            world_game.MATERIAL_PART_IDS["armor"],
+            world_game.MATERIAL_PART_IDS["effect"],
+            world_game.MATERIAL_PART_IDS["unknown"],
+        )
+        self.assertEqual(tuple(part_ids), expected)
+        self.assertAlmostEqual(
+            float(coverage[0]),
+            world_game.visual_director.PROFILES["vegetation"].coverage,
+        )
+
+    def test_agent_materials_reach_composited_frame(self):
+        columns, rows = 64, 36
+        camera = world_game.FlyCamera(
+            position=(0.0, 0.0, 0.0),
+            pitch=0.0,
+            far=100.0,
+        )
+        glyphs = (
+            world_game.glyph_vectors.GlyphVector(
+                (0.0, 0.0, -24.0),
+                (0.0, 0.0, 1.0),
+                "A",
+                "#b07040",
+                part="dragon-armor-left",
+            ),
+            world_game.glyph_vectors.GlyphVector(
+                (6.0, 0.0, -24.0),
+                (0.0, 0.0, 1.0),
+                "*",
+                "#fff0a0",
+                part="magic-portal",
+            ),
+        )
+        rasterizer = world_game.CoverageRasterizer(
+            SimpleNamespace(glyphs=glyphs)
+        )
+        depth, colors, alphas, char_codes, parts = rasterizer.render(
+            camera,
+            columns,
+            rows,
+            2.0,
+        )
+        background = np.full(columns * rows, 0x00101010, dtype=np.uint32)
+        background_alpha = np.full(columns * rows, 24, dtype=np.uint8)
+        chars = np.full(columns * rows, ord(" "), dtype=np.uint16)
+        glyph_colors = np.zeros(columns * rows, dtype=np.uint32)
+        glyph_alpha = np.zeros(columns * rows, dtype=np.uint8)
+
+        visible = world_game.visual_director.compose_coverage(
+            background,
+            background_alpha,
+            chars,
+            glyph_colors,
+            glyph_alpha,
+            depth,
+            colors,
+            alphas,
+            char_codes,
+            parts,
+            columns,
+            rows,
+            world_game.PART_SHADE,
+            world_game.PART_DETAIL,
+            world_game.NO_BLOCK_MASK,
+            world_game.RIM_MASK,
+            world_game.RIM_RGB,
+        )
+
+        armor_cells = np.flatnonzero(
+            parts == world_game.MATERIAL_PART_IDS["armor"]
+        )
+        effect_cells = np.flatnonzero(
+            parts == world_game.MATERIAL_PART_IDS["effect"]
+        )
+        self.assertGreater(visible, 1)
+        self.assertTrue(len(armor_cells))
+        self.assertTrue(len(effect_cells))
+        self.assertTrue(np.all(background_alpha[armor_cells] == 255))
+        self.assertTrue(np.all(background_alpha[effect_cells] == 24))
+        self.assertTrue(np.all(background[armor_cells] != 0x00101010))
 
     def test_sky_background_has_a_depth_cued_gradient(self):
         game = world_game.WorldGame(120, 40, backend="raster")

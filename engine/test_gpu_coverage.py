@@ -213,6 +213,71 @@ class GpuCoverageTest(unittest.TestCase):
         finally:
             gpu.close()
 
+    def test_subcell_effect_material_survives_both_backends(self):
+        columns, rows = 64, 36
+        camera = world_game.FlyCamera(
+            position=(0.0, 0.0, 0.0),
+            pitch=0.0,
+            far=100.0,
+        )
+        eye, forward, right, up = camera.basis()
+        focal = rows * 2.0 / (2.0 * math.tan(camera.fov_y * 0.5))
+        positions = np.asarray(((6.0, 0.0, -24.0),), dtype=np.float32)
+        offsets = np.zeros_like(positions)
+        colors = np.asarray((0x00a0f0ff,), dtype=np.uint32)
+        alphas = np.asarray((255,), dtype=np.uint8)
+        chars = np.asarray((ord("*"),), dtype=np.uint32)
+        coverage = np.asarray((0.22,), dtype=np.float32)
+        parts = np.asarray(
+            (world_game.MATERIAL_PART_IDS["effect"],),
+            dtype=np.uint8,
+        )
+        cpu = world_game._raster_cloud(
+            positions,
+            np.ones(1, dtype=np.bool_),
+            offsets,
+            colors,
+            alphas,
+            chars,
+            coverage,
+            parts,
+            np.asarray(eye, dtype=np.float32),
+            np.asarray(forward, dtype=np.float32),
+            np.asarray(right, dtype=np.float32),
+            np.asarray(up, dtype=np.float32),
+            focal,
+            columns,
+            rows,
+            2.0,
+            camera.near,
+            camera.far,
+        )
+        gpu = gpu_coverage.GpuCoverageRasterizer(columns, rows)
+        try:
+            accelerated = gpu.render(
+                positions,
+                np.ones(1, dtype=np.bool_),
+                offsets,
+                colors,
+                alphas,
+                chars,
+                coverage,
+                parts,
+                eye,
+                forward,
+                right,
+                up,
+                focal,
+                2.0,
+                camera.near,
+                camera.far,
+            )
+        finally:
+            gpu.close()
+
+        self.assertTrue(np.any(cpu[0] > -1.0e29))
+        self.assertTrue(np.any(accelerated[0] > -1.0e29))
+
 
 if __name__ == "__main__":
     unittest.main()

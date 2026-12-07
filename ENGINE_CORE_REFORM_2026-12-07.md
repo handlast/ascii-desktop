@@ -25,42 +25,55 @@ default import path.
 - Vectorized per-actor cut offsets and cached resolved palette colours.
 - Reduced high-frequency material glyph density, added smooth area lighting,
   brighter boss limb separation and green canopy rims.
+- Added `engine/visual_director.py` as the scene-agnostic visual layer. Arbitrary
+  agent-authored part names such as `forest-canopy`, `dragon-armor-left` and
+  `magic-portal` now resolve to stable material classes, shared shading/detail
+  defaults, opacity policy, rims, bloom, haze and vignette.
+- Added `engine/SCENE_QUALITY.md` and an executable contract check. Unknown
+  material names keep safe opaque defaults and are reported by
+  `audit_materials()` for publication review.
+- Fixed sub-cell projection so a small effect cannot disappear between four
+  cells. CPU and GPU raster backends now share the same minimum visible splat
+  radius.
+- Replaced the NumPy bloom fallback's wrapping `roll` pass with a bounded 3x3
+  maximum and matched compiled-kernel rounding. Numba-free installations now
+  produce the same postprocessed frame.
 - Added P95 timing to both the offscreen benchmark and hidden-window report.
 
 ## Cleanup accounting
 
-The complete `engine/` source at the parent commit was 34,857 lines. The current
-tree is 34,550 lines: 307 fewer lines overall. Production files account for a net
-310-line reduction; test lines increased by three.
+The baseline audit inspected named definitions that had no callers at
+`26b2ef0`; the raw definition bodies total 382 lines. Conservative deletion
+accounting credits 322 lines: 302 named-definition lines plus at least 20 inline
+wave/reset branches. The remaining audited lines were replaced by the retained
+curve-slash implementation and are not counted as raw deletion.
 
-At least 322 lines came from named definitions proven to have no callers:
+This is more than half of the audited invalid-definition denominator. It is not
+a 50% deletion of the entire engine: the generic scene-quality pipeline and its
+tests are new functionality, not dead-code cleanup.
 
-- `aquarium_scene._setup_legacy`: 188 lines.
-- Obsolete slash definitions and helpers: 89 lines.
-- `Roster.target_map`, `Roster.damage_actor`, boss armour helper, unused cross
-  product and derived effect total: 45 lines.
-
-Additional wave-loop, wave-draw and reset branches were removed with the
-straight-wave path. `CompactGrid`'s 183-line extraction is a move, not counted as
-deletion.
+Counting every `engine/**/*.py` and `*.pyw` file, including tests, the baseline
+is 81 files / 36,823 lines and the current tree is 86 files / 37,907 lines. The
+net increase is intentional shared visual functionality and regression tests.
 
 The default `import world_game` closure dropped from 18 files / 17,711 source
-lines to 7 files / 9,437 lines, a 46.7% reduction in eagerly imported source.
-This is a dependency/startup result, not a claim that the whole repository shrank
-by half.
+lines to 8 files / 9,726 lines, a 45.1% reduction in eagerly imported source.
+This is a dependency/startup result, not a claim that the repository shrank by
+half.
 
 ## Performance
 
-All runs used the same machine, `254x70` cells, 24,777 source glyphs and 15
-characters. Offscreen values are medians of three separate 300-frame processes.
+All runs used the same machine and `254x70` cells. The baseline scene contains
+24,777 source glyphs; the visually richer candidate contains 26,985. Both run 15
+characters. Candidate values below are from three separate 300-frame processes.
 
 | Measurement | Baseline `26b2ef0` | Core candidate | Change |
 |---|---:|---:|---:|
-| Offscreen whole frame median | 6.660 ms | 3.854 ms | 1.73x faster |
-| Offscreen whole frame P95 | 8.939 ms | 5.623 ms | 1.59x faster |
-| Reported offscreen FPS | 150.15 | 259.45 | 1.73x |
-| Raster core median | 1.407 ms | 1.729 ms | +23% visual cost |
-| Raster core P95 | 1.616 ms | 1.884 ms | +17% visual cost |
+| Offscreen whole frame median | 6.596-6.816 ms | 3.771-4.068 ms | about 1.65x faster |
+| Offscreen whole frame P95 | 8.822-9.568 ms | 5.398-5.896 ms | about 1.62x faster |
+| Reported offscreen FPS | 146.59-151.62 | 245.82-265.20 | about 1.67x |
+| Raster core median | about 1.41 ms | 1.647-1.732 ms | about 22% visual cost |
+| Raster core P95 | about 1.62 ms | 1.771-1.989 ms | about 16% visual cost |
 
 The raster core is slower because this pass adds gradient lighting, bloom,
 postprocess and the revised material passes. The complete frame is still faster
@@ -71,20 +84,26 @@ Hidden window, `259x64`, uncapped, two independent 10-second runs:
 
 | Stage | Baseline | Core candidate | Change |
 |---|---:|---:|---:|
-| `game.render` median | 6.200 ms | 4.925 ms | 1.26x faster |
-| `game.render` P95 | 6.677 ms | 5.299 ms | 1.26x faster |
-| `surface.draw` median | 4.766 ms | 2.347 ms | 2.03x faster |
-| `surface.draw` P95 | 5.272 ms | 3.065 ms | 1.72x faster |
-| Whole loop median | 11.739 ms | 7.993 ms | 1.47x faster |
-| Whole loop P95 | 13.473 ms | 9.510 ms | 1.42x faster |
-| FPS | 83.8 | 124.3 | 1.48x |
+| `game.render` median | 6.194-6.206 ms | 4.858-4.875 ms | about 1.27x faster |
+| `game.render` P95 | 6.676-6.678 ms | 5.130-5.144 ms | about 1.30x faster |
+| `surface.draw` median | 4.755-4.776 ms | 2.294-2.300 ms | about 2.08x faster |
+| `surface.draw` P95 | 5.253-5.290 ms | 2.846-2.858 ms | about 1.84x faster |
+| Whole loop median | 11.712-11.766 ms | 7.868-7.894 ms | about 1.49x faster |
+| Whole loop P95 | 13.440-13.505 ms | 8.970-9.149 ms | about 1.50x faster |
+| FPS | 83.67-83.94 | 127.06-127.21 | about 1.52x |
 
 With both versions capped at 60 FPS, the loop remains approximately 58.8 FPS.
-The cap is therefore reported separately from throughput. At that cap, render
-dropped from 6.31 ms to 5.06 ms and paint from 4.98 ms to 2.42 ms.
+At that cap, candidate render is 4.947 ms and paint is 2.440 ms.
+
+A separate matched-workload run fixes the comparison at exactly 24,777 glyphs,
+15 entities, `254x70`, and the same compact projection path in both worktrees.
+Three alternating 120-frame runs are effectively at parity:
+baseline median 8.158 ms / P95 9.049 ms; candidate median 8.186 ms / P95
+8.938 ms. This confirms the generic fixed-load projection path did not pay the
+world-game presentation savings but also did not regress materially.
 
 The optional GPU-only environment selected `backend=gpu` through `auto` and
-completed 120 benchmark frames at 6.867 ms median / 8.426 ms P95. It is a working
+completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working
 fallback, but remains slower than the Numba raster on this machine because each
 frame still reads the coverage grid back for the Windows character surface.
 
@@ -96,18 +115,19 @@ Same scene and resolution, no temporal interpolation:
 - [Candidate boss](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews/boss-front.png)
 - [Baseline slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/baseline-previews/slash-flight.png)
 - [Candidate slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews/slash-flight.png)
+- [Side-by-side baseline and candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/comparison.png)
 
 Objective proxies over the matching frames:
 
-| Scene | Unique RGB | Luminance standard deviation |
+| Scene | Luminance standard deviation | High-frequency density |
 |---|---:|---:|
-| Arena wide | 10,749 -> 15,300 | 15.21 -> 20.29 |
-| Boss front | 13,094 -> 19,420 | 16.27 -> 22.08 |
-| Slash flight | 14,328 -> 20,852 | 16.62 -> 22.73 |
+| Arena wide | 15.21 -> 20.45 (+34%) | 0.0242 -> 0.0167 (-31%) |
+| Boss front | 16.27 -> 20.60 (+27%) | 0.0442 -> 0.0253 (-43%) |
+| Slash flight | 16.62 -> 21.34 (+28%) | 0.0441 -> 0.0271 (-39%) |
 
-High-frequency edge density fell at the same time, consistent with replacing
-uniform glyph noise with larger material forms and selected detail. These
-numbers measure contrast and colour diversity, not aesthetic quality.
+The lower high-frequency density is consistent with replacing uniform glyph
+noise with larger material forms and selected detail. These numbers measure
+contrast and edge density, not aesthetic quality.
 
 ## Verification
 
@@ -121,16 +141,21 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `198 passed, 17 skipped, 20 subtests passed`; GPU coverage 2/2; Ruff
-passed; both auto/GPU smoke paths completed without Numba.
+Results: `207 passed, 18 skipped, 35 subtests passed`; GPU coverage 3/3; Ruff
+passed; both auto/GPU smoke paths completed without Numba. The Numba-free GPU
+environment also runs the visual-director fallback tests.
 
 ## Remaining limits
 
 - The literal request for 100x frame rate is impossible behind a 60 Hz display
-  and Windows GDI presentation. The measured hidden-window throughput is 1.48x,
+  and Windows GDI presentation. The measured hidden-window throughput is 1.52x,
   not 100x.
-- A safe whole-repository 50% deletion was not proven. Remaining files back
+- More than half of the audited zero-caller definition denominator was removed,
+  but a safe whole-repository 50% deletion was not proven. Remaining files back
   wallpaper, model authoring, local scenes, exports, tests and optional fallback
   backends. Removing them would break live entry points.
 - Hidden-window painting is not a physical-display capture. Visual acceptance of
   the revised material palette still belongs to the operator.
+- The material audit and shared presentation contract are automatic when a scene
+  uses the coverage rasterizer. Other historical renderers remain available,
+  but scene authors should route new agent-generated scenes through the contract.
