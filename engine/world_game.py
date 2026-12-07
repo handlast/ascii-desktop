@@ -188,12 +188,14 @@ PART_DETAIL = np.asarray(
 )
 
 
-def part_id_for_name(part):
+def part_id_for_name(part, context=""):
     """Return a registered id, falling back to the material-category id."""
     registered = PART_IDS.get(str(part))
     if registered is not None:
         return registered
-    return MATERIAL_PART_IDS[visual_director.classify_material(part)]
+    return MATERIAL_PART_IDS[
+        visual_director.classify_material(part, context)
+    ]
 
 
 def _normalize(vector):
@@ -474,6 +476,10 @@ class CoverageRasterizer:
 
     @staticmethod
     def _glyph_arrays(entity):
+        material_context = (
+            f"{getattr(entity, 'kind', '')} "
+            f"{getattr(entity, 'material', '')}"
+        )
         positions = np.asarray(
             [glyph.position for glyph in entity.glyphs],
             dtype=np.float32,
@@ -509,7 +515,10 @@ class CoverageRasterizer:
             dtype=np.uint32,
         )
         part_ids = np.asarray(
-            [part_id_for_name(glyph.part) for glyph in entity.glyphs],
+            [
+                part_id_for_name(glyph.part, material_context)
+                for glyph in entity.glyphs
+            ],
             dtype=np.uint8,
         )
         coverage = np.asarray(

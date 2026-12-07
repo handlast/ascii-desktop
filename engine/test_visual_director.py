@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -43,8 +44,44 @@ class VisualDirectorTest(unittest.TestCase):
         self.assertEqual(visual_director.glyph_shade("unexpected-thing"), 1.0)
         self.assertEqual(
             visual_director.glyph_shade("dragon-armor-left"),
-            visual_director.PROFILES["armor"].shade,
+            1.0 - (1.0 - visual_director.PROFILES["armor"].shade) * 0.55,
         )
+
+    def test_entity_context_resolves_agent_anatomy_and_magic_geometry(self):
+        self.assertEqual(
+            visual_director.classify_material("torso", "character/elf-mage"),
+            "creature",
+        )
+        self.assertEqual(
+            visual_director.classify_material("leg-left", "character/elf-mage"),
+            "creature",
+        )
+        self.assertEqual(
+            visual_director.classify_material("glove-right", "character/elf-mage"),
+            "creature",
+        )
+        self.assertEqual(
+            visual_director.classify_material(
+                "unmapped-geometry",
+                "magic/grand-circle",
+            ),
+            "effect",
+        )
+        entities = (
+            SimpleNamespace(
+                kind="character/elf-mage",
+                material="silver hair and indigo cloth",
+                glyphs=(SimpleNamespace(part="torso"),),
+            ),
+            SimpleNamespace(
+                kind="magic/grand-circle",
+                material="blue runes",
+                glyphs=(SimpleNamespace(part="radial-spokes"),),
+            ),
+        )
+        report = visual_director.audit_entities(entities)
+        self.assertEqual(report["unknown"], 0)
+        self.assertEqual(report["categories"], {"creature": 1, "effect": 1})
 
     def test_effects_and_thin_structure_do_not_block_backgrounds(self):
         for part in ("magic-portal", "bridge-rail", "torch-lamp"):

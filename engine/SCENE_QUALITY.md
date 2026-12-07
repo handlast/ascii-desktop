@@ -21,11 +21,16 @@ scene should keep the unknown ratio at zero.
 ```python
 import visual_director
 
-report = visual_director.audit_materials(
-    glyph.part for glyph in entity.glyphs
-)
+report = visual_director.audit_entities(entities)
 assert report["unknown"] == 0
 ```
+
+`audit_entities()` also uses each entity's `kind` and `material` as context.
+This resolves agent-authored anatomy such as `torso`, `face`, `leg-left` or
+`boot-right` on a character entity, and unnamed geometry on a `magic/*` entity,
+without requiring scene-specific prefixes. After explicit armor, effect,
+structure, environment and accent rules have run, remaining character parts
+safely inherit creature material instead of falling back to unknown.
 
 ## 2. Inherit shared visual rules
 
@@ -44,7 +49,9 @@ coverage is sparse.
 Scalar `glyph_vectors.render_frame`, compact NumPy/Numba projection and
 `GpuVectorEngine` all apply the same known-material shade. Empty or unknown
 legacy parts retain their authored colour for compatibility; new published
-scenes should still prefer semantic names.
+scenes should still prefer semantic names. The generic-model tint is compressed
+toward 1.0 because authored scenes already contain lighting; the stronger
+material separation is reserved for scenes using the coverage rasterizer.
 
 ## 3. Apply the shared frame pass
 

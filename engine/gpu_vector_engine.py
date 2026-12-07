@@ -789,6 +789,7 @@ class GpuVectorEngine:
         source_glyphs = 0
         next_component = 1.0
         for entity_index, entity in enumerate(entities):
+            material_context = f"{entity.kind} {entity.material}"
             radius = 0 if self.coverage == "detail" else entity.splat_radius
             splats = tuple(
                 (x, y, 0.01 * (abs(x) + abs(y)))
@@ -803,7 +804,10 @@ class GpuVectorEngine:
             glyph_inkable = np.empty(len(entity.glyphs), dtype="f4")
             for index, glyph in enumerate(entity.glyphs):
                 red, green, blue = _rgb(glyph.color)
-                shade = visual_director.glyph_shade(glyph.part)
+                shade = visual_director.glyph_shade(
+                    glyph.part,
+                    material_context,
+                )
                 base[index, 0:3] = glyph.position
                 base[index, 3:6] = glyph.normal
                 base[index, 6] = indexes.get(glyph.char, indexes["▒"])

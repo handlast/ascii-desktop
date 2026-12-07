@@ -312,6 +312,7 @@ def _prepare_scene(entities):
     bone_rests = []
     next_glyph = 0
     for entity_index, entity in enumerate(entities):
+        material_context = f"{entity.kind} {entity.material}"
         bone_offset = len(bone_rests)
         bone_index = {
             bone.identifier: bone_offset + index
@@ -323,7 +324,10 @@ def _prepare_scene(entities):
             positions[index] = glyph.position
             normals[index] = glyph.normal
             colors[index] = glyph_vectors._hex_rgb(glyph.color)
-            material_shades[index] = visual_director.glyph_shade(glyph.part)
+            material_shades[index] = visual_director.glyph_shade(
+                glyph.part,
+                material_context,
+            )
             alpha[index] = glyph.alpha
             source_entities[index] = entity_index
             source_glyphs[index] = glyph_index

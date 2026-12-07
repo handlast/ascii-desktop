@@ -40,6 +40,7 @@ class GlyphCellBatch:
 @lru_cache(maxsize=128)
 def _prepare_entity(entity):
     glyphs = entity.glyphs
+    material_context = f"{entity.kind} {entity.material}"
     positions = np.asarray(
         [glyph.position for glyph in glyphs],
         dtype="f8",
@@ -79,7 +80,10 @@ def _prepare_entity(entity):
         "normals": normals,
         "colors": colors,
         "material_shades": np.asarray(
-            [visual_director.glyph_shade(glyph.part) for glyph in glyphs],
+            [
+                visual_director.glyph_shade(glyph.part, material_context)
+                for glyph in glyphs
+            ],
             dtype="f8",
         ),
         "alpha": alpha,

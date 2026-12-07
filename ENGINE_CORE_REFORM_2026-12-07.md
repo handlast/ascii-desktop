@@ -36,6 +36,11 @@ default import path.
   `render_frame`, NumPy/Numba compact projection, and `GpuVectorEngine`. Empty or
   unknown legacy parts keep their old colours, so existing scenes remain
   compatible while named agent materials gain stable luminance separation.
+- Added entity-context classification. A `character/*` entity resolves generic
+  anatomy (`torso`, `face`, `leg-left`, `boot-right`) as creature material, and
+  a `magic/*` entity resolves unnamed geometry as effect material. The existing
+  semantic magic-caster scene now audits at 7,282 glyphs with zero unknown
+  materials instead of relying on scene-specific names.
 - Fixed sub-cell projection so a small effect cannot disappear between four
   cells. CPU and GPU raster backends now share the same minimum visible splat
   radius.
@@ -102,9 +107,9 @@ At that cap, candidate render is 4.947 ms and paint is 2.440 ms.
 A separate matched-workload run fixes the comparison at exactly 24,777 glyphs,
 15 entities, `254x70`, and the same compact projection path in both worktrees.
 Three alternating 120-frame runs are effectively at parity:
-baseline median 8.270 ms / P95 8.995 ms; candidate median 8.375 ms / P95
-9.128 ms. Semantic material shading costs about 1.3% median and 1.5% P95 in
-this fixed-load path. One candidate process warmed to 9.480 ms; the table uses
+baseline median 8.158 ms / P95 8.793 ms; candidate median 8.326 ms / P95
+9.023 ms. Semantic material shading costs about 2.1% median and 2.6% P95 in
+this fixed-load path. One candidate process warmed to 8.738 ms; the table uses
 the median of three runs so the report includes that variance.
 
 The optional GPU-only environment selected `backend=gpu` through `auto` and
@@ -121,6 +126,8 @@ Same scene and resolution, no temporal interpolation:
 - [Baseline slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/baseline-previews/slash-flight.png)
 - [Candidate slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews/slash-flight.png)
 - [Side-by-side baseline and candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/comparison.png)
+- [Generic agent scene: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-baseline.png)
+- [Generic agent scene: candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-candidate.png)
 
 Objective proxies over the matching frames:
 
@@ -146,7 +153,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `207 passed, 19 skipped, 35 subtests passed`; GPU vector 10/10; GPU
+Results: `208 passed, 19 skipped, 35 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 

@@ -570,6 +570,7 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
 
     for entity in entities:
         identifier = entity.identifier
+        material_context = f"{entity.kind} {entity.material}"
         pose = poses[identifier]
         ax, ay, az = _vector(pose.get("anchor", (columns / 2, rows / 2, 0.0)))
         rotation = rotation_matrix(pose.get("rotation", (0.0, 0.0, 0.0)))
@@ -679,7 +680,10 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
             brightness = ambient + diffuse * lambert
             shaded = owner[4] = _shade(
                 glyph.color,
-                brightness * visual_director.glyph_shade(glyph.part),
+                brightness * visual_director.glyph_shade(
+                    glyph.part,
+                    material_context,
+                ),
             )
         y, x = divmod(index, columns)
         if detail_coverage:

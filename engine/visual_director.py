@@ -108,7 +108,21 @@ PROFILES = {
     "unknown": MaterialProfile("unknown", 0.56, 0.65, 0.30),
 }
 
-_BODY_PARTS = {"body", "torso", "chest", "pelvis", "head"}
+_BODY_PARTS = {
+    "body",
+    "torso",
+    "chest",
+    "pelvis",
+    "head",
+    "face",
+    "hair",
+    "neck",
+    "waist",
+    "skirt",
+    "mantle",
+    "robe",
+    "cloth",
+}
 _LIMB_PARTS = {
     "arm",
     "forearm",
@@ -119,8 +133,13 @@ _LIMB_PARTS = {
     "thigh",
     "shin",
     "foot",
+    "boot",
+    "shoe",
     "wing",
     "tail",
+    "ear",
+    "finger",
+    "thumb",
 }
 _VEGETATION_TOKENS = {
     "tree",
@@ -188,6 +207,13 @@ _EFFECT_TOKENS = {
     "rune",
     "portal",
     "energy",
+    "orb",
+    "star",
+    "spoke",
+    "spokes",
+    "ring",
+    "comet",
+    "diamond",
 }
 _STRUCTURE_TOKENS = {
     "rail",
@@ -198,16 +224,38 @@ _STRUCTURE_TOKENS = {
     "horn",
     "spike",
     "blade",
+    "staff",
     "ridge",
 }
 _ACCENT_TOKENS = {"eye", "lamp", "lantern", "window", "door"}
+_CHARACTER_CONTEXT = {
+    "character",
+    "creature",
+    "human",
+    "humanoid",
+    "elf",
+    "dwarf",
+    "mage",
+    "warrior",
+    "player",
+    "npc",
+    "enemy",
+    "monster",
+}
+_MAGIC_CONTEXT = {"magic", "spell", "effect", "rune", "seal", "portal"}
+_BUILDING_CONTEXT = {"building", "architecture", "tower", "house", "ship"}
+_PLANT_CONTEXT = {"plant", "tree", "vegetation", "flower"}
+_MACHINE_CONTEXT = {"machine", "mechanical", "vehicle", "robot", "mech"}
 
 
 @lru_cache(maxsize=256)
-def classify_material(part: str) -> str:
+def classify_material(part: str, context: str = "") -> str:
     """Resolve arbitrary agent-authored part names to a stable visual class."""
     name = re.sub(r"[^a-z0-9]+", "-", str(part).lower()).strip("-")
     tokens = set(name.split("-"))
+    context_tokens = set(
+        re.sub(r"[^a-z0-9]+", "-", str(context).lower()).strip("-").split("-")
+    )
     if not name:
         return "unknown"
     if "armor" in tokens or "plate" in tokens or "shield" in tokens:
@@ -234,22 +282,33 @@ def classify_material(part: str) -> str:
         return "vegetation"
     if tokens & _ARCHITECTURE_TOKENS:
         return "architecture"
+    if context_tokens & _CHARACTER_CONTEXT:
+        return "creature"
+    if context_tokens & _MAGIC_CONTEXT:
+        return "effect"
+    if context_tokens & _BUILDING_CONTEXT:
+        return "architecture"
+    if context_tokens & _PLANT_CONTEXT:
+        return "vegetation"
+    if context_tokens & _MACHINE_CONTEXT:
+        return "structure"
     return "unknown"
 
 
-def material_profile(part: str) -> MaterialProfile:
-    return PROFILES[classify_material(part)]
+def material_profile(part: str, context: str = "") -> MaterialProfile:
+    return PROFILES[classify_material(part, context)]
 
 
-def glyph_shade(part: str) -> float:
+def glyph_shade(part: str, context: str = "") -> float:
     """Return a material tint without changing legacy unclassified colours."""
-    profile = material_profile(part)
-    return profile.shade if profile.kind != "unknown" else 1.0
+    profile = material_profile(part, context)
+    if profile.kind == "unknown":
+        return 1.0
+    # Authored models usually already contain lighting; keep only a gentle tint.
+    return 1.0 - (1.0 - profile.shade) * 0.55
 
 
-def audit_materials(parts) -> dict:
-    """Report semantic coverage before a generated scene is accepted."""
-    counts = Counter(classify_material(part) for part in parts)
+def _audit_counts(counts):
     total = sum(counts.values())
     unknown = counts.get("unknown", 0)
     environment = sum(
@@ -274,6 +333,25 @@ def audit_materials(parts) -> dict:
         "unknown_ratio": unknown / max(1, total),
         "warnings": warnings,
     }
+
+
+def audit_materials(parts, context: str = "") -> dict:
+    """Report semantic coverage before a generated scene is accepted."""
+    return _audit_counts(
+        Counter(classify_material(part, context) for part in parts)
+    )
+
+
+def audit_entities(entities) -> dict:
+    """Audit a mixed scene using each entity's kind and material as context."""
+    counts = Counter()
+    for entity in entities:
+        context = f"{entity.kind} {entity.material}"
+        counts.update(
+            classify_material(glyph.part, context)
+            for glyph in entity.glyphs
+        )
+    return _audit_counts(counts)
 
 
 def _apply_postprocess_kernel(
