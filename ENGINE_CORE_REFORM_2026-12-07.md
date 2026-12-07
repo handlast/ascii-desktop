@@ -81,11 +81,11 @@ characters. Candidate values below are from three separate 300-frame processes.
 
 | Measurement | Baseline `26b2ef0` | Core candidate | Change |
 |---|---:|---:|---:|
-| Offscreen whole frame median | 6.596-6.816 ms | 3.771-4.068 ms | about 1.65x faster |
-| Offscreen whole frame P95 | 8.822-9.568 ms | 5.398-5.896 ms | about 1.62x faster |
-| Reported offscreen FPS | 146.59-151.62 | 245.82-265.20 | about 1.67x |
-| Raster core median | about 1.41 ms | 1.647-1.732 ms | about 22% visual cost |
-| Raster core P95 | about 1.62 ms | 1.771-1.989 ms | about 16% visual cost |
+| Offscreen whole frame median | 6.596-6.816 ms | 3.762-3.840 ms | about 1.77x faster |
+| Offscreen whole frame P95 | 8.822-9.568 ms | 5.545-5.653 ms | about 1.63x faster |
+| Reported offscreen FPS | 146.59-151.62 | 260.42-265.85 | about 1.75x |
+| Raster core median | about 1.41 ms | 1.646-1.664 ms | about 17% visual cost |
+| Raster core P95 | about 1.62 ms | 1.786-1.928 ms | about 14% visual cost |
 
 The raster core is slower because this pass adds gradient lighting, bloom,
 postprocess and the revised material passes. The complete frame is still faster
@@ -96,16 +96,16 @@ Hidden window, `259x64`, uncapped, two independent 10-second runs:
 
 | Stage | Baseline | Core candidate | Change |
 |---|---:|---:|---:|
-| `game.render` median | 6.194-6.206 ms | 4.858-4.875 ms | about 1.27x faster |
-| `game.render` P95 | 6.676-6.678 ms | 5.130-5.144 ms | about 1.30x faster |
-| `surface.draw` median | 4.755-4.776 ms | 2.294-2.300 ms | about 2.08x faster |
-| `surface.draw` P95 | 5.253-5.290 ms | 2.846-2.858 ms | about 1.84x faster |
-| Whole loop median | 11.712-11.766 ms | 7.868-7.894 ms | about 1.49x faster |
-| Whole loop P95 | 13.440-13.505 ms | 8.970-9.149 ms | about 1.50x faster |
-| FPS | 83.67-83.94 | 127.06-127.21 | about 1.52x |
+| `game.render` median | 6.194-6.206 ms | 4.869-4.893 ms | about 1.27x faster |
+| `game.render` P95 | 6.676-6.678 ms | 5.151-5.190 ms | about 1.29x faster |
+| `surface.draw` median | 4.755-4.776 ms | 2.294-2.325 ms | about 2.06x faster |
+| `surface.draw` P95 | 5.253-5.290 ms | 2.891-2.896 ms | about 1.82x faster |
+| Whole loop median | 11.712-11.766 ms | 7.873-7.932 ms | about 1.49x faster |
+| Whole loop P95 | 13.440-13.505 ms | 9.037-9.097 ms | about 1.49x faster |
+| FPS | 83.67-83.94 | 126.25-126.83 | about 1.51x |
 
 With both versions capped at 60 FPS, the loop remains approximately 58.8 FPS.
-At that cap, candidate render is 4.947 ms and paint is 2.440 ms.
+At that cap, candidate render is 4.993 ms and paint is 2.470 ms.
 
 A separate matched-workload run fixes the comparison at exactly 24,777 glyphs,
 15 entities, `254x70`, and the same compact projection path in both worktrees.
@@ -159,11 +159,14 @@ GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --back
 Results: `208 passed, 19 skipped, 35 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
+A detached worktree containing only the committed tree, without the local
+untracked `doctor_doom.py` or `tmp/` evidence, repeated the same full test result
+and both GPU suites.
 
 ## Remaining limits
 
 - The literal request for 100x frame rate is impossible behind a 60 Hz display
-  and Windows GDI presentation. The measured hidden-window throughput is 1.52x,
+  and Windows GDI presentation. The measured hidden-window throughput is 1.51x,
   not 100x.
 - More than half of the audited zero-caller definition denominator was removed,
   but a safe whole-repository 50% deletion was not proven. Remaining files back
