@@ -205,6 +205,25 @@ class WorldGenerationTest(unittest.TestCase):
         finally:
             game.close()
 
+    def test_sky_star_pattern_reuses_its_69_phase_cycle(self):
+        game = world_game.WorldGame(64, 24, backend="cpu")
+        try:
+            game.elapsed = 0.0
+            game._draw_sky()
+            chars = bytes(game.grid._chars)
+            colors = bytes(game.grid._colors)
+            alphas = bytes(game.grid._alpha)
+
+            game.elapsed = 34.5
+            game._draw_sky()
+
+            self.assertEqual(bytes(game.grid._chars), chars)
+            self.assertEqual(bytes(game.grid._colors), colors)
+            self.assertEqual(bytes(game.grid._alpha), alphas)
+            self.assertEqual(set(game._star_patterns), {0})
+        finally:
+            game.close()
+
     def test_game_can_collect_all_fires_and_win(self):
         game = world_game.WorldGame(96, 32, backend="cpu")
         try:

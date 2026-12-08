@@ -3422,6 +3422,7 @@ class WorldGame:
             (rows, columns),
             dtype=np.float32,
         )
+        self._star_patterns = {}
         normalized_x = (
             self._screen_x + 0.5 - columns * 0.5
         ) / max(1.0, columns * 0.5)
@@ -4446,33 +4447,37 @@ class WorldGame:
         background[:] = packed[:, None]
         np.frombuffer(self.grid._bg_alpha, dtype=np.uint8).fill(255)
 
-        ys = self._screen_y
-        xs = self._screen_x
-        phase = int(self.elapsed * 2.0)
-        star_hash = (
-            xs.astype(np.uint32) * 17
-            + ys.astype(np.uint32) * 31
-            + phase
+        phase = int(self.elapsed * 2.0) % 69
+        pattern = self._star_patterns.get(phase)
+        if pattern is None:
+            flat_x = self._screen_x.ravel().astype(np.uint32)
+            flat_y = self._screen_y.ravel().astype(np.uint32)
+            star_hash = flat_x * 17 + flat_y * 31 + phase
+            indexes = np.flatnonzero(star_hash % 23 == 0)
+            pattern = (indexes, star_hash[indexes] % 3 == 0)
+            self._star_patterns[phase] = pattern
+        indexes, faint = pattern
+        above_horizon = (
+            self._screen_y.ravel()[indexes] < horizon * 0.88
         )
-        star_mask = (star_hash % 23 == 0) & (ys < horizon * 0.88)
-        if np.any(star_mask):
+        indexes = indexes[above_horizon]
+        faint = faint[above_horizon]
+        if len(indexes):
             chars = np.frombuffer(self.grid._chars, dtype="<u2")
             colors = np.frombuffer(self.grid._colors, dtype="<u4")
             alphas = np.frombuffer(self.grid._alpha, dtype=np.uint8)
-            flat_mask = star_mask.ravel()
-            faint = (star_hash % 3 == 0).ravel()
-            chars[flat_mask] = np.where(
-                faint[flat_mask],
+            chars[indexes] = np.where(
+                faint,
                 ord("'"),
                 ord("."),
             ).astype("<u2")
-            colors[flat_mask] = np.where(
-                faint[flat_mask],
+            colors[indexes] = np.where(
+                faint,
                 0x00536A7D,
                 0x0081919B,
             ).astype("<u4")
-            alphas[flat_mask] = np.where(
-                faint[flat_mask],
+            alphas[indexes] = np.where(
+                faint,
                 150,
                 220,
             ).astype(np.uint8)
