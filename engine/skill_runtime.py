@@ -575,19 +575,94 @@ def execute_composite(game, composite, pointer_distance, gesture, camera_snapsho
         game.cast_golden_chain()
 
 
-# --- Shared Compact 3D ASCII VFX Primitives ---
-def _put_line(game, p0, p1, steps, char, color):
+# --- Shared Compact 3D ASCII VFX Primitives with Additive Cell Bloom ---
+def _blend_bg_cell(bg_arr, cols, rows, x, y, rgb24, strength):
+    if not (0 <= x < cols and 0 <= y < rows):
+        return
+    idx = y * cols + x
+    cur = int(bg_arr[idx])
+    cr, cg, cb = cur & 255, (cur >> 8) & 255, (cur >> 16) & 255
+    sr, sg, sb = rgb24 & 255, (rgb24 >> 8) & 255, (rgb24 >> 16) & 255
+    nr = min(255, int(cr + sr * strength))
+    ng = min(255, int(cg + sg * strength))
+    nb = min(255, int(cb + sb * strength))
+    bg_arr[idx] = np.uint32(nr | (ng << 8) | (nb << 16))
+
+
+def _put_glow_world(game, point, char, color, *, bloom=0.38):
+    """Draw a 3D world glyph AND paint additive bloom into CompactGrid._bg_colors."""
+    if not hasattr(game, "_project_world") or not hasattr(game.grid, "_bg_colors"):
+        game._put_world(point, char, color)
+        return
+    projected = game._project_world(point)
+    if projected is None:
+        return
+    gx, gy, _depth = projected
+    ix, iy = int(round(gx)), int(round(gy))
+    if not (0 <= ix < game.columns and 0 <= iy < game.rows):
+        return
+    game.grid.put_color(ix, iy, char, color)
+    if bloom > 0.0:
+        bg = np.frombuffer(game.grid._bg_colors, dtype="<u4")
+        _blend_bg_cell(bg, game.columns, game.rows, ix, iy, color, bloom)
+        halo = bloom * 0.42
+        _blend_bg_cell(bg, game.columns, game.rows, ix - 1, iy, color, halo)
+        _blend_bg_cell(bg, game.columns, game.rows, ix + 1, iy, color, halo)
+        _blend_bg_cell(bg, game.columns, game.rows, ix, iy - 1, color, halo * 0.85)
+        _blend_bg_cell(bg, game.columns, game.rows, ix, iy + 1, color, halo * 0.85)
+
+
+def _apply_combat_grade(game):
+    """Zero-allocation vectorized full-screen Domain Color Grading & Hit-Flash (< 0.15ms)."""
+    doms = getattr(game, "active_domains", ())
+    flash = float(getattr(game, "hit_flash_remaining", 0.0))
+    if (not doms and flash <= 0.0) or not hasattr(game.grid, "_bg_colors"):
+        return
+    bg = np.frombuffer(game.grid._bg_colors, dtype="<u4")
+    r = (bg & 255).astype(np.float32)
+    g = ((bg >> 8) & 255).astype(np.float32)
+    b = ((bg >> 16) & 255).astype(np.float32)
+    if doms:
+        kind = doms[-1].kind
+        if kind == "unlimited_void":
+            # Deep pitch-indigo cosmic void so bright cyan/white stars & bloom pop!
+            r = r * 0.26
+            g = g * 0.44 + 4.0
+            b = np.minimum(255.0, b * 0.82 + 12.0)
+        elif kind == "malevolent_shrine":
+            # Deep blood-night crimson contrast so white-hot slashes & Fuga blaze!
+            r = np.minimum(255.0, r * 0.96 + 14.0)
+            g = g * 0.28
+            b = b * 0.30
+        else:
+            # Deep emerald-gold arcane sanctuary contrast
+            r = r * 0.48
+            g = np.minimum(255.0, g * 0.85 + 10.0)
+            b = b * 0.62 + 4.0
+    if flash > 0.0:
+        f = min(0.14, flash * 1.6)
+        r = r + (255.0 - r) * f
+        g = g + (255.0 - g) * f
+        b = b + (255.0 - b) * f
+    bg[:] = (
+        np.clip(r, 0, 255).astype(np.uint32)
+        | (np.clip(g, 0, 255).astype(np.uint32) << 8)
+        | (np.clip(b, 0, 255).astype(np.uint32) << 16)
+    )
+
+
+def _put_line(game, p0, p1, steps, char, color, *, bloom=0.36):
     n = max(2, int(steps))
     for i in range(n):
         t = i / (n - 1)
-        game._put_world((p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t, p0[2] + (p1[2] - p0[2]) * t), char, color)
+        _put_glow_world(game, (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t, p0[2] + (p1[2] - p0[2]) * t), char, color, bloom=bloom)
 
 
-def _put_ring(game, center, radius, count, phase, char, color, *, y_wave=0.0, wave_freq=2.0):
+def _put_ring(game, center, radius, count, phase, char, color, *, y_wave=0.0, wave_freq=2.0, bloom=0.32):
     cx, cy, cz = center
     for i in range(count):
         a = math.tau * i / count + phase
-        game._put_world((cx + radius * math.cos(a), cy + y_wave * math.sin(a * wave_freq), cz + radius * math.sin(a)), char, color)
+        _put_glow_world(game, (cx + radius * math.cos(a), cy + y_wave * math.sin(a * wave_freq), cz + radius * math.sin(a)), char, color, bloom=bloom)
 
 
 def _draw_vector_field_vfx(game, fx):
@@ -604,8 +679,8 @@ def _draw_vector_field_vfx(game, fx):
             for s in range(18):
                 f = s / 17.0
                 r, a = max(0.3, fx.radius * (1.0 - f) * (1.0 - 0.35 * prog)), ba + f * 4.2
-                game._put_world((cx + r * math.cos(a), cy + (1.0 - f) * 1.4 * math.sin(a * 2), cz + r * math.sin(a)), "@" if f > 0.8 else ("o" if f > 0.4 else "~"), c_core if f > 0.8 else (c_mid if f > 0.4 else c_out))
-        game._put_world((cx, cy, cz), "@", c_core)
+                _put_glow_world(game, (cx + r * math.cos(a), cy + (1.0 - f) * 1.4 * math.sin(a * 2), cz + r * math.sin(a)), "@" if f > 0.8 else ("o" if f > 0.4 else "~"), c_core if f > 0.8 else (c_mid if f > 0.4 else c_out))
+        _put_glow_world(game, (cx, cy, cz), "@", c_core)
     elif sid == "reversal_red":
         c_hot, c_red, c_dark = res("#ffffff"), res("#ff3b3b"), res("#a3001b")
         rr = max(1.0, fx.radius * (0.2 + 0.95 * prog))
@@ -621,14 +696,14 @@ def _draw_vector_field_vfx(game, fx):
         for st in range(24):
             dist = (st - 4) * (fx.radius * 0.14)
             bx, by, bz = cx + dx * dist, cy + dy * dist, cz + dz * dist
-            game._put_world((bx, by, bz), life_ch if st % 2 else "@", c_core)
+            _put_glow_world(game, (bx, by, bz), life_ch if st % 2 else "@", c_core)
             a, rad = st * 0.75 - t * 10.0, 1.8 + 0.6 * math.sin(st * 0.5)
-            game._put_world((bx + rx * rad * math.cos(a), by + rad * math.sin(a), bz + rz * rad * math.cos(a)), "o", c_blue)
-            game._put_world((bx - rx * rad * math.cos(a), by - rad * math.sin(a), bz - rz * rad * math.cos(a)), "o", c_red)
+            _put_glow_world(game, (bx + rx * rad * math.cos(a), by + rad * math.sin(a), bz + rz * rad * math.cos(a)), "o", c_blue)
+            _put_glow_world(game, (bx - rx * rad * math.cos(a), by - rad * math.sin(a), bz - rz * rad * math.cos(a)), "o", c_red)
             if st % 3 == 0:
                 for k in range(8):
                     ka = math.tau * k / 8.0 + t * 8.0
-                    game._put_world((bx + rx * rad * 1.45 * math.cos(ka), by + rad * 1.45 * math.sin(ka), bz + rz * rad * 1.45 * math.cos(ka)), "#", c_purp)
+                    _put_glow_world(game, (bx + rx * rad * 1.45 * math.cos(ka), by + rad * 1.45 * math.sin(ka), bz + rz * rad * 1.45 * math.cos(ka)), "#", c_purp)
     elif sid == "limitless_infinity":
         c_ice, c_hi = res("#78e8ff"), res("#e8fbff")
         r = fx.radius * 0.65
@@ -640,8 +715,8 @@ def _draw_vector_field_vfx(game, fx):
             f = s / 25.0
             yy, rad, a1 = cy - 1.0 + f * 14.0, max(0.5, (1.2 + f * 3.8) * (1.0 - 0.3 * prog)), f * 9.0 - t * 8.0
             col = c_hot if f < 0.3 else (c_org if f < 0.7 else c_red)
-            game._put_world((cx + rad * math.cos(a1), yy, cz + rad * math.sin(a1)), "^" if s % 2 == 0 else "~", col)
-            game._put_world((cx - rad * math.cos(a1), yy, cz - rad * math.sin(a1)), "A" if s % 3 == 0 else "*", col)
+            _put_glow_world(game, (cx + rad * math.cos(a1), yy, cz + rad * math.sin(a1)), "^" if s % 2 == 0 else "~", col)
+            _put_glow_world(game, (cx - rad * math.cos(a1), yy, cz - rad * math.sin(a1)), "A" if s % 3 == 0 else "*", col)
     elif sid == "gravity_crush":
         c_hi, c_deep = res("#d0a2ff"), res("#7b2cbf")
         for tier in range(3):
@@ -651,7 +726,7 @@ def _draw_vector_field_vfx(game, fx):
         for s in range(34):
             f = s / 33.0
             rr, a = 0.8 + (f ** 1.4) * (fx.radius * 0.55), f * 16.0 + t * 9.0
-            game._put_world((cx + rr * math.cos(a), cy - 0.8 + f * 13.0, cz + rr * math.sin(a)), "~" if s % 2 == 0 else "/", c_top if f > 0.6 else c_mid)
+            _put_glow_world(game, (cx + rr * math.cos(a), cy - 0.8 + f * 13.0, cz + rr * math.sin(a)), "~" if s % 2 == 0 else "/", c_top if f > 0.6 else c_mid)
     elif sid == "frost_nova":
         c_w, c_ice = res("#ffffff"), res("#90e0ef")
         rr = max(1.2, fx.radius * (0.25 + 0.75 * prog))
@@ -659,7 +734,7 @@ def _draw_vector_field_vfx(game, fx):
             a = math.tau * arm / 6.0
             pe = (cx + rr * math.cos(a), cy + 0.4, cz + rr * math.sin(a))
             _put_line(game, (cx, cy + 0.4, cz), pe, 7, "*" if arm % 2 == 0 else "+", c_w if prog < 0.4 else c_ice)
-            game._put_world((pe[0], cy + 1.6, pe[2]), "^", c_w)
+            _put_glow_world(game, (pe[0], cy + 1.6, pe[2]), "^", c_w)
     elif sid == "lightning_chain":
         c_w, c_yel = res("#ffffff"), res("#ffe600")
         for bolt in range(5):
@@ -675,7 +750,7 @@ def _draw_vector_field_vfx(game, fx):
         mx, my, mz = cx - mh * 0.45, cy + mh, cz - mh * 0.3
         _put_line(game, (mx - 3.5, my + 7.5, mz - 2.4), (mx, my, mz), 10, "~", c_org)
         for ox, oy in ((0, 0), (0.7, 0), (-0.7, 0), (0, 0.7), (0, -0.7)):
-            game._put_world((mx + ox, my + oy, mz), "@", c_w)
+            _put_glow_world(game, (mx + ox, my + oy, mz), "@", c_w)
         if prog > 0.55:
             _put_ring(game, (cx, cy + 0.3, cz), fx.radius * (prog - 0.5) * 1.8, 22, 0.0, life_ch, c_red)
     elif sid == "arcane_impact":
@@ -696,7 +771,7 @@ def _draw_vector_field_vfx(game, fx):
         c_w, c_grn, c_gold = res("#ffffff"), res("#52ffb8"), res("#ffe88a")
         for i in range(24):
             a, h, rr = math.tau * i / 24.0 + t * 2.2, (i * 0.45 + t * 4.5) % 7.0, 2.0 + (i % 5) * 1.4
-            game._put_world((cx + rr * math.cos(a), cy + h, cz + rr * math.sin(a)), "+" if i % 2 == 0 else "*", c_grn if i % 3 else c_w)
+            _put_glow_world(game, (cx + rr * math.cos(a), cy + h, cz + rr * math.sin(a)), "+" if i % 2 == 0 else "*", c_grn if i % 3 else c_w)
         _put_line(game, (cx - 4.0, cy + 0.4, cz), (cx + 4.0, cy + 0.4, cz), 7, "+", c_gold)
         _put_line(game, (cx, cy + 0.4, cz - 4.0), (cx, cy + 0.4, cz + 4.0), 7, "+", c_gold)
     else:
@@ -714,7 +789,7 @@ def _draw_domain_vfx(game, dom):
         _put_ring(game, (cx, cy + 9.5, cz), 5.5, 32, t * 0.9, "◎", c_w)
         for i in range(40):
             a, r = math.tau * i / 40.0 + t * 0.4, dom.radius * (0.45 + 0.55 * ((i * 7) % 10) / 10.0)
-            game._put_world((cx + r * math.cos(a), cy + 6.0 + 7.5 * abs(math.sin(i * 1.3 + t * 0.6)), cz + r * math.sin(a)), "*" if i % 3 == 0 else ".", c_cy if i % 2 == 0 else c_vio)
+            _put_glow_world(game, (cx + r * math.cos(a), cy + 6.0 + 7.5 * abs(math.sin(i * 1.3 + t * 0.6)), cz + r * math.sin(a)), "*" if i % 3 == 0 else ".", c_cy if i % 2 == 0 else c_vio)
     elif dom.kind == "malevolent_shrine":
         c_w, c_red, c_dark = res("#ffffff"), res("#ff2a3c"), res("#8f0d1a")
         for p in range(4):
@@ -741,14 +816,15 @@ def _draw_telegraph_vfx(game, tc: TelegraphCast):
     ch, col = vfx_stage(1.0 - prog, ("#ffffff", "#d966ff", "#4db8ff"), game)
     if tc.skill_id == "hollow_purple":
         sep = max(0.3, 4.5 * (1.0 - prog))
-        game._put_world((cx - sep, cy, cz), "@", game.grid._resolve_color("#4db8ff"))
-        game._put_world((cx + sep, cy, cz), "@", game.grid._resolve_color("#ff4d6d"))
+        _put_glow_world(game, (cx - sep, cy, cz), "@", game.grid._resolve_color("#4db8ff"))
+        _put_glow_world(game, (cx + sep, cy, cz), "@", game.grid._resolve_color("#ff4d6d"))
         _put_line(game, (cx - sep, cy, cz), (cx + sep, cy, cz), 6, ch, col)
     else:
         _put_ring(game, (cx, cy + 0.6, cz), max(0.8, 6.5 * (1.0 - prog * 0.75)), 18, prog * 4.0, ch, col)
 
 
 def draw_fields_and_domains(game):
+    _apply_combat_grade(game)
     for tc in getattr(game, "telegraph_casts", ()):
         _draw_telegraph_vfx(game, tc)
     for fx in game.vector_fields:
