@@ -85,6 +85,11 @@ default import path.
   Black holes uproot eligible authored props through the existing spatial hash;
   erasure, blast and shred modes share capped debris physics and reset restored
   active masks and offsets. Terrain, water and character vectors are excluded.
+- Moved skill-driven environment response out of a hard-coded black-hole branch.
+  `SkillSpec` now declares an optional bounded `DestructionSpec`, and the thin
+  `skill_runtime.py` bridge applies it through `scene_destruction.py`. Future
+  agent-authored field or domain skills can declare `terrain` behavior without
+  another branch in the game loop or direct rasterizer access.
 - Added deterministic frame composition signals to `visual_director` and ASCAI
   exports: visible ratio, luminance mean/std/range, tonal bands, high-frequency
   density and bright-accent ratio. They are review evidence rather than an
@@ -209,6 +214,7 @@ Same scene and resolution, no temporal interpolation:
 - [Baseline slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/baseline-previews/slash-flight.png)
 - [Candidate slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews/slash-flight.png)
 - [Black-hole destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-blackhole/black-hole.png)
+- [Skill-runtime destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-skill-runtime/black-hole.png)
 - [Side-by-side baseline and candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/comparison.png)
 - [Generic agent scene: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-baseline.png)
 - [Generic agent scene: candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-candidate.png)

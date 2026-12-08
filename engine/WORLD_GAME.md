@@ -49,6 +49,13 @@ more of these channels:
 - `movement`
 - `summon`
 
+Skills that reshape the authored environment also declare a bounded
+`DestructionSpec`. The `skill_runtime.py` bridge applies its declared
+`erase`, `blast`, `uproot`, or `shred` response through `scene_destruction.py`,
+so adding a future environmental skill does not require another branch in the
+game loop. Terrain, water and character cells remain protected, and every
+declared effect inherits the shared per-cast and debris-chunk caps.
+
 Current mappings:
 
 | Skill | Channels |

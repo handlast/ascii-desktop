@@ -30,6 +30,7 @@ import glyph_vectors  # noqa: E402
 import scene_destruction  # noqa: E402
 import skill_composition  # noqa: E402
 import skill_effects  # noqa: E402
+import skill_runtime  # noqa: E402
 import visual_director  # noqa: E402
 import world_boss  # noqa: E402
 import world_runtime  # noqa: E402
@@ -3997,10 +3998,11 @@ class WorldGame:
             freeze=freeze,
         )
         self.black_holes.append(field_effect)
-        self.destruct_environment(
-            "uproot",
+        skill_runtime.apply_environment(
+            self,
+            "black_hole",
             field_effect.center,
-            9.0,
+            field_effect.radius,
         )
         self._sync_black_hole(field_effect, 0.0)
         action = "attracts and freezes" if freeze else "attracts"

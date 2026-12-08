@@ -67,6 +67,17 @@ class SkillEffectTest(unittest.TestCase):
             skill_effects.BLACK_HOLE,
         ):
             self.assertIsNotNone(spec.vector_control)
+        self.assertEqual(
+            skill_effects.BLACK_HOLE.destruction.mode,
+            "uproot",
+        )
+        with self.assertRaisesRegex(ValueError, "terrain channel"):
+            skill_effects.SkillSpec(
+                skill_effects.SKILL_SPEC_FORMAT,
+                ("movement",),
+                vector_control=skill_effects.BLACK_HOLE.vector_control,
+                destruction=skill_effects.BLACK_HOLE.destruction,
+            )
 
     def test_commands_are_once_per_cast_and_buffs_are_order_independent(self):
         def resolve(buff_first):

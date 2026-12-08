@@ -5,6 +5,8 @@ from pathlib import Path
 import numpy as np
 
 import scene_destruction
+import skill_effects
+import skill_runtime
 import world_game
 
 
@@ -76,6 +78,36 @@ class SceneDestructionTest(unittest.TestCase):
         self.assertFalse(np.any(game.slash_system.claimed[erased]))
         self.assertTrue(np.all(game.rasterizer.active[erased]))
         self.assertTrue(np.all(game.rasterizer.offsets[erased] == 0.0))
+
+    def test_skill_declaration_drives_destruction_without_game_branching(self):
+        game = self._game()
+        center = self._center(game, "building-wall")
+
+        self.assertEqual(
+            skill_runtime.apply_environment(
+                game,
+                "golden_chain",
+                center,
+                13.0,
+            ),
+            0,
+        )
+        self.assertIsNone(skill_effects.GOLDEN_CHAIN.destruction)
+        self.assertIn("terrain", skill_effects.BLACK_HOLE.channels)
+        self.assertEqual(
+            skill_effects.BLACK_HOLE.destruction.mode,
+            "uproot",
+        )
+        self.assertGreater(
+            skill_runtime.apply_environment(
+                game,
+                "black_hole",
+                center,
+                13.0,
+                power_multiplier=1.5,
+            ),
+            0,
+        )
 
 
 if __name__ == "__main__":

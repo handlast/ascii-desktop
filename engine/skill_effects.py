@@ -17,6 +17,28 @@ EFFECT_CHANNELS = frozenset({
     "summon",
 })
 VECTOR_CONTROL_MODES = frozenset({"slice", "bind", "attract", "attract_bind"})
+DESTRUCTION_MODES = frozenset({"erase", "blast", "uproot", "shred"})
+
+
+@dataclass(frozen=True)
+class DestructionSpec:
+    """Declare the bounded environment response of one skill."""
+
+    mode: str
+    radius_scale: float = 1.0
+    max_radius: float = 11.0
+    strength_scale: float = 1.0
+
+    def __post_init__(self):
+        if self.mode not in DESTRUCTION_MODES:
+            raise ValueError(f"unknown destruction mode: {self.mode!r}")
+        for value in (
+            self.radius_scale,
+            self.max_radius,
+            self.strength_scale,
+        ):
+            if not math.isfinite(float(value)) or value <= 0.0:
+                raise ValueError("destruction scales must be finite and positive")
 
 
 @dataclass(frozen=True)
@@ -42,6 +64,7 @@ class SkillSpec:
     poise_damage: float = 0.0
     control_seconds: float = 0.0
     vector_control: VectorControlSpec | None = None
+    destruction: DestructionSpec | None = None
 
     def __post_init__(self):
         if self.identifier != "skill-spec/1":
@@ -58,6 +81,10 @@ class SkillSpec:
                 raise ValueError("skill amounts must be finite and non-negative")
         if self.vector_control is None:
             raise ValueError("every skill must declare vector control")
+        if self.destruction is not None and "terrain" not in self.channels:
+            raise ValueError(
+                "skills with destruction must declare the terrain channel"
+            )
 
 
 SPATIAL_SLASH = SkillSpec(
@@ -76,11 +103,16 @@ GOLDEN_CHAIN = SkillSpec(
 )
 BLACK_HOLE = SkillSpec(
     identifier=SKILL_SPEC_FORMAT,
-    channels=("movement",),
+    channels=("movement", "terrain"),
     vector_control=VectorControlSpec(
         "attract",
         strength=0.36,
         mass_limit=1200.0,
+    ),
+    destruction=DestructionSpec(
+        "uproot",
+        radius_scale=9.0 / 13.0,
+        max_radius=9.0,
     ),
 )
 
