@@ -69,6 +69,9 @@ default import path.
 - Passed an entity-level skinning flag into the compiled renderer. Entities with
   no posed bones now skip every per-glyph weight loop while animated entities
   retain the complete skinning path and parity tests.
+- Added identity-rotation and uniform-scale fast paths inside the compiled
+  transform. These skip unneeded matrix terms and normal renormalization while
+  nonuniform and rotated entities retain the full transform.
 - Cached pure XYZ Euler rotation matrices by float angle tuple. Static or slowly
   changing entity and bone rotations reuse immutable matrices; continuously new
   angles still take the bounded-cache miss path.
@@ -170,8 +173,8 @@ at 32 entities produced:
 
 | Measurement | Before | Candidate | Change |
 |---|---:|---:|---:|
-| 116,512 glyph compact projection median | 11.389 ms | 5.243 ms | 54.0% faster |
-| 116,512 glyph compact projection P95 | 12.681 ms | 6.019 ms | 52.5% lower |
+| 116,512 glyph compact projection median | 11.601 ms | 4.795 ms | 58.7% faster |
+| 116,512 glyph compact projection P95 | 12.613 ms | 5.518 ms | 56.3% lower |
 
 This workload measures compact projection only, not the final Windows paint.
 The compiled-vs-scalar parity test also covers a pose with no bone entries, so
@@ -181,10 +184,10 @@ The same fixed `254x70` canvas was then stressed through doubling source counts:
 
 | Entities | Source glyphs | Median | P95 | Offscreen projection FPS |
 |---:|---:|---:|---:|---:|
-| 8 | 29,128 | 1.982-2.082 ms | 2.544-2.654 ms | 480-504 |
-| 32 | 116,512 | 6.048-6.130 ms | 6.871-7.033 ms | 163-165 |
-| 64 | 233,024 | 10.092-10.094 ms | 11.202-11.525 ms | about 99 |
-| 128 | 466,048 | 16.230-16.347 ms | 17.698-21.614 ms | about 61 |
+| 8 | 29,128 | 1.784-1.844 ms | 2.322-2.449 ms | 542-561 |
+| 32 | 116,512 | 5.561-5.581 ms | 6.364-6.398 ms | about 180 |
+| 64 | 233,024 | 8.955-9.141 ms | 9.984-10.290 ms | 110-112 |
+| 128 | 466,048 | 15.058-15.375 ms | 16.273-16.980 ms | 65-66 |
 
 These are compact Numba projection timings with fixed poses, camera and canvas,
 not end-to-end paint or hardware capacity claims. They show the current
@@ -248,7 +251,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `221 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
+Results: `223 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 A detached worktree containing only the committed tree, without the local

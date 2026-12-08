@@ -66,7 +66,14 @@ class GlyphBatchTest(unittest.TestCase):
         equal_copy = tuple(replace(entity) for entity in entities)
         self.assertIsNot(glyph_numba._prepare_scene(equal_copy), first)
 
-    def _assert_compact_matches_scalar(self, backend, *, strip_bones=False):
+    def _assert_compact_matches_scalar(
+        self,
+        backend,
+        *,
+        strip_bones=False,
+        rotation=None,
+        scale=None,
+    ):
         scene = vector_scene.SemanticMagicCasterAquarium(
             160, 80, random.Random(41), 2.1
         )
@@ -77,6 +84,15 @@ class GlyphBatchTest(unittest.TestCase):
                     key: value
                     for key, value in pose.items()
                     if key != "bones"
+                }
+                for identifier, pose in poses.items()
+            }
+        if rotation is not None or scale is not None:
+            poses = {
+                identifier: {
+                    **pose,
+                    **({"rotation": rotation} if rotation is not None else {}),
+                    **({"scale": scale} if scale is not None else {}),
                 }
                 for identifier, pose in poses.items()
             }
@@ -143,6 +159,21 @@ class GlyphBatchTest(unittest.TestCase):
 
     def test_compiled_rest_pose_matches_scalar_without_pose_bones(self):
         self._assert_compact_matches_scalar("compiled", strip_bones=True)
+
+    def test_compiled_identity_uniform_transform_matches_scalar(self):
+        self._assert_compact_matches_scalar(
+            "compiled",
+            strip_bones=True,
+            rotation=(0.0, 0.0, 0.0),
+            scale=(0.8, 0.8, 0.8),
+        )
+
+    def test_compiled_nonuniform_rotated_transform_matches_scalar(self):
+        self._assert_compact_matches_scalar(
+            "compiled",
+            rotation=(0.2, -0.1, 0.3),
+            scale=(0.6, 1.1, 0.8),
+        )
 
 
 if __name__ == "__main__":

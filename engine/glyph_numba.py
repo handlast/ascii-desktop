@@ -41,6 +41,8 @@ def _render_kernel(
     entity_rotations,
     entity_radii,
     entity_skinning,
+    entity_uniform_scale,
+    entity_identity_rotation,
     eye,
     forward,
     right,
@@ -150,55 +152,71 @@ def _render_kernel(
         local_x = position_x * scale_x
         local_y = position_y * scale_y
         local_z = position_z * scale_z
+        anchor_x = entity_anchors[entity_index, 0]
+        anchor_y = entity_anchors[entity_index, 1]
+        anchor_z = entity_anchors[entity_index, 2]
         rotation = entity_rotations[entity_index]
-        world_x = (
-            entity_anchors[entity_index, 0]
-            + rotation[0, 0] * local_x
-            + rotation[0, 1] * local_y
-            + rotation[0, 2] * local_z
-        )
-        world_y = (
-            entity_anchors[entity_index, 1]
-            + rotation[1, 0] * local_x
-            + rotation[1, 1] * local_y
-            + rotation[1, 2] * local_z
-        )
-        world_z = (
-            entity_anchors[entity_index, 2]
-            + rotation[2, 0] * local_x
-            + rotation[2, 1] * local_y
-            + rotation[2, 2] * local_z
-        )
-        inverse_x = max(scale_x, 1e-9)
-        inverse_y = max(scale_y, 1e-9)
-        inverse_z = max(scale_z, 1e-9)
-        normalized_x = normal_x / inverse_x
-        normalized_y = normal_y / inverse_y
-        normalized_z = normal_z / inverse_z
-        world_nx = (
-            rotation[0, 0] * normalized_x
-            + rotation[0, 1] * normalized_y
-            + rotation[0, 2] * normalized_z
-        )
-        world_ny = (
-            rotation[1, 0] * normalized_x
-            + rotation[1, 1] * normalized_y
-            + rotation[1, 2] * normalized_z
-        )
-        world_nz = (
-            rotation[2, 0] * normalized_x
-            + rotation[2, 1] * normalized_y
-            + rotation[2, 2] * normalized_z
-        )
-        world_length = math.sqrt(
-            world_nx * world_nx
-            + world_ny * world_ny
-            + world_nz * world_nz
-        )
-        world_length = max(world_length, 1e-12)
-        world_nx /= world_length
-        world_ny /= world_length
-        world_nz /= world_length
+        if entity_identity_rotation[entity_index]:
+            world_x = anchor_x + local_x
+            world_y = anchor_y + local_y
+            world_z = anchor_z + local_z
+        else:
+            world_x = (
+                anchor_x
+                + rotation[0, 0] * local_x
+                + rotation[0, 1] * local_y
+                + rotation[0, 2] * local_z
+            )
+            world_y = (
+                anchor_y
+                + rotation[1, 0] * local_x
+                + rotation[1, 1] * local_y
+                + rotation[1, 2] * local_z
+            )
+            world_z = (
+                anchor_z
+                + rotation[2, 0] * local_x
+                + rotation[2, 1] * local_y
+                + rotation[2, 2] * local_z
+            )
+        if entity_uniform_scale[entity_index]:
+            normalized_x = normal_x
+            normalized_y = normal_y
+            normalized_z = normal_z
+        else:
+            normalized_x = normal_x / max(scale_x, 1e-9)
+            normalized_y = normal_y / max(scale_y, 1e-9)
+            normalized_z = normal_z / max(scale_z, 1e-9)
+        if entity_identity_rotation[entity_index]:
+            world_nx = normalized_x
+            world_ny = normalized_y
+            world_nz = normalized_z
+        else:
+            world_nx = (
+                rotation[0, 0] * normalized_x
+                + rotation[0, 1] * normalized_y
+                + rotation[0, 2] * normalized_z
+            )
+            world_ny = (
+                rotation[1, 0] * normalized_x
+                + rotation[1, 1] * normalized_y
+                + rotation[1, 2] * normalized_z
+            )
+            world_nz = (
+                rotation[2, 0] * normalized_x
+                + rotation[2, 1] * normalized_y
+                + rotation[2, 2] * normalized_z
+            )
+        if not entity_uniform_scale[entity_index]:
+            world_length = math.sqrt(
+                world_nx * world_nx
+                + world_ny * world_ny
+                + world_nz * world_nz
+            )
+            world_length = max(world_length, 1e-12)
+            world_nx /= world_length
+            world_ny /= world_length
+            world_nz /= world_length
 
         if camera_enabled:
             relative_x = world_x - eye[0]
@@ -410,6 +428,8 @@ def render_cells(
     scales = np.empty((len(entities), 3), dtype="f8")
     rotations = np.empty((len(entities), 3, 3), dtype="f8")
     entity_skinning = np.zeros(len(entities), dtype=np.bool_)
+    entity_uniform_scale = np.zeros(len(entities), dtype=np.bool_)
+    entity_identity_rotation = np.zeros(len(entities), dtype=np.bool_)
     bone_offset = 0
     for entity_index, entity in enumerate(entities):
         pose = poses[entity.identifier]
@@ -417,9 +437,23 @@ def render_cells(
             "anchor",
             (columns / 2, rows / 2, 0.0),
         )
-        scales[entity_index] = pose.get("scale", (1.0, 1.0, 1.0))
+        scale_values = tuple(float(value) for value in pose.get(
+            "scale",
+            (1.0, 1.0, 1.0),
+        ))
+        scales[entity_index] = scale_values
+        entity_uniform_scale[entity_index] = (
+            max(scale_values) - min(scale_values) <= 1e-12
+        )
+        rotation_values = tuple(float(value) for value in pose.get(
+            "rotation",
+            (0.0, 0.0, 0.0),
+        ))
         rotations[entity_index] = glyph_vectors.rotation_matrix(
-            pose.get("rotation", (0.0, 0.0, 0.0))
+            rotation_values
+        )
+        entity_identity_rotation[entity_index] = all(
+            abs(value) <= 1e-15 for value in rotation_values
         )
         posed_bones = pose.get("bones", {})
         entity_skinning[entity_index] = bool(posed_bones)
@@ -484,6 +518,8 @@ def render_cells(
         rotations,
         radii,
         entity_skinning,
+        entity_uniform_scale,
+        entity_identity_rotation,
         eye,
         forward,
         right,
