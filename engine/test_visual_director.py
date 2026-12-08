@@ -85,6 +85,17 @@ class VisualDirectorTest(unittest.TestCase):
                     expected,
                 )
 
+    def test_character_limbs_have_stronger_hierarchy_than_bodies(self):
+        for kind in ("creature", "boss"):
+            with self.subTest(kind=kind):
+                body = visual_director.PROFILES[f"{kind}-body"]
+                limb = visual_director.PROFILES[f"{kind}-limb"]
+                self.assertGreater(limb.shade, body.shade)
+                self.assertGreater(
+                    sum(limb.rim_rgb),
+                    sum(body.rim_rgb),
+                )
+
     def test_unknown_materials_keep_opaque_safe_defaults(self):
         profile = visual_director.material_profile("unexpected-thing")
         self.assertTrue(profile.occludes)

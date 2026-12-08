@@ -281,6 +281,7 @@ Same scene and resolution, no temporal interpolation:
 - [Generic agent scene: candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-candidate.png)
 - [Character hierarchy: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-character-hierarchy-baseline.png)
 - [Character hierarchy: split body/limb](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-character-hierarchy.png)
+- [Shared limb hierarchy: baseline / enhanced](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/limb-comparison.png)
 
 Objective proxies over the matching frames:
 
@@ -305,6 +306,15 @@ caster frame. Whole-frame luminance standard deviation remains effectively flat
 visible change is localized to material separation rather than a global
 brightness or noise increase.
 
+The shared creature and boss limb profiles were then separated further:
+`creature-limb` shade rose from 0.66 to 0.70 and `boss-limb` from 0.68 to 0.74,
+with stronger material-specific rim light on both. Same-frame luminance standard
+deviation rose from 20.80 to 21.54 on the boss front and from 22.54 to 23.26 on
+slash flight; high-frequency density changed only from 0.0262 to 0.0267 and
+0.0291 to 0.0295. The generic agent character frame changed 9,097 localized
+pixels while whole-frame luminance standard deviation stayed effectively flat
+(34.447 to 34.481). No geometry or per-frame algorithm changed.
+
 ## Verification
 
 ```powershell
@@ -321,7 +331,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `247 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
+Results: `248 passed, 19 skipped, 81 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed. Both the Numba-free GPU environment and the combined
 Numba+OpenGL environment passed the GPU suites; the live adaptive 50,000-glyph
 path promoted and rendered without a GPU error.

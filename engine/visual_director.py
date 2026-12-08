@@ -77,10 +77,10 @@ PROFILES = {
     ),
     "creature-limb": MaterialProfile(
         "creature-limb",
-        0.66,
+        0.70,
         0.94,
         0.30,
-        rim_rgb=(1.30, 1.23, 1.12),
+        rim_rgb=(1.42, 1.31, 1.15),
     ),
     "boss-body": MaterialProfile(
         "boss-body",
@@ -91,10 +91,10 @@ PROFILES = {
     ),
     "boss-limb": MaterialProfile(
         "boss-limb",
-        0.68,
+        0.74,
         0.76,
         0.28,
-        rim_rgb=(1.32, 1.24, 1.08),
+        rim_rgb=(1.52, 1.38, 1.16),
     ),
     "armor": MaterialProfile(
         "armor",
