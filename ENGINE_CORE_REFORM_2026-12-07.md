@@ -215,6 +215,7 @@ Same scene and resolution, no temporal interpolation:
 - [Candidate slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews/slash-flight.png)
 - [Black-hole destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-blackhole/black-hole.png)
 - [Skill-runtime destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-skill-runtime/black-hole.png)
+- [Skill-runtime GPU destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-skill-runtime-gpu/black-hole.png)
 - [Side-by-side baseline and candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/comparison.png)
 - [Generic agent scene: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-baseline.png)
 - [Generic agent scene: candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-candidate.png)
