@@ -73,9 +73,9 @@ def _matrix_multiply(left, right):
     )
 
 
-def rotation_matrix(angles):
-    """Return an XYZ Euler rotation matrix."""
-    x, y, z = (float(value) for value in angles)
+@lru_cache(maxsize=4096)
+def _rotation_matrix(angles):
+    x, y, z = angles
     cx, sx = math.cos(x), math.sin(x)
     cy, sy = math.cos(y), math.sin(y)
     cz, sz = math.cos(z), math.sin(z)
@@ -83,6 +83,11 @@ def rotation_matrix(angles):
     ry = ((cy, 0, sy), (0, 1, 0), (-sy, 0, cy))
     rz = ((cz, -sz, 0), (sz, cz, 0), (0, 0, 1))
     return _matrix_multiply(rz, _matrix_multiply(ry, rx))
+
+
+def rotation_matrix(angles):
+    """Return a cached XYZ Euler rotation matrix."""
+    return _rotation_matrix(tuple(float(value) for value in angles))
 
 
 @lru_cache(maxsize=1024)

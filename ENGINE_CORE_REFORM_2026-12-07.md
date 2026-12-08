@@ -63,6 +63,9 @@ default import path.
 - Reused immutable rest-joint locations for entities whose poses contain no bone
   rotations. Animated or partially posed skeletons still rebuild the complete
   chain, while static skeletons no longer allocate and recompute it every frame.
+- Cached pure XYZ Euler rotation matrices by float angle tuple. Static or slowly
+  changing entity and bone rotations reuse immutable matrices; continuously new
+  angles still take the bounded-cache miss path.
 - Added an ordered batch write path for authored glyph layers. It preserves the
   depth/alpha/multi-layer stack contract with one Python dispatch per visible
   batch instead of one call per cell.
@@ -158,8 +161,8 @@ at 32 entities produced:
 
 | Measurement | Before | Candidate | Change |
 |---|---:|---:|---:|
-| 116,512 glyph compact projection median | 11.035 ms | 7.118 ms | 35.5% faster |
-| 116,512 glyph compact projection P95 | 12.755 ms | 8.047 ms | 36.9% lower |
+| 116,512 glyph compact projection median | 11.352 ms | 7.116 ms | 37.3% faster |
+| 116,512 glyph compact projection P95 | 12.232 ms | 7.885 ms | 35.5% lower |
 
 This workload measures compact projection only, not the final Windows paint.
 The compiled-vs-scalar parity test also covers a pose with no bone entries, so
@@ -213,7 +216,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `219 passed, 19 skipped, 71 subtests passed`; GPU vector 10/10; GPU
+Results: `220 passed, 19 skipped, 71 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 A detached worktree containing only the committed tree, without the local
