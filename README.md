@@ -16,18 +16,24 @@ Sunfall Colossus, and claim its Stone Heart.
 - Hold and drag the left mouse button to draw a spatial slash. Its world length
   grows from 10 to 32 units, and a bright curved wave travels down that path.
 - The left and right buttons use the loadout configured in the game console.
-  Each slot accepts one or two skill cores; for example, spatial slash + golden
-  chain becomes a delayed Time Slash.
+  Each slot accepts up to five skill cores; keys `1` through `5` cast the
+  additional configured slots. For example, spatial slash + golden chain means
+  a delayed Time Slash.
+- Twenty-six skills include spatial cutting, gravity, arcane elements, three
+  domain expansions, Noita-style wand modifiers, time rewind, and regeneration.
 - `M` opens the monster and skill console, `E` calls the colossus from the arena monument,
   and `R` resets the run.
+- The roster console can spawn six built-in bosses: the Sunfall Colossus,
+  Mahoraga, Sukuna's vessel, the mirror phantom, the abyss seraph, and Merlin.
+  JSON files under `engine/data/bosses/` can register additional bosses.
 
 For headless verification:
 
 ```powershell
 python .\engine\world_game.py --headless --backend raster
-python -m pytest -q .\engine\test_world_game.py .\engine\test_world_boss.py
+python -m pytest -q .\engine
 python .\engine\world_game.py --preview-dir .\tmp\world-boss-previews
-python .\engine\world_game.py --benchmark-frames 120
+python .\engine\world_game.py --benchmark-frames 240
 ```
 
 The playable game, boss, skills and roster runtime are new work. The pre-existing

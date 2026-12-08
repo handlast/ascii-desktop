@@ -85,11 +85,10 @@ default import path.
   Black holes uproot eligible authored props through the existing spatial hash;
   erasure, blast and shred modes share capped debris physics and reset restored
   active masks and offsets. Terrain, water and character vectors are excluded.
-- Moved skill-driven environment response out of a hard-coded black-hole branch.
-  `SkillSpec` now declares an optional bounded `DestructionSpec`, and the thin
-  `skill_runtime.py` bridge applies it through `scene_destruction.py`. Future
-  agent-authored field or domain skills can declare `terrain` behavior without
-  another branch in the game loop or direct rasterizer access.
+- Moved skill-driven environment response out of game-specific branches.
+  `skill_runtime.py` now owns vector fields, domains, bounded destruction,
+  rewind/regeneration and reset, so agent-authored field and domain skills use
+  one runtime path without direct rasterizer access.
 - Added deterministic frame composition signals to `visual_director` and ASCAI
   exports: visible ratio, luminance mean/std/range, tonal bands, high-frequency
   density and bright-accent ratio. They are review evidence rather than an
@@ -105,6 +104,21 @@ default import path.
   the current 25k-glyph world and lazily enables OpenGL when a scene reaches
   50,000 source glyphs, reusing the existing mutable coverage arrays and falling
   back to Numba if context creation or rendering fails.
+- Restored the full supplied skill and boss catalog without replacing the local
+  rendering stack. The game now registers 24 table-driven skills plus
+  `time_rewind` and `restore_heal`, exposes seven loadout slots, hot-loads skill
+  and boss JSON blueprints, and supports six built-in bosses.
+- Added Mahoraga's adaptation wheel, Sukuna's domain clash, the mirror
+  phantom's refraction/echo counter, the abyss seraph's absorb-and-break phases,
+  and Merlin's spell deflection, spatial blink, breakable sigil/staff, and
+  Thirds phase.
+- Connected `skill_runtime` destruction and restoration directly to the game:
+  four bounded destruction modes, 260 affected cells per cast, six debris
+  chunks, three-cell spatial scan limits, rewindable planar cuts, player healing,
+  and animated environment recovery.
+- Added `blueprint_loader.py` plus validated example skill and boss JSON files,
+  so future agent-authored content can be registered without editing the game
+  loop.
 
 ## Cleanup accounting
 
@@ -240,6 +254,7 @@ Same scene and resolution, no temporal interpolation:
 - [Black-hole destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-blackhole/black-hole.png)
 - [Skill-runtime destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-skill-runtime/black-hole.png)
 - [Skill-runtime GPU destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-skill-runtime-gpu/black-hole.png)
+- [Six-boss render catalog](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/boss-catalog/catalog.png)
 - [Side-by-side baseline and candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/comparison.png)
 - [Generic agent scene: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-baseline.png)
 - [Generic agent scene: candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-candidate.png)
@@ -273,6 +288,7 @@ brightness or noise increase.
 
 ```powershell
 python -m pytest -q .\engine
+python -m unittest engine.test_skill_vectors_and_bosses engine.test_merlin_boss
 python -m ruff check <changed Python files>
 python .\engine\world_game.py --benchmark-frames 300 --size 254 70 --backend raster
 python .\engine\world_game.py --backend raster --hidden --seconds 10
@@ -284,7 +300,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `225 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
+Results: `245 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed. Both the Numba-free GPU environment and the combined
 Numba+OpenGL environment passed the GPU suites; the live adaptive 50,000-glyph
 path promoted and rendered without a GPU error.

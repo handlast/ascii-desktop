@@ -10,14 +10,21 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import semantic_plan
+import merlin_boss
 import skill_composition
 import world_runtime
 
+merlin_boss.register_merlin()
 
 PRESET_LABELS = {
     "雾卫": "warden",
     "雾伥": "thrall",
     "日陨巨像": "colossus",
+    "魔虚罗": "mahoraga",
+    "宿傩幻影": "sukuna_vessel",
+    "镜界棱镜": "mirror_phantom",
+    "星骸炽天使": "abyss_seraph",
+    "大魔法师梅林": merlin_boss.MERLIN_PRESET,
 }
 
 
@@ -345,10 +352,18 @@ class MonsterConsole:
         self.skill_channels = {}
         slots = tk.Frame(self.skills_tab, bg=self.panel)
         slots.pack(fill="x")
-        for column, (slot, title) in enumerate((
-            ("left", "左键"),
-            ("right", "右键"),
-        )):
+        slot_defs = (
+            ("left", "左键 LMB"),
+            ("right", "右键 RMB"),
+            ("1", "按键 1"),
+            ("2", "按键 2"),
+            ("3", "按键 3"),
+            ("4", "按键 4"),
+            ("5", "按键 5"),
+        )
+        for index, (slot, title) in enumerate(slot_defs):
+            grid_row = index // 4
+            column = index % 4
             names = self.loadout.get(slot, [])
             accent = (
                 skill_composition.COMPONENT_ACCENTS[names[0]]
@@ -365,10 +380,11 @@ class MonsterConsole:
                 pady=12,
             )
             frame.grid(
-                row=0,
+                row=grid_row,
                 column=column,
                 sticky="nsew",
-                padx=(0, 12) if column == 0 else (0, 0),
+                padx=(0, 8),
+                pady=(0, 8),
             )
             slots.columnconfigure(column, weight=1)
             header = tk.Frame(frame, bg=self.panel)
@@ -406,7 +422,7 @@ class MonsterConsole:
                 sticky="ew",
                 pady=(0, 6),
             )
-            for row, role in enumerate(("主核心", "副核心")):
+            for row, role in enumerate(("核心1", "核心2", "核心3", "核心4", "核心5")):
                 tk.Label(
                     frame,
                     text=role,
@@ -470,7 +486,7 @@ class MonsterConsole:
 
     def _slot_components(self, slot):
         result = []
-        for row in range(2):
+        for row in range(skill_composition.MAX_SLOT_COMPONENTS):
             label = self.skill_vars[(slot, row)].get()
             if label == "无":
                 continue
@@ -487,7 +503,15 @@ class MonsterConsole:
             return
         self.skill_preview.configure(state="normal")
         self.skill_preview.delete("1.0", "end")
-        for slot, title in (("left", "左键"), ("right", "右键")):
+        for slot, title in (
+            ("left", "左键"),
+            ("right", "右键"),
+            ("1", "按键1"),
+            ("2", "按键2"),
+            ("3", "按键3"),
+            ("4", "按键4"),
+            ("5", "按键5"),
+        ):
             try:
                 composite = skill_composition.compose_skills(
                     self._slot_components(slot)
@@ -550,25 +574,23 @@ class MonsterConsole:
         self.skill_preview.configure(state="disabled")
 
     def apply_loadout(self):
-        try:
-            left = self._slot_components("left")
-            right = self._slot_components("right")
-            skill_composition.compose_skills(left)
-            skill_composition.compose_skills(right)
-        except ValueError as error:
-            messagebox.showerror("技能装配无效", str(error), parent=self.root)
-            return
         document = {
             "format": world_runtime.LOADOUT_FORMAT,
             "revision": int(self.loadout.get("revision", 0)) + 1,
-            "left": left,
-            "right": right,
         }
+        try:
+            for slot in world_runtime.LOADOUT_SLOTS:
+                comps = self._slot_components(slot)
+                skill_composition.compose_skills(comps)
+                document[slot] = comps
+        except ValueError as error:
+            messagebox.showerror("技能装配无效", str(error), parent=self.root)
+            return
         world_runtime.validate_loadout(document)
         world_runtime.atomic_write_json(self.loadout_path, document)
         self.loadout = document
         self.status.configure(
-            text="技能已装配；游戏将在 0.5 秒内同步左右键。",
+            text="技能已装配；游戏将在 0.5 秒内同步左右键及 1-5 号槽位。",
             fg=self.accent,
         )
 

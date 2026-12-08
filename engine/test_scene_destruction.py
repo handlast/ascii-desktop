@@ -5,7 +5,6 @@ from pathlib import Path
 import numpy as np
 
 import scene_destruction
-import skill_effects
 import skill_runtime
 import world_game
 
@@ -45,16 +44,15 @@ class SceneDestructionTest(unittest.TestCase):
 
         game.cast_black_hole(center)
         self.assertTrue(game.debris_chunks)
-        self.assertTrue(np.any(game._destruction_claimed))
-        self.assertTrue(np.any(game.slash_system.claimed))
-        self.assertLessEqual(
-            len(game._destruction_claimed),
-            len(game.rasterizer.positions),
+        self.assertTrue(game.displaced_env_indexes)
+        displaced = np.asarray(
+            sorted(game.displaced_env_indexes),
+            dtype=np.intp,
         )
 
         scene_destruction.update(game, 0.05)
-        moved = game._destruction_claimed & np.any(
-            game.rasterizer.offsets != before,
+        moved = np.any(
+            game.rasterizer.offsets[displaced] != before[displaced],
             axis=1,
         )
         self.assertTrue(np.any(moved))
@@ -79,35 +77,32 @@ class SceneDestructionTest(unittest.TestCase):
         self.assertTrue(np.all(game.rasterizer.active[erased]))
         self.assertTrue(np.all(game.rasterizer.offsets[erased] == 0.0))
 
-    def test_skill_declaration_drives_destruction_without_game_branching(self):
+    def test_runtime_restore_reactivates_erased_environment(self):
         game = self._game()
         center = self._center(game, "building-wall")
 
-        self.assertEqual(
-            skill_runtime.apply_environment(
-                game,
-                "golden_chain",
-                center,
-                13.0,
-            ),
+        self.assertGreater(
+            game.destruct_environment("erase", center, 5.0),
             0,
         )
-        self.assertIsNone(skill_effects.GOLDEN_CHAIN.destruction)
-        self.assertIn("terrain", skill_effects.BLACK_HOLE.channels)
-        self.assertEqual(
-            skill_effects.BLACK_HOLE.destruction.mode,
-            "uproot",
+        erased = np.asarray(
+            sorted(game.erased_env_indexes),
+            dtype=np.intp,
         )
         self.assertGreater(
-            skill_runtime.apply_environment(
+            skill_runtime.restore_environment(
                 game,
-                "black_hole",
+                "rewind",
                 center,
-                13.0,
-                power_multiplier=1.5,
+                5.0,
+                duration=0.1,
             ),
             0,
         )
+        self.assertTrue(game.rasterizer.active[erased].all())
+        skill_runtime.update_fields_and_domains(game, 0.2)
+        self.assertFalse(game.restore_waves)
+        self.assertFalse(game.rasterizer.offsets[erased].any())
 
 
 if __name__ == "__main__":

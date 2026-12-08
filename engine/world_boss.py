@@ -130,6 +130,16 @@ class MonsterActor:
     )
     center_height: float = 1.8
     patrol_phase: float = 0.0
+    adaptation_stacks: dict[str, int] = field(default_factory=dict)
+    adaptation_immune: set[str] = field(default_factory=set)
+    adaptation_wheel_angle: float = 0.0
+    domain_clashed: bool = False
+    mirror_echoes: int = 0
+    field_pressure: float = 0.0
+    stance: str = "normal"
+    part_damage: dict[str, float] = field(default_factory=dict)
+    magic_absorbed_total: float = 0.0
+    severed_drop: dict[str, float] = field(default_factory=dict)
 
     @property
     def alive(self):
@@ -175,8 +185,135 @@ class MonsterActor:
             self.last_event = "defeated"
         return applied
 
+    def register_adaptation(self, skill_key, *, max_turns=4):
+        if self.preset != "mahoraga" or not skill_key:
+            return 1.0, 0, False
+        key = str(skill_key)
+        if key in self.adaptation_immune:
+            self.last_event = f"immune:{key}"
+            return 0.0, max_turns, False
+        prev = self.adaptation_stacks.get(key, 0)
+        mult = max(0.0, 1.0 - prev / max_turns)
+        turns = min(max_turns, prev + 1)
+        self.adaptation_stacks[key] = turns
+        self.adaptation_wheel_angle = (self.adaptation_wheel_angle + math.pi * 0.25) % math.tau
+        newly_immune = turns >= max_turns
+        if newly_immune:
+            self.adaptation_immune.add(key)
+            if self.alive:
+                self.hp = min(self.max_hp, self.hp + self.max_hp * 0.06)
+            self.last_event = f"adapted:{key}"
+        else:
+            self.last_event = f"adapting:{key}:{turns}/{max_turns}"
+        return mult, turns, newly_immune
+
+    def resolve_skill_interaction(
+        self, skill_id, skill_group, base_damage, *,
+        force_pressure=0.0, ignore_armor=False, hit_parts=(), is_domain=False,
+    ):
+        controller = getattr(self, "combat_controller", None)
+        if controller is not None:
+            result = controller.resolve_incoming_skill(
+                skill_id,
+                skill_group,
+                base_damage,
+                is_domain=is_domain,
+                hit_parts=hit_parts,
+                force_pressure=force_pressure,
+                ignore_armor=ignore_armor,
+            )
+            result.setdefault("absorbed", 0.0)
+            result.setdefault("severed_parts", [])
+            result.setdefault("armor_broken", [])
+            result.setdefault("stance", self.stance)
+            return result
+        dmg = max(0.0, float(base_damage)) if self.alive else 0.0
+        res = {"effective_damage": dmg, "absorbed": 0.0, "events": [], "severed_parts": [], "armor_broken": [], "stance": self.stance}
+        if not self.alive:
+            return res
+
+        if self.preset == "mahoraga":
+            mult, turns, newly = self.register_adaptation(skill_id)
+            res["effective_damage"] *= mult
+            res["events"].append(f"mahoraga-{'adapted' if newly else 'immune' if mult == 0 else f'wheel:{turns}/4'}" + (f":{skill_id}" if newly or mult == 0 else ""))
+        elif self.preset == "abyss_seraph":
+            if skill_group == "magic_arcane" and self.armor_intact > 0 and not ignore_armor:
+                self.hp = min(self.max_hp, self.hp + res["effective_damage"] * 0.35)
+                self.magic_absorbed_total += res["effective_damage"]
+                self.stance = self.last_event = "magic-overcharged"
+                res.update(absorbed=res["effective_damage"], effective_damage=0.0, stance=self.stance)
+                res["events"].append("magic-absorbed")
+                return res
+            if (is_domain or ignore_armor) and self.armor_intact > 0:
+                idxs = {i for i, p in enumerate(self.armor) if not p.destroyed} if is_domain else {next(i for i, p in enumerate(self.armor) if not p.destroyed)}
+                broken = self.destroy_armor(idxs)
+                if broken:
+                    res["armor_broken"].extend(p.identifier for p in broken)
+                    res["events"].append("halo-shattered")
+        elif self.preset == "colossus":
+            if skill_group == "slash_spatial" and self.armor_intact > 0 and not ignore_armor:
+                res["effective_damage"] *= 0.45
+                res["events"].append("heavy-armor-resisted-slash")
+            elif skill_group == "force_gravity" or skill_id == "starfall_meteor":
+                res["effective_damage"] *= 1.25
+                force_pressure = max(force_pressure, 45.0)
+        elif self.preset == "sukuna_vessel":
+            if skill_group == "slash_spatial" and not ignore_armor:
+                res["effective_damage"] *= 0.75
+            if is_domain:
+                self.domain_clashed = True
+                self.stance = self.last_event = "domain-clashed"
+                self.stagger_remaining = max(self.stagger_remaining, 3.5)
+                res["effective_damage"] *= 1.4
+                res["events"].append("domain-clash")
+        elif self.preset == "mirror_phantom":
+            if skill_group == "magic_arcane" and self.stance == "normal" and skill_id not in ("arcane_impact", "starfall_meteor"):
+                res["effective_damage"] *= 0.25
+                res["events"].append("mirror-refracted")
+            if skill_group == "slash_spatial":
+                self.mirror_echoes = min(4, self.mirror_echoes + 1)
+                res["events"].append(f"mirror-split:{self.mirror_echoes}")
+            if self.mirror_echoes > 0 and skill_id in ("arcane_impact", "reversal_red", "hollow_purple", "starfall_meteor"):
+                res["effective_damage"] += self.mirror_echoes * 35.0
+                self.mirror_echoes = 0
+                res["events"].append("mirror-echoes-shattered")
+
+        if force_pressure > 0.0:
+            self.field_pressure += float(force_pressure)
+            if self.preset == "mirror_phantom" and self.field_pressure >= 60.0 and self.stance != "refraction-broken":
+                self.stance = self.last_event = "refraction-broken"
+                res["effective_damage"] *= 1.5
+                res["events"].append("refraction-broken")
+            elif self.preset == "abyss_seraph" and self.field_pressure >= 90.0 and self.stance != "grounded":
+                self.stance = self.last_event = "grounded"
+                self.speed = max(0.5, self.speed * 0.65)
+                res["events"].append("seraph-grounded")
+            elif self.preset == "colossus" and self.field_pressure >= 90.0 and self.armor_intact > 0:
+                broken = self.destroy_armor({next(i for i, p in enumerate(self.armor) if not p.destroyed)})
+                if broken:
+                    self.field_pressure, self.stance = 0.0, "armor-cracked"
+                    res["armor_broken"].extend(p.identifier for p in broken)
+                    res["events"].append("force-shattered-armor")
+
+        if skill_group == "slash_spatial" and hit_parts and res["effective_damage"] > 0.0:
+            thresh = 35.0 if ignore_armor else 70.0
+            for part in hit_parts:
+                if part not in self.severed_parts and any(t in part for t in ("arm", "wing", "blade", "shard", "leg", "armor", "halo")):
+                    self.part_damage[part] = self.part_damage.get(part, 0.0) + res["effective_damage"]
+                    if self.part_damage[part] >= thresh:
+                        self.severed_parts.add(part)
+                        res["severed_parts"].append(part)
+                        self.speed = max(0.45, self.speed * 0.92)
+                        res["events"].append(f"limb-severed:{part}")
+                        for i, plate in enumerate(self.armor):
+                            if not plate.destroyed and plate.identifier == part:
+                                self.destroy_armor({i})
+                                res["armor_broken"].append(plate.identifier)
+        res["stance"] = self.stance
+        return res
+
     def apply_poise_damage(self, amount):
-        if not self.alive or self.preset != "colossus":
+        if not self.alive or self.max_poise <= 0.0:
             return 0.0
         if self.stagger_remaining > 0.0:
             return 0.0
@@ -248,6 +385,16 @@ class MonsterActor:
         self.last_event = ""
         self.severed_parts.clear()
         self.cut_offsets.clear()
+        self.adaptation_stacks.clear()
+        self.adaptation_immune.clear()
+        self.adaptation_wheel_angle = 0.0
+        self.domain_clashed = False
+        self.mirror_echoes = 0
+        self.field_pressure = 0.0
+        self.stance = "normal"
+        self.part_damage.clear()
+        self.magic_absorbed_total = 0.0
+        self.severed_drop.clear()
         for plate in self.armor:
             plate.destroyed = False
 
@@ -987,3 +1134,194 @@ def add_arena(builder, ground_fn, center=ARENA_CENTER, radius=ARENA_RADIUS):
     )
     builder.colliders.append(collider)
     return collider
+
+
+BOSS_PRESET_CATALOG = {
+    "colossus": {"name": "日光谷巨像", "max_hp": BOSS_MAX_HP, "max_poise": BOSS_MAX_POISE},
+    "mahoraga": {"name": "八握剑异戒神将·魔虚罗", "max_hp": 1200.0, "max_poise": 420.0},
+    "sukuna_vessel": {"name": "诅咒之王·宿傩幻影", "max_hp": 980.0, "max_poise": 340.0},
+    "mirror_phantom": {"name": "镜界吞噬者·虚数棱镜", "max_hp": 640.0, "max_poise": 240.0},
+    "abyss_seraph": {"name": "星骸炽天使（世界Boss）", "max_hp": 1600.0, "max_poise": 520.0},
+}
+
+
+def _add_glyph(builder, parts, pos, normal, char, color, part):
+    idx = len(builder.glyphs)
+    builder.add(pos, normal, char, color, part)
+    parts[part].append(idx)
+
+
+def _add_ellipsoids(builder, parts, x, base, z, specs):
+    for cx, cy, cz, rx, ry, rz, part, char, color, lat, lon in specs:
+        for la in range(lat):
+            phi = math.pi * (la + 0.5) / lat
+            sp, cp = math.sin(phi), math.cos(phi)
+            for lo in range(lon):
+                th = math.tau * (lo + (0.5 if la % 2 else 0.0)) / lon
+                ct, st = math.cos(th), math.sin(th)
+                _add_glyph(
+                    builder, parts,
+                    (x + cx + rx * sp * ct, base + cy + ry * cp, z + cz + rz * sp * st),
+                    _normalize((sp * ct / rx, cp / ry, sp * st / rz)), char, color, part,
+                )
+
+
+def _make_boss_actor(builder, start, base, x, z, preset, identifier, hp, poise, speed, center_h, axis, span, parts, armor=(), core=()):
+    indexes = tuple(range(start, len(builder.glyphs)))
+    split_y = base + center_h - 0.5
+    return MonsterActor(
+        identifier=identifier, preset=preset, anchor=(x, z), glyph_indexes=indexes, base_y=base,
+        max_hp=hp, hp=hp, speed=speed, max_poise=poise, poise=poise, armor=tuple(armor), core_indexes=tuple(core),
+        part_glyphs={k: tuple(v) for k, v in parts.items()},
+        upper_glyphs=tuple(i for i in indexes if builder.glyphs[i].position[1] >= split_y),
+        lower_glyphs=tuple(i for i in indexes if builder.glyphs[i].position[1] < split_y),
+        center_height=center_h, move_axis=axis, move_span=span,
+    )
+
+
+def add_mahoraga(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="mahoraga"):
+    start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
+    specs = [
+        (0.0, 8.8, 0.0, 3.2, 4.8, 2.4, "mahoraga-torso", "▓", "#e8eef7", 8, 24),
+        (0.0, 14.3, 0.2, 1.35, 1.45, 1.3, "mahoraga-head", "◆", "#f5f8ff", 5, 16),
+    ]
+    for s, t in ((-1.0, "left"), (1.0, "right")):
+        specs += [
+            (s * 2.2, 14.8, -0.3, 1.8, 0.45, 0.55, f"mahoraga-wing-{t}", "/", "#dce7f7", 3, 10),
+            (s * 3.8, 10.6, 0.2, 1.3, 2.6, 1.2, f"mahoraga-arm-{t}", "▒", "#dfe7f2", 5, 14),
+            (s * 1.6, 2.8, 0.0, 1.25, 3.1, 1.25, f"mahoraga-leg-{t}", "▓", "#cfd9e8", 5, 14),
+        ]
+    _add_ellipsoids(builder, parts, x, base, z, specs)
+    for st in range(14):
+        r = st / 13.0
+        _add_glyph(builder, parts, (x + 4.4 + r * 2.8, base + 7.2 - r * 3.2, z + 1.4 + r * 1.8), (0, 1, 0), "|" if st % 2 == 0 else "/", "#ffe99e", "mahoraga-blade")
+    for i in range(32):
+        a = math.tau * i / 32.0
+        _add_glyph(builder, parts, (x + 3.1 * math.cos(a), base + 17.6, z - 0.8 + 3.1 * math.sin(a)), (0, 1, 0), "O" if i % 4 == 0 else "=", "#ffd86b", "mahoraga-wheel")
+    for sp in range(8):
+        a = math.tau * sp / 8.0
+        for st in (0.35, 0.7, 1.15):
+            _add_glyph(builder, parts, (x + 3.1 * st * math.cos(a), base + 17.6, z - 0.8 + 3.1 * st * math.sin(a)), (0, 1, 0), "*" if st > 1 else "+", "#ffea96", "mahoraga-wheel")
+    return _make_boss_actor(builder, start, base, x, z, "mahoraga", identifier, 1200.0, 420.0, 1.25, 9.0, (1.0, 0.0), 3.2, parts)
+
+
+def add_sukuna_vessel(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="sukuna-vessel"):
+    start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
+    specs = [
+        (0.0, 7.6, 0.0, 2.5, 4.0, 2.0, "sukuna-torso", "▓", "#f0cfd2", 7, 22),
+        (0.0, 3.2, 0.0, 3.1, 3.0, 2.5, "sukuna-kimono", "#", "#2b1620", 6, 22),
+        (0.0, 12.6, 0.2, 1.25, 1.35, 1.25, "sukuna-head", "@", "#ff7582", 5, 16),
+    ]
+    for s, t in ((-1.0, "left"), (1.0, "right")):
+        specs += [
+            (s * 3.2, 9.6, 0.3, 1.0, 2.2, 1.0, f"sukuna-upper-arm-{t}", "=", "#ff5a67", 4, 12),
+            (s * 2.5, 6.8, 1.2, 0.9, 1.8, 0.9, f"sukuna-lower-arm-{t}", "-", "#e04856", 4, 12),
+        ]
+    _add_ellipsoids(builder, parts, x, base, z, specs)
+    for i in range(24):
+        a = math.tau * i / 24.0
+        _add_glyph(builder, parts, (x + 4.0 * math.cos(a), base + 10.2 + 0.5 * math.sin(a * 3), z + 4.0 * math.sin(a)), (0, 1, 0), "*" if i % 3 == 0 else "·", "#ff3b4e", "sukuna-aura")
+    return _make_boss_actor(builder, start, base, x, z, "sukuna_vessel", identifier, 980.0, 340.0, 1.4, 7.5, (0.0, 1.0), 4.0, parts)
+
+
+def add_mirror_phantom(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="mirror-phantom"):
+    start, base, parts, core_y = len(builder.glyphs), ground_fn(x, z), defaultdict(list), ground_fn(x, z) + 8.5
+    for layer in range(-5, 6):
+        r = max(0.35, (1.0 - abs(layer) / 5.5) * 3.4)
+        cnt = max(6, int(r * 7))
+        for i in range(cnt):
+            a = math.tau * i / cnt
+            p = (x + r * math.cos(a), core_y + layer * 0.9, z + r * math.sin(a))
+            _add_glyph(builder, parts, p, _normalize((p[0] - x, p[1] - core_y, p[2] - z)), "<>"[i % 2] if abs(layer) <= 2 else "/", "#78f0ff" if layer % 2 == 0 else "#c59bff", "prism-core")
+    for sh in range(6):
+        a = math.tau * sh / 6.0
+        sx, sy, sz = x + 5.6 * math.cos(a), core_y + 1.6 * math.sin(a * 2), z + 5.6 * math.sin(a)
+        for dy in (-0.8, 0.0, 0.8):
+            _add_glyph(builder, parts, (sx, sy + dy, sz), _normalize((sx - x, dy, sz - z)), "◇", "#a8f9ff", f"prism-shard-{sh}")
+    return _make_boss_actor(builder, start, base, x, z, "mirror_phantom", identifier, 640.0, 240.0, 1.55, 8.5, (0.707, 0.707), 4.5, parts)
+
+
+def add_abyss_seraph(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="abyss-seraph"):
+    start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
+    _add_ellipsoids(builder, parts, x, base, z, [
+        (0.0, 11.2, 0.0, 2.8, 4.6, 2.2, "seraph-torso", "▓", "#e4dcff", 7, 22),
+        (0.0, 16.4, 0.2, 1.4, 1.5, 1.4, "seraph-head", "◎", "#ffffff", 5, 16),
+        (0.0, 11.2, 2.3, 1.2, 1.4, 0.7, "seraph-core", "*", "#5ef2ff", 5, 16),
+    ])
+    for tier, y_off, span in ((1, 14.5, 7.5), (2, 11.5, 9.0), (3, 8.5, 6.8)):
+        for s, t in ((-1.0, "left"), (1.0, "right")):
+            for st in range(12):
+                r = (st + 1) / 12.0
+                _add_glyph(builder, parts, (x + s * (2.6 + span * r), base + y_off + math.sin(r * math.pi) * 2.2 - tier * 0.4, z - 1.2 - r * 1.4), (0, 0, 1), "/" if s < 0 else "\\", "#d9b8ff", f"seraph-wing-{tier}-{t}")
+    halo_s = len(builder.glyphs)
+    for i in range(36):
+        a = math.tau * i / 36.0
+        _add_glyph(builder, parts, (x + 4.4 * math.cos(a), base + 18.8, z + 4.4 * math.sin(a)), (0, 1, 0), "O" if i % 6 == 0 else "=", "#78f6ff", "seraph-halo")
+    plates = [ArmorPlate("seraph-halo", tuple(range(halo_s, len(builder.glyphs))))]
+    chest_s = len(builder.glyphs)
+    _add_ellipsoids(builder, parts, x, base, z, [(0.0, 11.5, 1.4, 3.1, 2.6, 1.4, "seraph-armor-chest", "#", "#2c2444", 5, 18)])
+    plates.append(ArmorPlate("seraph-armor-chest", tuple(range(chest_s, len(builder.glyphs)))))
+    return _make_boss_actor(builder, start, base, x, z, "abyss_seraph", identifier, 1600.0, 520.0, 1.35, 11.5, (1.0, 0.0), 5.0, parts, armor=plates, core=parts["seraph-core"])
+
+
+@dataclass(frozen=True)
+class BossBlueprint:
+    """Declarative Boss creation baseline: pure data -> validated 3D ASCII MonsterActor."""
+    preset: str
+    name: str
+    max_hp: float
+    max_poise: float
+    speed: float = 1.2
+    center_height: float = 8.5
+    move_axis: tuple[float, float] = (1.0, 0.0)
+    move_span: float = 3.5
+    ellipsoids: tuple[tuple, ...] = ()
+    rings: tuple[tuple, ...] = ()      # (cx, cy, cz, radius, count, part, char, color)
+    beams: tuple[tuple, ...] = ()      # (start_xyz, end_xyz, steps, part, char, color)
+    armor_parts: tuple[str, ...] = ()
+    core_part: str = ""
+
+
+def validate_boss_blueprint(bp: BossBlueprint):
+    if not bp.preset or not bp.name:
+        raise ValueError("boss blueprint requires preset and name")
+    if bp.max_hp <= 0.0 or bp.max_poise <= 0.0 or bp.center_height <= 0.0:
+        raise ValueError("boss blueprint hp, poise, and center_height must be positive")
+    if not (bp.ellipsoids or bp.rings or bp.beams):
+        raise ValueError("boss blueprint must define at least one geometry primitive")
+    all_parts = (
+        {e[6] for e in bp.ellipsoids}
+        | {r[5] for r in bp.rings}
+        | {b[3] for b in bp.beams}
+    )
+    if not any(any(t in part for t in ("arm", "wing", "blade", "shard", "leg", "armor", "halo")) for part in all_parts):
+        raise ValueError("boss blueprint must include at least one severable or breakable part")
+    return bp
+
+
+def build_boss_from_blueprint(bp: BossBlueprint, builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier=None):
+    validate_boss_blueprint(bp)
+    start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
+    _add_ellipsoids(builder, parts, x, base, z, bp.ellipsoids)
+    for cx, cy, cz, r, cnt, part, ch, col in bp.rings:
+        for i in range(cnt):
+            a = math.tau * i / cnt
+            _add_glyph(builder, parts, (x + cx + r * math.cos(a), base + cy, z + cz + r * math.sin(a)), (0, 1, 0), ch, col, part)
+    for s_xyz, e_xyz, steps, part, ch, col in bp.beams:
+        n = max(2, int(steps))
+        for i in range(n):
+            t = i / (n - 1)
+            _add_glyph(builder, parts, (x + s_xyz[0] + (e_xyz[0] - s_xyz[0]) * t, base + s_xyz[1] + (e_xyz[1] - s_xyz[1]) * t, z + s_xyz[2] + (e_xyz[2] - s_xyz[2]) * t), (0, 1, 0), ch, col, part)
+    plates = [ArmorPlate(p, tuple(parts[p])) for p in bp.armor_parts if parts.get(p)]
+    core = tuple(parts.get(bp.core_part, ())) if bp.core_part else ()
+    return _make_boss_actor(builder, start, base, x, z, bp.preset, identifier or bp.preset, bp.max_hp, bp.max_poise, bp.speed, bp.center_height, bp.move_axis, bp.move_span, parts, armor=plates, core=core)
+
+
+CUSTOM_BOSS_BLUEPRINTS: dict[str, BossBlueprint] = {}
+
+
+def register_boss_blueprint(bp: BossBlueprint) -> BossBlueprint:
+    validate_boss_blueprint(bp)
+    CUSTOM_BOSS_BLUEPRINTS[bp.preset] = bp
+    BOSS_PRESET_CATALOG[bp.preset] = {"name": bp.name, "max_hp": bp.max_hp, "max_poise": bp.max_poise}
+    return bp

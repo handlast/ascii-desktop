@@ -68,16 +68,9 @@ class SkillEffectTest(unittest.TestCase):
         ):
             self.assertIsNotNone(spec.vector_control)
         self.assertEqual(
-            skill_effects.BLACK_HOLE.destruction.mode,
-            "uproot",
+            skill_effects.BLACK_HOLE.vector_control.mode,
+            "attract",
         )
-        with self.assertRaisesRegex(ValueError, "terrain channel"):
-            skill_effects.SkillSpec(
-                skill_effects.SKILL_SPEC_FORMAT,
-                ("movement",),
-                vector_control=skill_effects.BLACK_HOLE.vector_control,
-                destruction=skill_effects.BLACK_HOLE.destruction,
-            )
 
     def test_commands_are_once_per_cast_and_buffs_are_order_independent(self):
         def resolve(buff_first):
@@ -217,7 +210,10 @@ class SkillCompositionTest(unittest.TestCase):
     def test_loadout_defaults_and_validation(self):
         document = world_runtime.default_loadout()
         self.assertEqual(document["left"], ["spatial_slash"])
-        self.assertEqual(document["right"], ["golden_chain"])
+        self.assertEqual(
+            document["right"],
+            ["golden_chain", "restore_heal"],
+        )
         world_runtime.validate_loadout(document)
         invalid = dict(document)
         invalid["left"] = ["missing"]

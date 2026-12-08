@@ -27,14 +27,17 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import glyph_vectors  # noqa: E402
-import scene_destruction  # noqa: E402
+import blueprint_loader  # noqa: E402
 import skill_composition  # noqa: E402
-import skill_effects  # noqa: E402
 import skill_runtime  # noqa: E402
+import skill_effects  # noqa: E402
 import visual_director  # noqa: E402
 import world_boss  # noqa: E402
 import world_runtime  # noqa: E402
+import merlin_boss  # noqa: E402
 from compact_grid import CompactGrid  # noqa: E402
+
+merlin_boss.register_merlin()
 
 try:
     from numba import njit  # noqa: E402
@@ -2958,12 +2961,19 @@ class MonsterRoster:
                 z,
                 identifier=spawn["id"],
             )
-        elif preset == "colossus":
-            actor = world_boss.add_colossus(
-                builder,
-                ground_height,
-                x,
-                z,
+        elif preset in (
+            "colossus",
+            "mahoraga",
+            "sukuna_vessel",
+            "mirror_phantom",
+            "abyss_seraph",
+            merlin_boss.MERLIN_PRESET,
+        ):
+            fn = getattr(world_boss, f"add_{preset}")
+            actor = fn(builder, ground_height, x, z) if preset == "colossus" else fn(builder, ground_height, x, z, identifier=spawn["id"])
+        elif preset in world_boss.CUSTOM_BOSS_BLUEPRINTS:
+            actor = world_boss.build_boss_from_blueprint(
+                world_boss.CUSTOM_BOSS_BLUEPRINTS[preset], builder, ground_height, x, z, identifier=spawn["id"]
             )
         else:
             asset = semantic_plan.compile_plan(spawn["plan"])
@@ -2995,6 +3005,8 @@ class MonsterRoster:
             return actor
 
         actor.identifier = spawn["id"]
+        if preset == merlin_boss.MERLIN_PRESET:
+            actor.combat_controller = merlin_boss.MerlinCombatController(actor)
         entity = glyph_vectors.VectorEntity(
             identifier=spawn["id"],
             name=f"Sunfall roster {preset}",
@@ -3117,6 +3129,23 @@ class MonsterRoster:
                     actor.move_axis[1] * travel * motion_scale
                     + (positions[:, 2] - actor.anchor[1]) * scale
                 )
+            if actor.preset == "mahoraga" and actor.adaptation_wheel_angle != 0.0 and "mahoraga-wheel" in actor.part_glyphs:
+                w_idx = np.asarray(actor.part_glyphs["mahoraga-wheel"], dtype=np.intp)
+                w_pos = self.rasterizer.positions[w_idx]
+                wx, wz = actor.anchor[0], actor.anchor[1] - 0.8
+                ca, sa = math.cos(actor.adaptation_wheel_angle), math.sin(actor.adaptation_wheel_angle)
+                rx, rz = w_pos[:, 0] - wx, w_pos[:, 2] - wz
+                self.rasterizer.offsets[w_idx, 0] += (rx * ca - rz * sa) - rx
+                self.rasterizer.offsets[w_idx, 2] += (rx * sa + rz * ca) - rz
+            for part in actor.severed_parts:
+                p_idx = actor.part_glyphs.get(part)
+                if not p_idx:
+                    continue
+                drop = min(actor.center_height, actor.severed_drop.get(part, 0.0) + dt * 7.5)
+                actor.severed_drop[part] = drop
+                arr = np.asarray(p_idx, dtype=np.intp)
+                self.rasterizer.offsets[arr, 1] -= drop
+                self.rasterizer.offsets[arr, 0] += (0.35 if "right" in part else -0.35) * drop
             if actor.vector_mode == "bind":
                 center = np.asarray(actor.center(), dtype=np.float32)
                 world_positions = (
@@ -3125,6 +3154,25 @@ class MonsterRoster:
                 self.rasterizer.offsets[indexes] += (
                     center[None, :] - world_positions
                 ) * actor.vector_strength
+            elif actor.vector_mode in ("repulse_blast", "shockwave_pulse", "blue_vortex", "vortex_lift", "gravity_crush", "flame_arrow", "starfall_meteor", "domain_void", "frost_nova"):
+                m = actor.vector_mode
+                center = np.asarray(actor.vector_anchor, dtype=np.float32)
+                wp = positions + self.rasterizer.offsets[indexes]
+                if m in ("repulse_blast", "shockwave_pulse"):
+                    d = wp - center[None, :]
+                    self.rasterizer.offsets[indexes] += (d / np.maximum(0.25, np.linalg.norm(d, axis=1, keepdims=True))) * (actor.vector_strength * 1.4)
+                elif m in ("blue_vortex", "vortex_lift"):
+                    d = center[None, :] - wp
+                    tan = np.stack((-d[:, 2], np.zeros_like(d[:, 1]), d[:, 0]), axis=1)
+                    self.rasterizer.offsets[indexes] += d * (actor.vector_strength * 0.25) + tan * 0.14
+                    if m == "vortex_lift":
+                        self.rasterizer.offsets[indexes, 1] += actor.vector_strength * 1.6
+                elif m == "gravity_crush":
+                    self.rasterizer.offsets[indexes, 1] -= actor.vector_strength * 1.5
+                elif m in ("flame_arrow", "starfall_meteor"):
+                    self.rasterizer.offsets[indexes, 1] += math.sin(elapsed * 14.0) * 0.35 + (0.9 if m == "flame_arrow" else -1.2)
+                else:
+                    self.rasterizer.offsets[indexes, 1] += 0.18 * math.sin(elapsed * 6.0)
             elif actor.vector_mode in ("attract", "attract_bind"):
                 center = np.asarray(actor.vector_anchor, dtype=np.float32)
                 world_positions = (
@@ -3168,7 +3216,11 @@ class MonsterRoster:
             if aim < aim_threshold:
                 continue
             candidates.append((aim / max(distance, 1.0), actor))
-        return max(candidates, default=(0.0, None))[1]
+        return max(
+            candidates,
+            key=lambda item: item[0],
+            default=(0.0, None),
+        )[1]
 
     @staticmethod
     def _segment_distances_squared(points, start, end):
@@ -3411,12 +3463,15 @@ class WorldGame:
         self.save_path = self.runtime_dir / "world-save.json"
         self.loadout_path = self.runtime_dir / "skill-loadout.json"
         self.runtime_path = self.runtime_dir / "world-runtime.json"
+        blueprint_loader.load_skill_blueprints_dir(HERE / "data" / "skills")
+        blueprint_loader.load_boss_blueprints_dir(HERE / "data" / "bosses")
         self.save = world_runtime.load_save(self.save_path)
         self.loadout = world_runtime.load_loadout(self.loadout_path)
         self.last_loadout_revision = 0
         self.last_loadout_check = -1.0
         self.left_composite = None
         self.right_composite = None
+        self.slot_composites = {}
         self.grid = CompactGrid(columns, rows)
         self._screen_y, self._screen_x = np.indices(
             (rows, columns),
@@ -3542,6 +3597,15 @@ class WorldGame:
         )
         self.victory_started = None
         self.black_holes = []
+        self.vector_fields = []
+        self.active_domains = []
+        self.player_power_buff_remaining = 0.0
+        self.player_power_multiplier = 1.0
+        self.player_infinity_remaining = 0.0
+        self.player_max_mana = 400.0
+        self.player_mana = 400.0
+        self.player_mana_regen = 35.0
+        self.slot_cooldowns = {}
         self.slash_impacts = []
         self.pending_time_slashes = []
         self.debris_chunks = []
@@ -3621,12 +3685,9 @@ class WorldGame:
         if not force and revision == self.last_loadout_revision:
             return
         self.loadout = document
-        self.left_composite = skill_composition.compose_skills(
-            document["left"]
-        )
-        self.right_composite = skill_composition.compose_skills(
-            document["right"]
-        )
+        self.slot_composites = {s: skill_composition.compose_skills(document[s]) for s in world_runtime.LOADOUT_SLOTS if s in document}
+        self.left_composite = self.slot_composites.get("left")
+        self.right_composite = self.slot_composites.get("right")
         self.last_loadout_revision = revision
 
     def reset(self):
@@ -3647,7 +3708,7 @@ class WorldGame:
         self.message_until = self.elapsed + 4.0
         self.damage_effect.reset(self.rasterizer)
         self.cut_manager.reset()
-        scene_destruction.reset(self)
+        skill_runtime.reset_destruction(self)
         self.slash_system.reset()
         self.effect_engine.reset()
         self._refresh_loadout(force=True)
@@ -3657,10 +3718,20 @@ class WorldGame:
         self.heart_picked = False
         self.victory_started = None
         self.black_holes.clear()
+        self.vector_fields.clear()
+        self.active_domains.clear()
+        self.player_power_buff_remaining = 0.0
+        self.player_power_multiplier = 1.0
+        self.player_infinity_remaining = 0.0
+        self.player_mana = self.player_max_mana
+        self.slot_cooldowns.clear()
         self.slash_impacts.clear()
         self.pending_time_slashes.clear()
         for actor in self.roster.actors.values():
             actor.reset()
+            controller = getattr(actor, "combat_controller", None)
+            if controller is not None:
+                controller.reset()
         self.boss_controller = world_boss.BossController(self.world.boss)
         self.monster_controller = GoldenChainController(
             self.world.monster,
@@ -3779,16 +3850,25 @@ class WorldGame:
         )
         return curve
 
-    def _apply_slash_hits(self, curve, targets):
+    def _apply_slash_hits(self, curve, targets, *, power_multiplier=1.0, skill_key="spatial_slash", freeze_seconds=0.35, ignore_armor=False, split_gap=1.15):
+        _eye, cam_fwd, _r, _u = self.camera.basis()
+        spec = skill_composition.COMPONENTS.get(skill_key, skill_effects.SPATIAL_SLASH)
+        grp, eff_p = skill_composition.skill_group(skill_key), float(power_multiplier) * self.player_power_multiplier
         for hit in targets:
             actor = hit.actor
             self.cast_sequence += 1
             cast_id = f"slash-{self.cast_sequence}"
-            hp_damage = (
-                6.0
-                if actor.preset == "thrall"
-                else skill_effects.SPATIAL_SLASH.hp_damage
-            )
+            base_hp = (6.0 if actor.preset == "thrall" else (spec.hp_damage or skill_effects.SPATIAL_SLASH.hp_damage)) * eff_p
+            hp_damage = actor.resolve_skill_interaction(skill_key, grp, base_hp, ignore_armor=ignore_armor, hit_parts=hit.parts)["effective_damage"]
+            if freeze_seconds > 0.0 and hp_damage > 0.0:
+                actor.freeze_remaining = max(actor.freeze_remaining, float(freeze_seconds))
+            if self.rasterizer is not None and len(curve.points) >= 2 and actor.glyph_indexes and hp_damage > 0.0:
+                idx_arr = np.asarray(actor.glyph_indexes, dtype=np.intp)
+                sp = skill_effects.split_vectors_along_curve(self.rasterizer.positions[idx_arr] + self.rasterizer.offsets[idx_arr], curve.points[0], curve.points[-1], cam_fwd, radius=4.5, gap=split_gap * eff_p, slide=0.45 * eff_p)
+                for li in np.flatnonzero(sp.hit_mask):
+                    gi, off = int(idx_arr[li]), sp.split_offsets[li]
+                    prev = actor.cut_offsets.get(gi, (0.0, 0.0, 0.0))
+                    actor.cut_offsets[gi] = (prev[0] + float(off[0]), prev[1] + float(off[1]), prev[2] + float(off[2]))
             commands = (
                 skill_effects.SkillCommand(
                     cast_id,
@@ -4027,11 +4107,11 @@ class WorldGame:
             freeze=freeze,
         )
         self.black_holes.append(field_effect)
-        skill_runtime.apply_environment(
+        skill_runtime.destruct_environment(
             self,
-            "black_hole",
+            "uproot",
             field_effect.center,
-            field_effect.radius,
+            9.0,
         )
         self._sync_black_hole(field_effect, 0.0)
         action = "attracts and freezes" if freeze else "attracts"
@@ -4039,7 +4119,7 @@ class WorldGame:
 
     def destruct_environment(self, mode, center, radius, *, strength=1.0):
         """Shared entry point for agent-authored environment effects."""
-        return scene_destruction.destroy(
+        return skill_runtime.destruct_environment(
             self,
             mode,
             center,
@@ -4105,6 +4185,15 @@ class WorldGame:
                 kept.append(field_effect)
         self.black_holes = kept
 
+    def cast_vector_field(self, kind, skill_id, **kwargs):
+        return skill_runtime.cast_vector_field(self, kind, skill_id, **kwargs)
+
+    def cast_domain_expansion(self, domain_key, **kwargs):
+        return skill_runtime.cast_domain_expansion(self, domain_key, **kwargs)
+
+    def _update_fields_and_domains(self, dt):
+        return skill_runtime.update_fields_and_domains(self, dt)
+
     def use_skill(
         self,
         slot,
@@ -4112,13 +4201,18 @@ class WorldGame:
         gesture=None,
         camera_snapshot=None,
     ):
-        composite = (
-            self.left_composite
-            if slot == "left"
-            else self.right_composite
-        )
+        composite = self.left_composite if slot == "left" else (self.right_composite if slot == "right" else self.slot_composites.get(str(slot)))
         if composite is None:
             return
+        slot_key = str(slot)
+        if self.slot_cooldowns.get(slot_key, 0.0) > 0.0:
+            self._set_message(f"Slot {slot_key} cooling down ({self.slot_cooldowns[slot_key]:.1f}s).")
+            return
+        if self.player_mana < composite.mana_cost:
+            self._set_message(f"Not enough mana ({self.player_mana:.0f}/{composite.mana_cost:.0f}).")
+            return
+        self.player_mana = max(0.0, self.player_mana - composite.mana_cost)
+        self.slot_cooldowns[slot_key] = composite.cooldown
         if composite.identifier == "spatial_slash":
             self.fire_spatial_slash(
                 pointer_distance,
@@ -4164,20 +4258,7 @@ class WorldGame:
             self._apply_slash_hits(curve, hits)
             return
 
-        # Future two-component skills execute their declared semantic actions.
-        if "attract" in composite.actions:
-            self.cast_black_hole(
-                freeze="freeze" in composite.actions,
-            )
-        if "slash" in composite.actions:
-            self.fire_spatial_slash(
-                pointer_distance,
-                gesture,
-                camera_snapshot,
-            )
-        elif "freeze" in composite.actions:
-            self.cast_golden_chain()
-
+        skill_runtime.execute_composite(self, composite, pointer_distance, gesture, camera_snapshot)
     def update(self, dt, forward=0.0, strafe=0.0, sprint=False, jump=False):
         dt = _clamp(float(dt), 0.0, 0.08)
         self.elapsed += dt
@@ -4273,8 +4354,16 @@ class WorldGame:
         self._update_slash_impacts(dt)
         self.cut_manager.update(dt, self.camera.position)
         self._update_black_holes(dt)
-        scene_destruction.update(self, dt)
+        self._update_fields_and_domains(dt)
         self.roster.update(dt, self.elapsed)
+        for actor in self.roster.actors.values():
+            controller = getattr(actor, "combat_controller", None)
+            if (
+                controller is not None
+                and actor.alive
+                and actor.roster_visible
+            ):
+                controller.update(self, dt)
         command = self.roster.take_pending_command()
         if command and command.get("kind") == "rechallenge-colossus":
             self.rechallenge_boss(force=True)
@@ -4513,7 +4602,10 @@ class WorldGame:
         indexes = indexes[above_horizon]
         faint = faint[above_horizon]
         if len(indexes):
-            chars = np.frombuffer(self.grid._chars, dtype="<u2")
+            chars = np.frombuffer(
+                self.grid._chars,
+                dtype=np.dtype(f"<u{self.grid._chars.itemsize}"),
+            )
             colors = np.frombuffer(self.grid._colors, dtype="<u4")
             alphas = np.frombuffer(self.grid._alpha, dtype=np.uint8)
             chars[indexes] = np.where(
@@ -4677,7 +4769,10 @@ class WorldGame:
         self.last_visible_cells = visual_director.compose_coverage(
             np.frombuffer(self.grid._bg_colors, dtype="<u4"),
             np.frombuffer(self.grid._bg_alpha, dtype=np.uint8),
-            np.frombuffer(self.grid._chars, dtype="<u2"),
+            np.frombuffer(
+                self.grid._chars,
+                dtype=np.dtype(f"<u{self.grid._chars.itemsize}"),
+            ),
             np.frombuffer(self.grid._colors, dtype="<u4"),
             np.frombuffer(self.grid._alpha, dtype=np.uint8),
             depth,
@@ -4888,6 +4983,7 @@ class WorldGame:
                         "◇",
                         time_color,
                     )
+        skill_runtime.draw_fields_and_domains(self)
 
     def _draw_slash_impacts(self):
         hot = self.grid._resolve_color("#fffbe8")
@@ -5007,7 +5103,7 @@ class WorldGame:
             return
         chars = np.frombuffer(
             self.grid._chars,
-            dtype="<u2",
+            dtype=np.dtype(f"<u{self.grid._chars.itemsize}"),
         ).reshape(self.rows, self.columns)
         bg_colors = np.frombuffer(
             self.grid._bg_colors,
@@ -5044,7 +5140,10 @@ class WorldGame:
         background = np.frombuffer(self.grid._bg_colors, dtype="<u4")
         glyphs = np.frombuffer(self.grid._colors, dtype="<u4")
         alpha = np.frombuffer(self.grid._alpha, dtype=np.uint8)
-        chars = np.frombuffer(self.grid._chars, dtype="<u2")
+        chars = np.frombuffer(
+            self.grid._chars,
+            dtype=np.dtype(f"<u{self.grid._chars.itemsize}"),
+        )
         visual_director.apply_postprocess(
             background,
             glyphs,
@@ -5106,7 +5205,7 @@ class WorldGame:
         center_y = self.rows // 2
         self.grid.put(center_x, center_y, "+", "#f2d5a0")
         controls = (
-            "WASD move  mouse look  LMB/RMB equipped skills  "
+            "WASD move  mouse look  LMB/RMB & 1-5 skills  "
             "M controls  E rechallenge  F data cut  Space jump  R reset"
         )
         skill_x = 2
@@ -5130,6 +5229,13 @@ class WorldGame:
             if key == "LMB":
                 self.grid.text(skill_x + 1, self.rows - 3, "//", "#405853")
                 skill_x += 5
+        for sk in ("1", "2", "3", "4", "5"):
+            if (comp := self.slot_composites.get(sk)) is not None:
+                sg, cl = skill_composition.composite_visual(comp)
+                b = f" {sk}[{sg}]"
+                if skill_x + len(b) < self.columns - 18:
+                    self.grid.text(skill_x, self.rows - 3, b, cl)
+                    skill_x += len(b)
         if self.pending_time_slashes:
             remaining = max(
                 pending.remaining
@@ -5148,7 +5254,7 @@ class WorldGame:
             controls[: max(0, self.columns - 4)],
             "#9ab4ae",
         )
-        status = f"{self.backend.upper()} {self.last_engine_ms:5.1f}ms  {fps:4.1f}fps"
+        status = f"MP {self.player_mana:3.0f}/{self.player_max_mana:.0f}  {self.backend.upper()} {self.last_engine_ms:5.1f}ms  {fps:4.1f}fps"
         self.grid.text(
             max(2, self.columns - len(status) - 2),
             self.rows - 2,
@@ -5655,6 +5761,7 @@ def run_window(args):
     previous_console = False
     previous_rechallenge = False
     previous_damage = False
+    previous_hotkeys = {str(i): False for i in range(1, 6)}
     pointer_down = False
     slash_distance = 0.0
     slash_released = False
@@ -5752,6 +5859,11 @@ def run_window(args):
                 game.rechallenge_boss()
             if damage and not previous_damage:
                 game.trigger_damage()
+            for i, vk in enumerate((0x31, 0x32, 0x33, 0x34, 0x35), 1):
+                k, pr = str(i), focused and key_down(vk)
+                if pr and not previous_hotkeys[k]:
+                    game.use_skill(k, slash_distance, gesture=slash_gesture or None)
+                previous_hotkeys[k] = pr
             previous_space = space
             previous_reset = reset
             previous_console = console
