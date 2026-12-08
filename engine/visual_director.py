@@ -68,6 +68,20 @@ PROFILES = {
         0.34,
         rim_rgb=(1.20, 1.16, 1.12),
     ),
+    "creature-body": MaterialProfile(
+        "creature-body",
+        0.50,
+        0.88,
+        0.38,
+        rim_rgb=(1.24, 1.18, 1.10),
+    ),
+    "creature-limb": MaterialProfile(
+        "creature-limb",
+        0.66,
+        0.94,
+        0.30,
+        rim_rgb=(1.30, 1.23, 1.12),
+    ),
     "boss-body": MaterialProfile(
         "boss-body",
         0.44,
@@ -152,6 +166,8 @@ _LIMB_PARTS = {
     "ear",
     "finger",
     "thumb",
+    "glove",
+    "bracer",
     "手臂",
     "前臂",
     "肩",
@@ -492,6 +508,10 @@ def classify_material(part: str, context: str = "") -> str:
     if _matches(name, tokens, _ARCHITECTURE_TOKENS):
         return "architecture"
     if _matches(str(context).lower(), context_tokens, _CHARACTER_CONTEXT):
+        if _matches(name, tokens, _BODY_PARTS):
+            return "creature-body"
+        if _matches(name, tokens, _LIMB_PARTS):
+            return "creature-limb"
         return "creature"
     if _matches(str(context).lower(), context_tokens, _MAGIC_CONTEXT):
         return "effect"
@@ -542,7 +562,16 @@ def _audit_counts(counts):
     )
     focus = sum(
         counts.get(kind, 0)
-        for kind in ("creature", "boss-body", "boss-limb", "armor", "accent", "effect")
+        for kind in (
+            "creature",
+            "creature-body",
+            "creature-limb",
+            "boss-body",
+            "boss-limb",
+            "armor",
+            "accent",
+            "effect",
+        )
     )
     warnings = []
     if unknown:

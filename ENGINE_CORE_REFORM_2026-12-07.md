@@ -44,6 +44,9 @@ default import path.
   a `magic/*` entity resolves unnamed geometry as effect material. The existing
   semantic magic-caster scene now audits at 7,282 glyphs with zero unknown
   materials instead of relying on scene-specific names.
+- Split contextual creature anatomy into `creature-body` and `creature-limb`
+  profiles. Torsos and heads now use darker body values, while arms, legs, wings,
+  gloves and bracers use lighter limb values with stronger rims.
 - Added a regression audit over eight representative semantic scenes. Across
   37,745 glyphs, fish, crab/machine, seal, caster, interaction garden, reef,
   animal and artifact contexts all resolve with `unknown=0`.
@@ -201,6 +204,8 @@ Same scene and resolution, no temporal interpolation:
 - [Side-by-side baseline and candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/comparison.png)
 - [Generic agent scene: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-baseline.png)
 - [Generic agent scene: candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-candidate.png)
+- [Character hierarchy: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-character-hierarchy-baseline.png)
+- [Character hierarchy: split body/limb](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-character-hierarchy.png)
 
 Objective proxies over the matching frames:
 
@@ -218,6 +223,12 @@ The generic agent scene uses a different renderer and is reported separately:
 luminance standard deviation rises from 30.56 to 34.42 (+12.6%), while
 high-frequency density moves from 0.1228 to 0.1238. Its material audit reports
 `unknown=0`.
+
+The later body/limb hierarchy split changes 33,099 pixels in the same semantic
+caster frame. Whole-frame luminance standard deviation remains effectively flat
+(34.42 to 34.45) and high-frequency density moves from 0.1238 to 0.1233; the
+visible change is localized to material separation rather than a global
+brightness or noise increase.
 
 ## Verification
 

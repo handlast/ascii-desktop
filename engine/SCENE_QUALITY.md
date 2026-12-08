@@ -34,6 +34,12 @@ Chinese semantic names are recognized too, including `森林树冠`, `石质地�
 accent rules have run, remaining character parts safely inherit creature
 material instead of falling back to unknown.
 
+Character context is further split into `creature-body` and `creature-limb`
+when anatomy tokens are present. Torsos and heads use a darker body profile;
+arms, legs, wings, hands and similar parts use a lighter limb profile with a
+stronger rim, so agent-authored characters keep readable internal hierarchy
+without scene-specific overrides.
+
 `semantic_plan.validate_plan()` applies the same context rules before model
 compilation and rejects any primitive whose `part` remains unknown. The error
 lists the offending part names and semantic naming examples, so an agent cannot

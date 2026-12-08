@@ -70,15 +70,15 @@ class VisualDirectorTest(unittest.TestCase):
     def test_entity_context_resolves_agent_anatomy_and_magic_geometry(self):
         self.assertEqual(
             visual_director.classify_material("torso", "character/elf-mage"),
-            "creature",
+            "creature-body",
         )
         self.assertEqual(
             visual_director.classify_material("leg-left", "character/elf-mage"),
-            "creature",
+            "creature-limb",
         )
         self.assertEqual(
             visual_director.classify_material("glove-right", "character/elf-mage"),
-            "creature",
+            "creature-limb",
         )
         self.assertEqual(
             visual_director.classify_material(
@@ -120,7 +120,10 @@ class VisualDirectorTest(unittest.TestCase):
         )
         report = visual_director.audit_entities(entities)
         self.assertEqual(report["unknown"], 0)
-        self.assertEqual(report["categories"], {"creature": 2, "effect": 1})
+        self.assertEqual(
+            report["categories"],
+            {"creature-body": 2, "effect": 1},
+        )
 
     def test_effects_and_thin_structure_do_not_block_backgrounds(self):
         for part in ("magic-portal", "bridge-rail", "torch-lamp"):
