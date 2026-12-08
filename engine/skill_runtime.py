@@ -302,11 +302,7 @@ def apply_boss_damage_and_counterplay(game, actor, skill_id, skill_group, raw_da
             eff *= 0.8
         inter["effective_damage"] = eff
     if eff > 0.0:
-        before = actor.hp
         actor.apply_hp_damage(eff)
-        dm = getattr(game, "domain_manager", None)
-        if dm is not None and actor.hp < before:
-            dm.notify_owner_damaged(game, actor.identifier, before - actor.hp)
         if eff >= 80.0:
             game.hit_flash_remaining = max(game.hit_flash_remaining, 0.08)
     if skill_id == "fuga_flame" and eff > 0.0:
@@ -582,12 +578,26 @@ def _put_glow_world(game, point, char, color, *, bloom=0.38):
     game.grid.put_color(ix, iy, char, color)
     if bloom > 0.0:
         bg = np.frombuffer(game.grid._bg_colors, dtype="<u4")
-        _blend_bg_cell(bg, game.columns, game.rows, ix, iy, color, bloom)
-        halo = bloom * 0.42
-        _blend_bg_cell(bg, game.columns, game.rows, ix - 1, iy, color, halo)
-        _blend_bg_cell(bg, game.columns, game.rows, ix + 1, iy, color, halo)
-        _blend_bg_cell(bg, game.columns, game.rows, ix, iy - 1, color, halo * 0.85)
-        _blend_bg_cell(bg, game.columns, game.rows, ix, iy + 1, color, halo * 0.85)
+        cols, rows = game.columns, game.rows
+        # 1-cell anime dark contrast rim around the skill core so VFX never mush into buildings
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nx, ny = ix + dx, iy + dy
+            if 0 <= nx < cols and 0 <= ny < rows:
+                nidx = ny * cols + nx
+                nc = int(bg[nidx])
+                nr = int((nc & 255) * 0.36)
+                ng = int(((nc >> 8) & 255) * 0.36)
+                nb = int(((nc >> 16) & 255) * 0.42)
+                bg[nidx] = np.uint32(nr | (ng << 8) | (nb << 16))
+        # Tight saturated core glow (replaces washed-out additive fog)
+        cidx = iy * cols + ix
+        cur = int(bg[cidx])
+        sr, sg, sb = color & 255, (color >> 8) & 255, (color >> 16) & 255
+        s = min(0.62, bloom * 0.72)
+        nr = min(255, int((cur & 255) * 0.32 + sr * s))
+        ng = min(255, int(((cur >> 8) & 255) * 0.32 + sg * s))
+        nb = min(255, int(((cur >> 16) & 255) * 0.32 + sb * s))
+        bg[cidx] = np.uint32(nr | (ng << 8) | (nb << 16))
 
 
 def _apply_combat_grade(game):
@@ -687,16 +697,8 @@ def _put_glow_batch(game, pts, chars_arr, color_rgb24, *, bloom=0.32):
     if bloom > 0.0:
         bg = np.frombuffer(game.grid._bg_colors, dtype="<u4")
         uniq = np.unique(flat)
-        sr, sg, sb = color_rgb24 & 255, (color_rgb24 >> 8) & 255, (color_rgb24 >> 16) & 255
-        cur = bg[uniq]
-        nr = np.minimum(255, (cur & 255) + int(sr * bloom)).astype(np.uint32)
-        ng = np.minimum(255, ((cur >> 8) & 255) + int(sg * bloom)).astype(np.uint32)
-        nb = np.minimum(255, ((cur >> 16) & 255) + int(sb * bloom)).astype(np.uint32)
-        bg[uniq] = nr | (ng << 8) | (nb << 16)
-        # Soft 4-neighbor halo
-        halo = bloom * 0.35
-        hr, hg, hb = int(sr * halo), int(sg * halo), int(sb * halo)
         ux, uy = uniq % game.columns, uniq // game.columns
+        # 1) Dark contrast outer rim first so skills slice cleanly over neon skyscrapers
         for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
             nx, ny = ux + dx, uy + dy
             ok = (nx >= 0) & (nx < game.columns) & (ny >= 0) & (ny < game.rows)
@@ -704,10 +706,18 @@ def _put_glow_batch(game, pts, chars_arr, color_rgb24, *, bloom=0.32):
                 nf = ny[ok] * game.columns + nx[ok]
                 c2 = bg[nf]
                 bg[nf] = (
-                    np.minimum(255, (c2 & 255) + hr).astype(np.uint32)
-                    | (np.minimum(255, ((c2 >> 8) & 255) + hg).astype(np.uint32) << 8)
-                    | (np.minimum(255, ((c2 >> 16) & 255) + hb).astype(np.uint32) << 16)
+                    ((c2 & 255) * 92 // 256).astype(np.uint32)
+                    | ((((c2 >> 8) & 255) * 92 // 256).astype(np.uint32) << 8)
+                    | ((((c2 >> 16) & 255) * 108 // 256).astype(np.uint32) << 16)
                 )
+        # 2) Tight, crisp saturated core highlight (zero milky bloom wash)
+        sr, sg, sb = color_rgb24 & 255, (color_rgb24 >> 8) & 255, (color_rgb24 >> 16) & 255
+        s = min(0.58, bloom * 0.68)
+        cur = bg[uniq]
+        nr = np.minimum(255, ((cur & 255) * 82 // 256) + int(sr * s)).astype(np.uint32)
+        ng = np.minimum(255, (((cur >> 8) & 255) * 82 // 256) + int(sg * s)).astype(np.uint32)
+        nb = np.minimum(255, (((cur >> 16) & 255) * 82 // 256) + int(sb * s)).astype(np.uint32)
+        bg[uniq] = nr | (ng << 8) | (nb << 16)
 
 
 def _draw_monumental_cross(game, center, t, prog):

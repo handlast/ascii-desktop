@@ -3,145 +3,518 @@
   "name": "巨型大涩谷 · 摩天楼群深夜战场 (320m x 320m)",
   "terrain": "flat_city",
   "extent": 160.0,
-  "start": [0.0, 34.0],
-  "arena_center": [0.0, -4.0],
+  "start": [
+    0.0,
+    34.0
+  ],
+  "arena_center": [
+    0.0,
+    -4.0
+  ],
   "boss_preset": "mahoraga",
   "atmosphere": {
-    "sky_top": [5, 8, 20],
-    "sky_horizon": [22, 20, 46],
-    "fog_color": [12, 16, 34],
-    "fog_density": 0.011,
+    "sky_top": [
+      3,
+      5,
+      13
+    ],
+    "sky_horizon": [
+      12,
+      13,
+      28
+    ],
+    "fog_color": [
+      8,
+      11,
+      22
+    ],
+    "fog_density": 0.0085,
     "fog_start": 34.0,
     "weather": "rain",
-    "weather_intensity": 0.72
+    "weather_intensity": 0.26
   },
   "lights": [
-    {"pos": [-22.0, 20.0, -14.0], "color": [0, 238, 255], "radius": 38.0, "intensity": 0.95},
-    {"pos": [22.0, 20.0, -14.0], "color": [255, 68, 178], "radius": 38.0, "intensity": 0.95},
-    {"pos": [0.0, 32.0, -42.0], "color": [255, 195, 75], "radius": 44.0, "intensity": 0.92},
-    {"pos": [-66.0, 26.0, -40.0], "color": [80, 255, 200], "radius": 38.0, "intensity": 0.82},
-    {"pos": [66.0, 26.0, -40.0], "color": [255, 110, 80], "radius": 38.0, "intensity": 0.82},
-    {"pos": [0.0, 24.0, 60.0], "color": [120, 180, 255], "radius": 38.0, "intensity": 0.78}
+    {
+      "pos": [
+        -22.0,
+        20.0,
+        -14.0
+      ],
+      "color": [
+        0,
+        238,
+        255
+      ],
+      "radius": 38.0,
+      "intensity": 0.59
+    },
+    {
+      "pos": [
+        22.0,
+        20.0,
+        -14.0
+      ],
+      "color": [
+        255,
+        68,
+        178
+      ],
+      "radius": 38.0,
+      "intensity": 0.59
+    },
+    {
+      "pos": [
+        0.0,
+        32.0,
+        -42.0
+      ],
+      "color": [
+        255,
+        195,
+        75
+      ],
+      "radius": 44.0,
+      "intensity": 0.57
+    },
+    {
+      "pos": [
+        -66.0,
+        26.0,
+        -40.0
+      ],
+      "color": [
+        80,
+        255,
+        200
+      ],
+      "radius": 38.0,
+      "intensity": 0.51
+    },
+    {
+      "pos": [
+        66.0,
+        26.0,
+        -40.0
+      ],
+      "color": [
+        255,
+        110,
+        80
+      ],
+      "radius": 38.0,
+      "intensity": 0.51
+    },
+    {
+      "pos": [
+        0.0,
+        24.0,
+        60.0
+      ],
+      "color": [
+        120,
+        180,
+        255
+      ],
+      "radius": 38.0,
+      "intensity": 0.48
+    }
   ],
   "crosswalks": [
-    {"x": 0.0, "z": 13.0, "width": 26.0, "depth": 5.2, "axis": "x"},
-    {"x": 0.0, "z": -18.0, "width": 26.0, "depth": 5.2, "axis": "x"},
-    {"x": -14.0, "z": -2.5, "width": 5.2, "depth": 26.0, "axis": "z"},
-    {"x": 14.0, "z": -2.5, "width": 5.2, "depth": 26.0, "axis": "z"},
-    {"x": 0.0, "z": -74.0, "width": 26.0, "depth": 5.2, "axis": "x"},
-    {"x": 0.0, "z": 66.0, "width": 26.0, "depth": 5.2, "axis": "x"}
+    {
+      "x": 0.0,
+      "z": 13.0,
+      "width": 26.0,
+      "depth": 5.2,
+      "axis": "x"
+    },
+    {
+      "x": 0.0,
+      "z": -18.0,
+      "width": 26.0,
+      "depth": 5.2,
+      "axis": "x"
+    },
+    {
+      "x": -14.0,
+      "z": -2.5,
+      "width": 5.2,
+      "depth": 26.0,
+      "axis": "z"
+    },
+    {
+      "x": 14.0,
+      "z": -2.5,
+      "width": 5.2,
+      "depth": 26.0,
+      "axis": "z"
+    },
+    {
+      "x": 0.0,
+      "z": -74.0,
+      "width": 26.0,
+      "depth": 5.2,
+      "axis": "x"
+    },
+    {
+      "x": 0.0,
+      "z": 66.0,
+      "width": 26.0,
+      "depth": 5.2,
+      "axis": "x"
+    }
   ],
   "props": [
     {
       "kind": "skyscraper",
-      "x": -34.0, "z": -34.0, "width": 26.0, "depth": 24.0, "height": 96.0,
-      "wall_color": "#343e54", "glass_color": "#264d75",
-      "neon": {"face": "+z", "color": "#00f0ff", "y": 24.0, "width": 18.0, "height": 8.0}
+      "x": -34.0,
+      "z": -34.0,
+      "width": 26.0,
+      "depth": 24.0,
+      "height": 96.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d",
+      "neon": {
+        "face": "+z",
+        "color": "#00f0ff",
+        "y": 24.0,
+        "width": 18.0,
+        "height": 8.0
+      }
     },
     {
       "kind": "skyscraper",
-      "x": 34.0, "z": -34.0, "width": 26.0, "depth": 24.0, "height": 108.0,
-      "wall_color": "#3a3852", "glass_color": "#32446e",
-      "neon": {"face": "+z", "color": "#ff44b8", "y": 28.0, "width": 19.0, "height": 8.5}
+      "x": 34.0,
+      "z": -34.0,
+      "width": 26.0,
+      "depth": 24.0,
+      "height": 108.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d",
+      "neon": {
+        "face": "+z",
+        "color": "#ff44b8",
+        "y": 28.0,
+        "width": 19.0,
+        "height": 8.5
+      }
     },
     {
       "kind": "skyscraper",
-      "x": 0.0, "z": -64.0, "width": 34.0, "depth": 24.0, "height": 132.0,
-      "wall_color": "#2f394e", "glass_color": "#20466b",
-      "neon": {"face": "+z", "color": "#ffc64a", "y": 38.0, "width": 24.0, "height": 10.0}
+      "x": 0.0,
+      "z": -64.0,
+      "width": 34.0,
+      "depth": 24.0,
+      "height": 132.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d",
+      "neon": {
+        "face": "+z",
+        "color": "#ffc64a",
+        "y": 38.0,
+        "width": 24.0,
+        "height": 10.0
+      }
     },
     {
       "kind": "skyscraper",
-      "x": -38.0, "z": 8.0, "width": 24.0, "depth": 26.0, "height": 82.0,
-      "wall_color": "#384256", "glass_color": "#294c70",
-      "neon": {"face": "+x", "color": "#44ffbe", "y": 20.0, "width": 16.0, "height": 6.8}
+      "x": -38.0,
+      "z": 8.0,
+      "width": 24.0,
+      "depth": 26.0,
+      "height": 82.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d",
+      "neon": {
+        "face": "+x",
+        "color": "#44ffbe",
+        "y": 20.0,
+        "width": 16.0,
+        "height": 6.8
+      }
     },
     {
       "kind": "skyscraper",
-      "x": 38.0, "z": 8.0, "width": 24.0, "depth": 26.0, "height": 88.0,
-      "wall_color": "#3c3b54", "glass_color": "#2e466c",
-      "neon": {"face": "-x", "color": "#ff6a44", "y": 22.0, "width": 16.0, "height": 6.8}
+      "x": 38.0,
+      "z": 8.0,
+      "width": 24.0,
+      "depth": 26.0,
+      "height": 88.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d",
+      "neon": {
+        "face": "-x",
+        "color": "#ff6a44",
+        "y": 22.0,
+        "width": 16.0,
+        "height": 6.8
+      }
     },
     {
       "kind": "skyscraper",
-      "x": -78.0, "z": -38.0, "width": 30.0, "depth": 28.0, "height": 112.0,
-      "neon": {"face": "+z", "color": "#64ffda", "y": 32.0, "width": 20.0, "height": 8.0}
+      "x": -78.0,
+      "z": -38.0,
+      "width": 30.0,
+      "depth": 28.0,
+      "height": 112.0,
+      "neon": {
+        "face": "+z",
+        "color": "#64ffda",
+        "y": 32.0,
+        "width": 20.0,
+        "height": 8.0
+      },
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 78.0, "z": -38.0, "width": 30.0, "depth": 28.0, "height": 104.0,
-      "neon": {"face": "+z", "color": "#ff70a6", "y": 30.0, "width": 20.0, "height": 8.0}
+      "x": 78.0,
+      "z": -38.0,
+      "width": 30.0,
+      "depth": 28.0,
+      "height": 104.0,
+      "neon": {
+        "face": "+z",
+        "color": "#ff70a6",
+        "y": 30.0,
+        "width": 20.0,
+        "height": 8.0
+      },
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": -82.0, "z": 16.0, "width": 28.0, "depth": 28.0, "height": 90.0
+      "x": -82.0,
+      "z": 16.0,
+      "width": 28.0,
+      "depth": 28.0,
+      "height": 90.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 82.0, "z": 16.0, "width": 28.0, "depth": 28.0, "height": 94.0
+      "x": 82.0,
+      "z": 16.0,
+      "width": 28.0,
+      "depth": 28.0,
+      "height": 94.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": -44.0, "z": -102.0, "width": 32.0, "depth": 28.0, "height": 124.0,
-      "neon": {"face": "+z", "color": "#55c8ff", "y": 40.0, "width": 22.0, "height": 8.5}
+      "x": -44.0,
+      "z": -102.0,
+      "width": 32.0,
+      "depth": 28.0,
+      "height": 124.0,
+      "neon": {
+        "face": "+z",
+        "color": "#55c8ff",
+        "y": 40.0,
+        "width": 22.0,
+        "height": 8.5
+      },
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 44.0, "z": -102.0, "width": 32.0, "depth": 28.0, "height": 118.0,
-      "neon": {"face": "+z", "color": "#ffaa44", "y": 36.0, "width": 22.0, "height": 8.5}
+      "x": 44.0,
+      "z": -102.0,
+      "width": 32.0,
+      "depth": 28.0,
+      "height": 118.0,
+      "neon": {
+        "face": "+z",
+        "color": "#ffaa44",
+        "y": 36.0,
+        "width": 22.0,
+        "height": 8.5
+      },
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": -96.0, "z": -88.0, "width": 34.0, "depth": 30.0, "height": 116.0
+      "x": -96.0,
+      "z": -88.0,
+      "width": 34.0,
+      "depth": 30.0,
+      "height": 116.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 96.0, "z": -88.0, "width": 34.0, "depth": 30.0, "height": 128.0
+      "x": 96.0,
+      "z": -88.0,
+      "width": 34.0,
+      "depth": 30.0,
+      "height": 128.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": -42.0, "z": 58.0, "width": 28.0, "depth": 26.0, "height": 92.0,
-      "neon": {"face": "-z", "color": "#78d8ff", "y": 24.0, "width": 18.0, "height": 7.0}
+      "x": -42.0,
+      "z": 58.0,
+      "width": 28.0,
+      "depth": 26.0,
+      "height": 92.0,
+      "neon": {
+        "face": "-z",
+        "color": "#78d8ff",
+        "y": 24.0,
+        "width": 18.0,
+        "height": 7.0
+      },
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 42.0, "z": 58.0, "width": 28.0, "depth": 26.0, "height": 86.0,
-      "neon": {"face": "-z", "color": "#ff62b8", "y": 24.0, "width": 18.0, "height": 7.0}
+      "x": 42.0,
+      "z": 58.0,
+      "width": 28.0,
+      "depth": 26.0,
+      "height": 86.0,
+      "neon": {
+        "face": "-z",
+        "color": "#ff62b8",
+        "y": 24.0,
+        "width": 18.0,
+        "height": 7.0
+      },
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": -88.0, "z": 66.0, "width": 30.0, "depth": 28.0, "height": 100.0
+      "x": -88.0,
+      "z": 66.0,
+      "width": 30.0,
+      "depth": 28.0,
+      "height": 100.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 88.0, "z": 66.0, "width": 30.0, "depth": 28.0, "height": 98.0
+      "x": 88.0,
+      "z": 66.0,
+      "width": 30.0,
+      "depth": 28.0,
+      "height": 98.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 0.0, "z": -128.0, "width": 42.0, "depth": 28.0, "height": 146.0,
-      "neon": {"face": "+z", "color": "#ffdd55", "y": 52.0, "width": 28.0, "height": 10.5}
+      "x": 0.0,
+      "z": -128.0,
+      "width": 42.0,
+      "depth": 28.0,
+      "height": 146.0,
+      "neon": {
+        "face": "+z",
+        "color": "#ffdd55",
+        "y": 52.0,
+        "width": 28.0,
+        "height": 10.5
+      },
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "skyscraper",
-      "x": 0.0, "z": 114.0, "width": 36.0, "depth": 26.0, "height": 115.0
+      "x": 0.0,
+      "z": 114.0,
+      "width": 36.0,
+      "depth": 26.0,
+      "height": 115.0,
+      "wall_color": "#1a2233",
+      "glass_color": "#14263d"
     },
     {
       "kind": "train_car",
-      "x": -22.0, "z": -12.0, "y": 0.3, "length": 16.0, "width": 3.6, "height": 4.0,
-      "color": "#c0cedc", "stripe_color": "#6ee838"
+      "x": -22.0,
+      "z": -12.0,
+      "y": 0.3,
+      "length": 16.0,
+      "width": 3.6,
+      "height": 4.0,
+      "color": "#c0cedc",
+      "stripe_color": "#6ee838"
     },
     {
       "kind": "train_car",
-      "x": -40.0, "z": -12.0, "y": 0.3, "length": 16.0, "width": 3.6, "height": 4.0,
-      "color": "#c0cedc", "stripe_color": "#6ee838"
+      "x": -40.0,
+      "z": -12.0,
+      "y": 0.3,
+      "length": 16.0,
+      "width": 3.6,
+      "height": 4.0,
+      "color": "#c0cedc",
+      "stripe_color": "#6ee838"
     },
-    {"kind": "streetlamp", "x": -15.5, "z": 15.0, "height": 8.0, "color": "#ffe29a"},
-    {"kind": "streetlamp", "x": 15.5, "z": 15.0, "height": 8.0, "color": "#ffe29a"},
-    {"kind": "streetlamp", "x": -15.5, "z": -17.0, "height": 8.0, "color": "#8ce8ff"},
-    {"kind": "streetlamp", "x": 15.5, "z": -17.0, "height": 8.0, "color": "#ff9ad8"},
-    {"kind": "streetlamp", "x": -15.5, "z": -62.0, "height": 8.0, "color": "#ffe29a"},
-    {"kind": "streetlamp", "x": 15.5, "z": -62.0, "height": 8.0, "color": "#ffe29a"},
-    {"kind": "streetlamp", "x": -15.5, "z": 58.0, "height": 8.0, "color": "#8ce8ff"},
-    {"kind": "streetlamp", "x": 15.5, "z": 58.0, "height": 8.0, "color": "#ff9ad8"}
+    {
+      "kind": "streetlamp",
+      "x": -15.5,
+      "z": 15.0,
+      "height": 8.0,
+      "color": "#ffe29a"
+    },
+    {
+      "kind": "streetlamp",
+      "x": 15.5,
+      "z": 15.0,
+      "height": 8.0,
+      "color": "#ffe29a"
+    },
+    {
+      "kind": "streetlamp",
+      "x": -15.5,
+      "z": -17.0,
+      "height": 8.0,
+      "color": "#8ce8ff"
+    },
+    {
+      "kind": "streetlamp",
+      "x": 15.5,
+      "z": -17.0,
+      "height": 8.0,
+      "color": "#ff9ad8"
+    },
+    {
+      "kind": "streetlamp",
+      "x": -15.5,
+      "z": -62.0,
+      "height": 8.0,
+      "color": "#ffe29a"
+    },
+    {
+      "kind": "streetlamp",
+      "x": 15.5,
+      "z": -62.0,
+      "height": 8.0,
+      "color": "#ffe29a"
+    },
+    {
+      "kind": "streetlamp",
+      "x": -15.5,
+      "z": 58.0,
+      "height": 8.0,
+      "color": "#8ce8ff"
+    },
+    {
+      "kind": "streetlamp",
+      "x": 15.5,
+      "z": 58.0,
+      "height": 8.0,
+      "color": "#ff9ad8"
+    }
   ]
 }

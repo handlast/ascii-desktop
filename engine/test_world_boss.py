@@ -396,7 +396,7 @@ class BossCombatTest(unittest.TestCase):
                 grid = game.render()
                 bright = {
                     grid._resolve_color(color)
-                    for color in ("#fffdf2", "#fff0a8", "#ffc35c")
+                    for color in ("#ffffff", "#ffe066", "#00f5ff")
                 }
                 self.assertGreater(
                     int(

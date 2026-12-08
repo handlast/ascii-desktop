@@ -246,13 +246,11 @@ def _pick_skill(actor, target, profile: AIProfile) -> str:
     return top_pool[cast_n % len(top_pool)]
 
 
-def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIProfile, *, projectile_power=None) -> float:
+def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIProfile) -> float:
     """Apply damage, adaptation wheel progression, knockback impulse, and VFX/destruction."""
     base_dmg, dtype, dest_mode, dest_r, dest_str = SKILL_DAMAGE_PROFILE.get(
         skill_name, (40.0, "impact", "blast", 5.5, 1.1)
     )
-    if projectile_power is not None:
-        base_dmg = projectile_power
     hook_msg = ""
     for preset_key in (getattr(attacker, "preset", ""), getattr(target, "preset", "")):
         hook = CUSTOM_CAST_HOOKS.get(preset_key)
@@ -308,6 +306,7 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
 
     register_aggro(target, attacker.identifier, actual + 25.0)
     attacker._strike_timer = 0.28
+    attacker._combo_step = int(getattr(attacker, '_combo_step', 0)) + 1
     if actual > 0.0:
         target._recoil_timer = 0.22
     dm = getattr(game, "domain_manager", None)
@@ -358,6 +357,9 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
     return actual
 
 
+_resolve_skill_hit = _apply_damage_to_actor
+
+
 def _step_knockback_and_wall_slam(game, actor, dt: float):
     """Integrate actor knockback and trigger building demolition if slammed into a wall/skyscraper!"""
     kv = getattr(actor, "knockback_vel", None)
@@ -401,19 +403,65 @@ def _step_knockback_and_wall_slam(game, actor, dt: float):
     actor.knockback_vel = [vx * damp, vz * damp]
 
 
+
+def _try_evade_incoming_projectiles(game, actor, dt: float, events: list[str]) -> bool:
+    """Universal active combat evasion: detects incoming hostile projectiles and triggers
+    either a high-speed Side-Step Flash Dodge (with afterimages) or an Aerial Jump Evade!"""
+    actor._dodge_cd = max(0.0, float(getattr(actor, "_dodge_cd", 0.0)) - dt)
+    if actor._dodge_cd > 0.0 or not getattr(actor, "aggro_table", None):
+        return False
+    feel = getattr(game, "combat_feel", None)
+    if feel is None or not feel.projectiles:
+        return False
+    ax, ay, az = _actor_pos(actor)
+    my_faction = getattr(actor, "faction", "hostile")
+    for proj in feel.projectiles:
+        if proj.owner_id == actor.identifier:
+            continue
+        if not are_factions_hostile(my_faction, proj.faction):
+            continue
+        rx, rz = ax - proj.position[0], az - proj.position[2]
+        dist = math.hypot(rx, rz)
+        if dist > 22.0 or dist < 1.5:
+            continue
+        vx, vz = float(proj.velocity[0]), float(proj.velocity[2])
+        vlen = max(1e-4, math.hypot(vx, vz))
+        # Check if projectile is genuinely aimed toward this actor (dot > 0.72)
+        if (rx * vx + rz * vz) / (dist * vlen) < 0.72:
+            continue
+
+        # Trigger active evasion!
+        actor._dodge_cd = 1.85
+        ai_col = "#75e8ff" if my_faction == "team_a" else "#ff6878"
+        if (int(getattr(actor, "ai_cast_count", 0)) + hash(proj.identifier)) % 3 == 0:
+            # Aerial Jump Evade!
+            actor._jump_vy = 18.5
+            actor._dodge_timer = 0.32
+            feel.spawn_afterimage((ax, float(getattr(actor, "base_y", 0.0)), az), height=12.0, color=ai_col)
+            feel.spawn_text((ax, ay + 4.0, az), "JUMP EVADE!", ai_col, duration=0.95)
+            sound_fx.play("slash")
+            events.append(f"{actor.identifier}:jump_evade:{proj.skill_name}")
+        else:
+            # High-speed perpendicular Side-Step Flash Dodge with 3 afterimages!
+            side = 1.0 if ((hash(actor.identifier) + hash(proj.identifier)) % 2 == 0) else -1.0
+            px, pz = -vz / vlen * side, vx / vlen * side
+            base_y = float(getattr(actor, "base_y", 0.0))
+            for frac in (0.0, 0.35, 0.70):
+                feel.spawn_afterimage((ax + px * 10.5 * frac, base_y, az + pz * 10.5 * frac), height=12.0, color=ai_col)
+            _move_actor(game, actor, px * 10.5, pz * 10.5)
+            actor._dodge_timer = 0.36
+            actor._dodge_side = side
+            feel.spawn_text((ax + px * 5.0, ay + 3.5, az + pz * 5.0), "DODGE!!", ai_col, duration=0.95)
+            sound_fx.play("slash")
+            events.append(f"{actor.identifier}:flash_dodge:{proj.skill_name}")
+        return True
+    return False
+
 def step_all(game, dt: float) -> list[str]:
     """Advance universal Boss-vs-Boss / Monster AI for all active actors in the world."""
     if dt <= 0.0 or not hasattr(game, "roster"):
         return []
-    dm = getattr(game, "domain_manager", None)
-    if dm is not None:
-        dm.update(game, dt)
-
-    feel = getattr(game, "combat_feel", None)
-    events = feel.step_projectiles(game, dt) if feel is not None else []
     all_actors = list(game.roster.actors.values())
-    if not all_actors:
-        return events
     if len(all_actors) < 2:
         # Still process knockback even for a single actor
         for actor in all_actors:
@@ -436,8 +484,15 @@ def step_all(game, dt: float) -> list[str]:
                                 if getattr(ally, "preset", "") == "ryomen_sukuna" and not are_factions_hostile(actor.faction, ally.faction):
                                     ally._world_slash_unlocked = True
                         break
-        return events
+        return []
 
+    dm = getattr(game, "domain_manager", None)
+    if dm is not None:
+        dm.update(game, dt)
+    feel = getattr(game, "combat_feel", None)
+    proj_events = feel.step_projectiles(game, dt) if feel is not None else []
+
+    events: list[str] = list(proj_events)
     for actor in all_actors:
         if not actor.alive or not getattr(actor, "roster_visible", True):
             continue
@@ -455,6 +510,8 @@ def step_all(game, dt: float) -> list[str]:
             continue
 
         actor.ai_target_id = target.identifier
+        if _try_evade_incoming_projectiles(game, actor, dt, events):
+            continue
         profile = resolve_profile(actor)
         actor.ai_cooldown = max(0.0, float(getattr(actor, "ai_cooldown", 0.0)) - dt)
 
@@ -464,25 +521,6 @@ def step_all(game, dt: float) -> list[str]:
         dist = max(0.1, math.hypot(dx, dz))
         ux, uz = dx / dist, dz / dist
 
-        # Universal Priority Domain Clash: Domain-capable actors prioritize expanding their Domain
-        # immediately when an enemy Domain is active or when facing another Domain user!
-        if dm is not None and dm.can_expand(actor):
-            enemy_dom_active = any(
-                are_factions_hostile(getattr(actor, "faction", "hostile"), d.faction)
-                and math.hypot(actor.anchor[0] - d.center[0], actor.anchor[1] - d.center[2])
-                <= domain_engine.get_actor_domain_spec(actor).radius + d.spec.radius
-                for d in dm.active.values()
-            )
-            target_has_domain = domain_engine.get_actor_domain_spec(target) is not None
-            if enemy_dom_active or (target_has_domain and int(getattr(actor, "ai_cast_count", 0)) <= 1 and dist <= 28.0):
-                inst = dm.expand(game, actor)
-                if inst is not None:
-                    actor.ai_telegraph = 0.0
-                    actor.ai_pending_skill = ""
-                    actor.ai_cooldown = max(actor.ai_cooldown, 0.9)
-                    events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
-                    continue
-
         # Telegraph -> Execute state machine
         tele = float(getattr(actor, "ai_telegraph", 0.0))
         if tele > 0.0:
@@ -490,28 +528,31 @@ def step_all(game, dt: float) -> list[str]:
             actor.ai_telegraph = tele
             if tele <= 0.0:
                 skill = getattr(actor, "ai_pending_skill", "") or _pick_skill(actor, target, profile)
-                spec = domain_engine.get_actor_domain_spec(actor) if dm is not None else None
-                if spec is not None and skill == spec.domain_id:
-                    # Domain skills must go through the shared neutralization and burnout rules.
-                    inst = dm.expand(game, actor, spec)
-                    if inst is not None:
-                        events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
-                elif feel is not None and skill in combat_feel.PROJECTILE_VISUALS and dist >= 16.0:
-                    power, _, mode, radius, strength = SKILL_DAMAGE_PROFILE.get(
+                if feel is not None and skill in combat_feel.PROJECTILE_VISUALS and dist >= 16.0:
+                    base_dmg, _dt, dest_mode, dest_r, dest_str = SKILL_DAMAGE_PROFILE.get(
                         skill, (48.0, "impact", "blast", 5.5, 1.15)
                     )
                     feel.spawn_projectile(
-                        actor.identifier, getattr(actor, "faction", "hostile"),
-                        skill, _actor_pos(actor), _actor_pos(target), power=power,
-                        dest_mode=mode, dest_radius=radius, strength=strength,
+                        actor.identifier,
+                        getattr(actor, "faction", "hostile"),
+                        skill,
+                        _actor_pos(actor),
+                        _actor_pos(target),
+                        power=base_dmg,
+                        dest_mode=dest_mode,
+                        dest_radius=dest_r,
+                        strength=dest_str,
                     )
+                    actor.ai_cast_count = int(getattr(actor, "ai_cast_count", 0)) + 1
+                    actor.ai_cooldown = profile.attack_cooldown
+                    actor.ai_pending_skill = ""
                     events.append(f"{actor.identifier}:proj_launch:{skill}:{target.identifier}")
                 else:
                     dmg = _apply_damage_to_actor(game, actor, target, skill, profile)
+                    actor.ai_cast_count = int(getattr(actor, "ai_cast_count", 0)) + 1
+                    actor.ai_cooldown = profile.attack_cooldown
+                    actor.ai_pending_skill = ""
                     events.append(f"{actor.identifier}:{skill}:{target.identifier}:{dmg:.0f}")
-                actor.ai_cast_count = int(getattr(actor, "ai_cast_count", 0)) + 1
-                actor.ai_cooldown = profile.attack_cooldown
-                actor.ai_pending_skill = ""
             continue
 
         # 1) Opening Long-Range Ambush Snipe (e.g. Gojo 200% Hollow Purple from beyond enemy vision!)
@@ -528,7 +569,7 @@ def step_all(game, dt: float) -> list[str]:
             continue
 
         # 2) Tactical Self-Preservation Movement: Kiting (ranged) vs Gap-Close Dash (melee)!
-        speed = profile.move_speed * float(getattr(actor, "speed", 1.0))
+        speed = profile.move_speed * 1.45 * float(getattr(actor, "speed", 1.0))
         actor._dash_cd = max(0.0, float(getattr(actor, "_dash_cd", 0.0)) - dt)
         has_ranged = bool(profile.ranged_skills)
 
@@ -539,6 +580,7 @@ def step_all(game, dt: float) -> list[str]:
             # Pure melee gap-closer dash: burst lunge across the arena to punish kiting!
             dash_step = min(dist - profile.preferred_range * 0.6, 10.5)
             _move_actor(game, actor, ux * dash_step, uz * dash_step)
+            actor._jump_vy = max(float(getattr(actor, "_jump_vy", 0.0)), 14.5)
             actor._dash_cd = profile.dash_cooldown
             events.append(f"{actor.identifier}:gap_close_dash:{target.identifier}")
         elif dist > profile.preferred_range + 1.5:
@@ -546,6 +588,20 @@ def step_all(game, dt: float) -> list[str]:
         else:
             sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
             _move_actor(game, actor, -uz * sign * speed * 0.50 * dt, ux * sign * speed * 0.50 * dt)
+
+        # 3) Universal Priority Domain Clash: Domain-capable actors prioritize expanding their Domain
+        if dm is not None and dm.can_expand(actor):
+            enemy_dom_active = any(
+                are_factions_hostile(getattr(actor, "faction", "hostile"), d.faction)
+                for d in dm.active.values()
+            )
+            target_has_domain = domain_engine.get_actor_domain_spec(target) is not None
+            if enemy_dom_active or (target_has_domain and int(getattr(actor, "ai_cast_count", 0)) <= 1 and dist <= 28.0):
+                inst = dm.expand(game, actor)
+                if inst is not None:
+                    actor.ai_cooldown = max(actor.ai_cooldown, 0.9)
+                    events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
+                    continue
 
         # 4) Skill selection: prefer ranged poke when kiting at distance!
         max_cast_dist = max(profile.preferred_range + 14.0, profile.snipe_range * 0.65 if has_ranged else 18.0)

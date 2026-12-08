@@ -399,7 +399,7 @@ class WorldGenerationTest(unittest.TestCase):
             game.close()
         self.assertTrue(game.rasterizer.gpu_requested)
         self.assertEqual(game.backend, "gpu")
-        self.assertIn("50,000", game.backend_detail)
+        self.assertIn(f"{world_game.AUTO_GPU_MIN_GLYPHS:,}", game.backend_detail)
 
     def test_curved_cut_is_permanent_and_leaves_immune_monster_intact(self):
         game = world_game.WorldGame(120, 40, backend="raster")

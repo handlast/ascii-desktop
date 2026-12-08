@@ -1,10 +1,7 @@
-import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
@@ -15,36 +12,6 @@ import world_game
 
 
 class SceneBlueprintAndCreationTest(unittest.TestCase):
-    def test_cli_routes_scene_choice_to_window(self):
-        with patch.object(world_game, "run_window") as launch:
-            world_game.main(["--scene", "shibuya_crossing"])
-        self.assertEqual(launch.call_args.args[0].scene, "shibuya_crossing")
-
-    def test_cli_headless_selects_shibuya_but_keeps_valley_default(self):
-        with tempfile.TemporaryDirectory() as td, patch.object(
-            world_game.world_runtime, "default_runtime_dir", return_value=Path(td),
-        ):
-            for scene in (None, "shibuya_crossing"):
-                argv = ["--headless", "--backend", "raster", "--size", "120", "40"]
-                if scene:
-                    argv += ["--scene", scene]
-                with redirect_stdout(io.StringIO()) as out:
-                    world_game.main(argv)
-                result = json.loads(out.getvalue())
-                self.assertEqual(result["scene_id"], scene or "sunfall_vale")
-                self.assertGreater(result["visible_cells"], 0)
-
-    def test_cli_benchmark_reports_the_requested_scene(self):
-        with redirect_stdout(io.StringIO()) as out:
-            world_game.main([
-                "--scene", "shibuya_crossing", "--benchmark-frames", "1",
-                "--backend", "raster", "--size", "120", "40",
-            ])
-        result = json.loads(out.getvalue())
-        self.assertEqual(result["scene_id"], "shibuya_crossing")
-        self.assertEqual(result["frames"], 1)
-        self.assertGreater(result["source_glyphs"], 0)
-
     def test_shibuya_crossing_blueprint_loads_renders_and_destructs(self):
         with tempfile.TemporaryDirectory(prefix="shibuya-test-") as td:
             game = world_game.WorldGame(

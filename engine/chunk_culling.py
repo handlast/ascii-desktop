@@ -68,6 +68,9 @@ class SpatialChunkIndex:
 
         self._centers = np.stack([ch.center for ch in self.chunks], axis=0)
         self._radii = np.asarray([ch.radius for ch in self.chunks], dtype=np.float32)
+        self._glyph_chunk_id = np.empty(self.total_glyphs, dtype=np.int32)
+        for cid, ch in enumerate(self.chunks):
+            self._glyph_chunk_id[ch.indices] = cid
 
     def visible_chunk_mask(
         self,
@@ -103,16 +106,14 @@ class SpatialChunkIndex:
         cam_pos,
         cam_forward,
         *,
-        fov_cos: float = 0.35,
-        max_distance: float = 190.0,
+        fov_cos: float = -0.15,
+        max_distance: float = 280.0,
     ) -> np.ndarray:
-        """Return a boolean mask of length `total_glyphs` for visible chunks."""
-        mask = np.zeros(self.total_glyphs, dtype=np.bool_)
+        """O(1)-loop vectorized boolean mask of length `total_glyphs` for visible chunks."""
+        if not self.chunks:
+            return np.zeros(self.total_glyphs, dtype=np.bool_)
         cmask = self.visible_chunk_mask(cam_pos, cam_forward, fov_cos=fov_cos, max_distance=max_distance)
-        for is_vis, ch in zip(cmask, self.chunks):
-            if is_vis:
-                mask[ch.indices] = True
-        return mask
+        return cmask[self._glyph_chunk_id]
 
 
 def bake_point_lights_into_colors(

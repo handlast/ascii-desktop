@@ -107,7 +107,7 @@ def discover_scenes(scenes_dir=DEFAULT_SCENES_DIR) -> dict[str, Path]:
 
 def _add_flat_city_ground(builder, extent: float, crosswalks: list[dict]):
     """Wet night asphalt + crisp white crosswalk stripes (100% crater/trench deformable!)."""
-    step = 0.95
+    step = 1.30
     n = int(extent / step)
     for ix in range(-n, n + 1):
         x = ix * step
@@ -154,9 +154,9 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
     hw, hd = w * 0.5, d * 0.5
     in_core = (abs(cx) <= 45.0 and abs(cz) <= 48.0)
     # Scale stride gracefully for 80m-146m monumental skyscrapers so facades look solid without blowing voxel budgets
-    tall_scale = 1.45 if h >= 70.0 else 1.0
-    step_xy = (0.88 if in_core else 1.45) * tall_scale
-    step_y = (0.98 if in_core else 1.65) * tall_scale
+    tall_scale = 1.68 if h >= 70.0 else 1.15
+    step_xy = (1.05 if in_core else 1.85) * tall_scale
+    step_y = (1.18 if in_core else 2.15) * tall_scale
     nx = max(3, int(round(w / step_xy)))
     nz = max(3, int(round(d / step_xy)))
     ny = max(4, int(round(h / step_y)))
@@ -230,7 +230,7 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
             )
         )
 
-    colliders.append(box_collider_cls(cx, cz, hw, hd, "skyscraper", (0.0, h)))
+    colliders.append(box_collider_cls(cx, cz, hw, hd, "skyscraper"))
 
 
 def _add_streetlamp(builder, colliders, prop: dict, circle_collider_cls, auto_lights: list):
@@ -268,7 +268,7 @@ def _add_train_car(builder, colliders, prop: dict, box_collider_cls):
         for iz in range(int(width / 0.9) + 1):
             z = cz - hw + iz * (width / max(1, int(width / 0.9)))
             builder.add((x, y0 + height, z), (0.0, 1.0, 0.0), "=", "#7e8a9c", "steel-train")
-    colliders.append(box_collider_cls(cx, cz, hl, hw, "train", (y0, y0 + height)))
+    colliders.append(box_collider_cls(cx, cz, hl, hw, "train"))
 
 
 def _add_mesh_prop(builder, colliders, prop: dict, box_collider_cls, source_dir: Path | None):
@@ -294,11 +294,10 @@ def _add_mesh_prop(builder, colliders, prop: dict, box_collider_cls, source_dir:
     added = builder.glyphs[start_idx:]
     if added:
         xs = [g.position[0] for g in added]
-        ys = [g.position[1] for g in added]
         zs = [g.position[2] for g in added]
         hw = max(0.8, (max(xs) - min(xs)) * 0.5)
         hd = max(0.8, (max(zs) - min(zs)) * 0.5)
-        colliders.append(box_collider_cls((min(xs) + max(xs)) * 0.5, (min(zs) + max(zs)) * 0.5, hw, hd, "mesh-prop", (min(ys), max(ys))))
+        colliders.append(box_collider_cls((min(xs) + max(xs)) * 0.5, (min(zs) + max(zs)) * 0.5, hw, hd, "mesh-prop"))
 
 
 def build_scene_world(blueprint: SceneBlueprint, *, boss_preset: str | None = None):

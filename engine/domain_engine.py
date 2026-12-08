@@ -15,6 +15,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import numpy as np
+
 import scene_destruction
 import sound_fx
 
@@ -34,10 +36,6 @@ class DomainSpec:
     tint_rgb: tuple[int, int, int] = (30, 12, 48)
     burnout_seconds: float = 3.5
 
-    def __post_init__(self):
-        if type(self.tier) is not int or not 1 <= self.tier <= 6:
-            raise ValueError("domain tier must be an integer in 1..6")
-
 
 @dataclass
 class ActiveDomainInstance:
@@ -52,7 +50,6 @@ class ActiveDomainInstance:
     dust_fuel: float = 0.0       # Accumulated pulverized building dust (for Thermobaric Fuga!)
     fuga_detonated: bool = False
     tick_accum: float = 0.0
-    opened_at: float = 0.0
 
 
 @dataclass
@@ -178,19 +175,19 @@ class DomainManager:
         if game is not None and hasattr(game, "_set_message"):
             game._set_message(text)
 
-    def can_expand(self, actor, spec=None) -> bool:
+    def can_expand(self, actor) -> bool:
         if not actor.alive:
             return False
         if float(getattr(actor, "domain_burnout", 0.0)) > 0.0:
             return False
         if actor.identifier in self.active:
             return False
-        return spec is not None or get_actor_domain_spec(actor) is not None
+        return get_actor_domain_spec(actor) is not None
 
     def expand(self, game, owner, spec: DomainSpec | None = None, *, timing_edge: float = 0.0) -> ActiveDomainInstance | None:
         """Expand an actor's domain and immediately judge tier suppression or domain clash!"""
         spec = spec or get_actor_domain_spec(owner)
-        if spec is None or not self.can_expand(owner, spec):
+        if spec is None or not self.can_expand(owner):
             return None
 
         ax, az = owner.anchor
@@ -203,7 +200,6 @@ class DomainManager:
             remaining=spec.duration,
             barrier_hp=spec.barrier_hp,
             max_barrier_hp=spec.barrier_hp,
-            opened_at=float(getattr(game, "elapsed", 0.0)),
         )
 
         # Check against any existing hostile active domain!
@@ -212,11 +208,9 @@ class DomainManager:
         hostile_existing = [
             d for d in self.active.values()
             if boss_ai.are_factions_hostile(inst.faction, d.faction)
-            and math.hypot(inst.center[0] - d.center[0], inst.center[2] - d.center[2])
-            <= inst.spec.radius + d.spec.radius
         ]
         if hostile_existing:
-            rival = max(hostile_existing, key=lambda d: (d.spec.tier, d.spec.refinement))
+            rival = hostile_existing[0]
             tier_diff = spec.tier - rival.spec.tier
             # Rule 1 (Ghost Domain / Ontological Tier Domination): >=2 tiers higher instantly swallows rival!
             if tier_diff >= 2:
@@ -229,17 +223,15 @@ class DomainManager:
                 return None
 
             # Rule 2 (JJK / Peer-Tier Domain Clash): enter active tug-of-war!
-            if self.clash is not None:
-                return None  # Do not orphan an existing pair.
             inst.clashing = True
             rival.clashing = True
-            rival_owner = game.roster.actors.get(rival.owner_id) if hasattr(game, "roster") else None
-            for caster in (owner, rival_owner):
-                if caster is not None and hasattr(caster, "domain_clashed"):
-                    caster.domain_clashed = True
+            owner.domain_clashed = True
+            if game is not None and hasattr(game, "roster"):
+                rival_actor = game.roster.actors.get(rival.owner_id)
+                if rival_actor is not None:
+                    rival_actor.domain_clashed = True
             self.active[owner.identifier] = inst
             # Initial balance incorporates tier difference (+/-1) + refinement + 0.01s timing edge
-            timing_edge += max(-0.01, min(0.01, rival.opened_at - inst.opened_at))
             init_bal = max(-0.45, min(0.45, tier_diff * 0.22 + (spec.refinement - rival.spec.refinement) * 0.006 + timing_edge))
             self.clash = DomainClashState(
                 domain_a_owner=owner.identifier,
@@ -270,7 +262,6 @@ class DomainManager:
             other = self.active.get(other_id)
             if other is not None:
                 other.clashing = False
-                other.tick_accum = 0.65  # First full-power sure-hit at the next update.
             self.clash = None
         self._emit(game, reason)
 
@@ -343,7 +334,7 @@ class DomainManager:
 
         # 4) Execute Uncontested Sure-Hit Effects (while clashing, sure-hits cancel out!)
         for oid, dom in list(self.active.items()):
-            if oid not in self.active or dom.clashing:
+            if dom.clashing:
                 continue
             dom.tick_accum += dt
             if dom.tick_accum < 0.65:
@@ -354,17 +345,13 @@ class DomainManager:
                 continue
 
             # Environment shredding & Shrine Dust-Fuel accumulation (only when NOT clashing!)
-            shrine = dom.spec.domain_type == "open_barrier" and dom.spec.sure_hit_effect == "endless_slash"
-            if shrine and game is not None:
-                hits = scene_destruction.destroy(
-                    game, "shred", dom.center, dom.spec.radius,
-                    strength=1.35, deform_ground=False, buildings_only=True,
-                )
-                dom.dust_fuel = min(100.0, dom.dust_fuel + min(34.0, hits * 0.30))
+            if dom.spec.sure_hit_effect == "endless_slash" and game is not None:
+                hits = scene_destruction.destroy(game, "shred", dom.center, min(dom.spec.radius * 0.55, 14.0), strength=1.35)
+                dom.dust_fuel += 22.0 + min(30.0, hits * 0.15)
 
             # Apply Sure-Hit to all hostile actors inside radius
             for target in actors:
-                if target is owner or not target.alive or not getattr(target, "roster_visible", True):
+                if target is owner or not target.alive:
                     continue
                 if not boss_ai.are_factions_hostile(dom.faction, getattr(target, "faction", "hostile")):
                     continue
@@ -378,15 +365,12 @@ class DomainManager:
                     target.speed = max(0.55, target.speed * 0.96)
                 if hasattr(target, "apply_damage"):
                     target.apply_damage(dmg, poise_damage=dmg * 0.5)
-                elif hasattr(target, "apply_hp_damage"):
-                    target.apply_hp_damage(dmg)
                 else:
                     target.hp = max(0.0, target.hp - dmg)
-                self.notify_owner_damaged(game, target.identifier, dmg)
 
             # Canonical Chapter 259: Uncontested Open-Barrier Shrine + full Dust Fuel -> Thermobaric Fuga!
             if (
-                shrine
+                dom.spec.sure_hit_effect == "endless_slash"
                 and not dom.fuga_detonated
                 and dom.dust_fuel >= 100.0
             ):
@@ -394,33 +378,20 @@ class DomainManager:
                 if game is not None:
                     scene_destruction.queue_wave(game, "erase", dom.center, min(dom.spec.radius * 0.65, 18.0), strength=2.0, speed=30.0)
                 for target in actors:
-                    if target is owner or not target.alive or not getattr(target, "roster_visible", True):
+                    if target is owner or not target.alive:
                         continue
                     if not boss_ai.are_factions_hostile(dom.faction, getattr(target, "faction", "hostile")):
                         continue
                     dist = math.hypot(target.anchor[0] - dom.center[0], target.anchor[1] - dom.center[2])
                     if dist <= dom.spec.radius:
                         # Thermobaric Fuga obliterates unadapted Mahoraga & deals huge AoE damage!
-                        immune = "fire" in getattr(target, "adaptation_immune", ())
-                        if immune:
-                            continue
-                        burst = 360.0 if target.preset == "mahoraga" else 175.0
+                        burst = 360.0 if target.preset == "mahoraga" and "fire" not in target.adaptation_immune else 175.0
                         if hasattr(target, "apply_damage"):
                             target.apply_damage(burst, poise_damage=200.0)
-                        elif hasattr(target, "apply_hp_damage"):
-                            target.apply_hp_damage(burst)
                         else:
                             target.hp = max(0.0, target.hp - burst)
-                        self.notify_owner_damaged(game, target.identifier, burst)
                 sound_fx.play("fuga")
                 self._emit(game, f"灶·开 (THERMOBARIC FUGA)！{dom.spec.display_name} 引爆漫天建筑粉尘产生温压核爆！")
-
-    def hud_bar(self, width: int = 24) -> str:
-        if self.clash is None:
-            return ""
-        share = max(0.0, min(1.0, (self.clash.balance + 1.0) / 2.0))
-        left = round(width * share)
-        return "[" + "=" * left + "-" * (width - left) + "]"
 
     def hud_status(self) -> str:
         """Concise status string for WorldGame HUD."""
@@ -428,7 +399,7 @@ class DomainManager:
             da = self.active.get(self.clash.domain_a_owner)
             db = self.active.get(self.clash.domain_b_owner)
             if da and db:
-                pct = min(100, max(0, int((self.clash.balance + 1.0) * 50.0)))
+                pct = int((self.clash.balance + 1.0) * 50.0)
                 return f"DOMAIN CLASH [{da.spec.display_name} {pct}% | {100 - pct}% {db.spec.display_name}]"
         if self.active:
             dom = next(iter(self.active.values()))

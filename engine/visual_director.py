@@ -43,7 +43,7 @@ PROFILES = {
         "architecture",
         0.66,
         0.62,
-        0.94,
+        1.14,
         rim_rgb=(1.12, 1.12, 1.10),
     ),
     "structure": MaterialProfile(
