@@ -66,11 +66,20 @@ class GlyphBatchTest(unittest.TestCase):
         equal_copy = tuple(replace(entity) for entity in entities)
         self.assertIsNot(glyph_numba._prepare_scene(equal_copy), first)
 
-    def _assert_compact_matches_scalar(self, backend):
+    def _assert_compact_matches_scalar(self, backend, *, strip_bones=False):
         scene = vector_scene.SemanticMagicCasterAquarium(
             160, 80, random.Random(41), 2.1
         )
         poses = scene._semantic_poses(1.25)
+        if strip_bones:
+            poses = {
+                identifier: {
+                    key: value
+                    for key, value in pose.items()
+                    if key != "bones"
+                }
+                for identifier, pose in poses.items()
+            }
         options = {
             "cell_aspect": scene.aspect,
             "ambient": 0.76,
@@ -131,6 +140,9 @@ class GlyphBatchTest(unittest.TestCase):
 
     def test_numpy_fallback_matches_scalar_magic_scene(self):
         self._assert_compact_matches_scalar("numpy")
+
+    def test_compiled_rest_pose_matches_scalar_without_pose_bones(self):
+        self._assert_compact_matches_scalar("compiled", strip_bones=True)
 
 
 if __name__ == "__main__":

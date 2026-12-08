@@ -60,6 +60,9 @@ default import path.
 - Replaced the prepared-glyph `lru_cache`'s recursive entity-tree hash with a
   bounded identity-keyed cache. Static geometry is prepared once while poses,
   skeletal animation and camera transforms remain per-frame.
+- Reused immutable rest-joint locations for entities whose poses contain no bone
+  rotations. Animated or partially posed skeletons still rebuild the complete
+  chain, while static skeletons no longer allocate and recompute it every frame.
 - Added an ordered batch write path for authored glyph layers. It preserves the
   depth/alpha/multi-layer stack contract with one Python dispatch per visible
   batch instead of one call per cell.
@@ -148,6 +151,20 @@ from 8.773 ms to 6.247 ms and P95 from 10.356 ms to 7.518 ms, improvements of
 28.8% and 27.4%. This path includes environment painting, posed entities,
 Numba projection, authored layer composition and scene-specific overlays.
 
+Static multi-entity projection was measured at the same `254x70` canvas with
+poses and source geometry held constant. Scaling remained approximately linear
+as source glyphs doubled from 7,282 to 116,512. Three alternating 80-frame runs
+at 32 entities produced:
+
+| Measurement | Before | Candidate | Change |
+|---|---:|---:|---:|
+| 116,512 glyph compact projection median | 11.035 ms | 7.118 ms | 35.5% faster |
+| 116,512 glyph compact projection P95 | 12.755 ms | 8.047 ms | 36.9% lower |
+
+This workload measures compact projection only, not the final Windows paint.
+The compiled-vs-scalar parity test also covers a pose with no bone entries, so
+the rest-joint fast path cannot silently remove requested animation.
+
 The optional GPU-only environment selected `backend=gpu` through `auto` and
 completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working
 fallback, but remains slower than the Numba raster on this machine because each
@@ -196,7 +213,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `218 passed, 19 skipped, 71 subtests passed`; GPU vector 10/10; GPU
+Results: `219 passed, 19 skipped, 71 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 A detached worktree containing only the committed tree, without the local

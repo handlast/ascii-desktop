@@ -398,7 +398,7 @@ def render_cells(
         chars,
         radii,
     ) = _prepare_scene(entities)
-    bone_joints = np.zeros_like(bone_rests)
+    bone_joints = np.array(bone_rests, copy=True)
     bone_rotations = np.repeat(
         np.eye(3, dtype="f8")[None, :, :],
         len(bone_rests),
@@ -418,14 +418,16 @@ def render_cells(
         rotations[entity_index] = glyph_vectors.rotation_matrix(
             pose.get("rotation", (0.0, 0.0, 0.0))
         )
-        bone_poses, _rest_joints = glyph_vectors._prepare_bones(
-            entity.bones,
-            pose.get("bones", {}),
-        )
-        for bone_index, bone in enumerate(entity.bones):
-            joint, rotation = bone_poses[bone.identifier]
-            bone_joints[bone_offset + bone_index] = joint
-            bone_rotations[bone_offset + bone_index] = rotation
+        posed_bones = pose.get("bones", {})
+        if posed_bones:
+            bone_poses, _rest_joints = glyph_vectors._prepare_bones(
+                entity.bones,
+                posed_bones,
+            )
+            for bone_index, bone in enumerate(entity.bones):
+                joint, rotation = bone_poses[bone.identifier]
+                bone_joints[bone_offset + bone_index] = joint
+                bone_rotations[bone_offset + bone_index] = rotation
         bone_offset += len(entity.bones)
 
     if camera is None:
