@@ -36,6 +36,26 @@ class VisualDirectorTest(unittest.TestCase):
                     expected,
                 )
 
+    def test_multilingual_agent_part_names_are_classified(self):
+        cases = {
+            "龙鳞护甲": "armor",
+            "森林树冠": "vegetation",
+            "港口水面": "water",
+            "石质地面": "terrain",
+            "魔法传送法阵": "effect",
+            "塔楼窗户": "accent",
+            "神殿基座": "architecture",
+            "桥边栏杆": "structure",
+            "雾狼生物": "creature",
+            "未知几何": "unknown",
+        }
+        for part, expected in cases.items():
+            with self.subTest(part=part):
+                self.assertEqual(
+                    visual_director.classify_material(part),
+                    expected,
+                )
+
     def test_unknown_materials_keep_opaque_safe_defaults(self):
         profile = visual_director.material_profile("unexpected-thing")
         self.assertTrue(profile.occludes)
@@ -79,17 +99,28 @@ class VisualDirectorTest(unittest.TestCase):
             SimpleNamespace(
                 kind="character/elf-mage",
                 material="silver hair and indigo cloth",
+                name="",
+                description="",
                 glyphs=(SimpleNamespace(part="torso"),),
             ),
             SimpleNamespace(
                 kind="magic/grand-circle",
                 material="blue runes",
+                name="",
+                description="",
                 glyphs=(SimpleNamespace(part="radial-spokes"),),
+            ),
+            SimpleNamespace(
+                kind="generated",
+                material="",
+                name="可见角色",
+                description="森林中的精灵人物",
+                glyphs=(SimpleNamespace(part="torso"),),
             ),
         )
         report = visual_director.audit_entities(entities)
         self.assertEqual(report["unknown"], 0)
-        self.assertEqual(report["categories"], {"creature": 1, "effect": 1})
+        self.assertEqual(report["categories"], {"creature": 2, "effect": 1})
 
     def test_effects_and_thin_structure_do_not_block_backgrounds(self):
         for part in ("magic-portal", "bridge-rail", "torch-lamp"):

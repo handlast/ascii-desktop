@@ -476,10 +476,7 @@ class CoverageRasterizer:
 
     @staticmethod
     def _glyph_arrays(entity):
-        material_context = (
-            f"{getattr(entity, 'kind', '')} "
-            f"{getattr(entity, 'material', '')}"
-        )
+        material_context = visual_director.entity_context(entity)
         positions = np.asarray(
             [glyph.position for glyph in entity.glyphs],
             dtype=np.float32,

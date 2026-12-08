@@ -25,12 +25,14 @@ report = visual_director.audit_entities(entities)
 assert report["unknown"] == 0
 ```
 
-`audit_entities()` also uses each entity's `kind` and `material` as context.
-This resolves agent-authored anatomy such as `torso`, `face`, `leg-left` or
-`boot-right` on a character entity, and unnamed geometry on a `magic/*` entity,
-without requiring scene-specific prefixes. After explicit armor, effect,
-structure, environment and accent rules have run, remaining character parts
-safely inherit creature material instead of falling back to unknown.
+`audit_entities()` also uses each entity's `kind`, `material`, `name` and
+`description` as context. This resolves agent-authored anatomy such as `torso`,
+`face`, `leg-left` or `boot-right` on a character entity, unnamed geometry on a
+`magic/*` entity, and descriptive metadata for otherwise generic parts. Common
+Chinese semantic names are recognized too, including `森林树冠`, `石质地面`,
+`魔法法阵` and `护甲`. After explicit armor, effect, structure, environment and
+accent rules have run, remaining character parts safely inherit creature
+material instead of falling back to unknown.
 
 ## 2. Inherit shared visual rules
 

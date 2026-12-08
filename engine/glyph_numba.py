@@ -306,7 +306,7 @@ def _build_scene_arrays(entities):
     bone_rests = []
     next_glyph = 0
     for entity_index, entity in enumerate(entities):
-        material_context = f"{entity.kind} {entity.material}"
+        material_context = visual_director.entity_context(entity)
         bone_offset = len(bone_rests)
         bone_index = {
             bone.identifier: bone_offset + index

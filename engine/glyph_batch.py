@@ -40,7 +40,7 @@ class GlyphCellBatch:
 @lru_cache(maxsize=128)
 def _prepare_entity(entity):
     glyphs = entity.glyphs
-    material_context = f"{entity.kind} {entity.material}"
+    material_context = visual_director.entity_context(entity)
     positions = np.asarray(
         [glyph.position for glyph in glyphs],
         dtype="f8",

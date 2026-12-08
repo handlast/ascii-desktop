@@ -122,6 +122,18 @@ _BODY_PARTS = {
     "mantle",
     "robe",
     "cloth",
+    "身体",
+    "躯干",
+    "胸甲",
+    "骨盆",
+    "头",
+    "脸",
+    "头发",
+    "颈",
+    "腰",
+    "裙",
+    "披风",
+    "长袍",
 }
 _LIMB_PARTS = {
     "arm",
@@ -140,6 +152,22 @@ _LIMB_PARTS = {
     "ear",
     "finger",
     "thumb",
+    "手臂",
+    "前臂",
+    "肩",
+    "拳",
+    "手",
+    "腿",
+    "大腿",
+    "小腿",
+    "脚",
+    "靴",
+    "鞋",
+    "翼",
+    "翅膀",
+    "尾",
+    "耳",
+    "指",
 }
 _VEGETATION_TOKENS = {
     "tree",
@@ -152,6 +180,15 @@ _VEGETATION_TOKENS = {
     "flower",
     "bush",
     "moss",
+    "树",
+    "叶",
+    "冠",
+    "草",
+    "森林",
+    "花",
+    "藤",
+    "灌木",
+    "苔",
 }
 _ARCHITECTURE_TOKENS = {
     "building",
@@ -171,6 +208,24 @@ _ARCHITECTURE_TOKENS = {
     "pedestal",
     "monument",
     "shrine",
+    "建筑",
+    "墙",
+    "屋顶",
+    "塔楼",
+    "房屋",
+    "船",
+    "桥",
+    "柱",
+    "窗",
+    "门",
+    "平台",
+    "广场",
+    "祭坛",
+    "遗迹",
+    "神殿",
+    "城门",
+    "基座",
+    "纪念碑",
 }
 _CREATURE_TOKENS = {
     "monster",
@@ -192,6 +247,18 @@ _CREATURE_TOKENS = {
     "deer",
     "beast",
     "animal",
+    "怪物",
+    "敌人",
+    "玩家",
+    "角色",
+    "人物",
+    "龙",
+    "狼",
+    "鸟",
+    "鱼",
+    "鲸",
+    "兽",
+    "生物",
 }
 _EFFECT_TOKENS = {
     "core",
@@ -214,6 +281,24 @@ _EFFECT_TOKENS = {
     "ring",
     "comet",
     "diamond",
+    "魔法",
+    "法术",
+    "火焰",
+    "光效",
+    "发光",
+    "辉光",
+    "粒子",
+    "符文",
+    "传送",
+    "法阵",
+    "能量",
+    "战斗",
+    "冲击",
+    "斩击",
+    "光球",
+    "星",
+    "环",
+    "彗星",
 }
 _STRUCTURE_TOKENS = {
     "rail",
@@ -226,8 +311,18 @@ _STRUCTURE_TOKENS = {
     "blade",
     "staff",
     "ridge",
+    "栏杆",
+    "缆",
+    "绳索",
+    "天线",
+    "角",
+    "尖刺",
+    "刀刃",
+    "剑",
+    "长杖",
 }
-_ACCENT_TOKENS = {"eye", "lamp", "lantern", "window", "door"}
+_ARMOR_TOKENS = {"armor", "plate", "shield", "盔甲", "护甲", "装甲", "护盾", "甲胄"}
+_ACCENT_TOKENS = {"eye", "lamp", "lantern", "window", "door", "眼", "灯", "窗", "门"}
 _CHARACTER_CONTEXT = {
     "character",
     "creature",
@@ -242,12 +337,89 @@ _CHARACTER_CONTEXT = {
     "enemy",
     "monster",
     "animal",
+    "角色",
+    "人物",
+    "人类",
+    "法师",
+    "战士",
+    "敌人",
+    "怪物",
+    "动物",
 }
-_MAGIC_CONTEXT = {"magic", "spell", "effect", "rune", "seal", "portal"}
-_BUILDING_CONTEXT = {"building", "architecture", "tower", "house", "ship"}
-_PLANT_CONTEXT = {"plant", "tree", "vegetation", "flower"}
-_MACHINE_CONTEXT = {"machine", "mechanical", "vehicle", "robot", "mech"}
-_ARTIFACT_CONTEXT = {"artifact", "relic", "prop", "tool"}
+_MAGIC_CONTEXT = {
+    "magic",
+    "spell",
+    "effect",
+    "rune",
+    "seal",
+    "portal",
+    "魔法",
+    "法术",
+    "特效",
+    "符文",
+    "法阵",
+    "传送",
+}
+_BUILDING_CONTEXT = {
+    "building",
+    "architecture",
+    "tower",
+    "house",
+    "ship",
+    "建筑",
+    "塔楼",
+    "房屋",
+    "船只",
+}
+_PLANT_CONTEXT = {
+    "plant",
+    "tree",
+    "vegetation",
+    "flower",
+    "植物",
+    "树木",
+    "花草",
+}
+_MACHINE_CONTEXT = {
+    "machine",
+    "mechanical",
+    "vehicle",
+    "robot",
+    "mech",
+    "机械",
+    "车辆",
+    "机器人",
+}
+_ARTIFACT_CONTEXT = {
+    "artifact",
+    "relic",
+    "prop",
+    "tool",
+    "道具",
+    "遗物",
+    "工具",
+    "武器",
+}
+
+
+def _matches(source, tokens, markers):
+    return bool(tokens & markers) or any(
+        not marker.isascii() and marker in source
+        for marker in markers
+    )
+
+
+def entity_context(entity) -> str:
+    return " ".join(
+        value
+        for value in (
+            getattr(entity, "kind", ""),
+            getattr(entity, "material", ""),
+            getattr(entity, "name", ""),
+            getattr(entity, "description", ""),
+        )
+        if value
+    )
 
 
 @lru_cache(maxsize=256)
@@ -260,41 +432,76 @@ def classify_material(part: str, context: str = "") -> str:
     )
     if not name:
         return "unknown"
-    if "armor" in tokens or "plate" in tokens or "shield" in tokens:
+    if _matches(name, tokens, _ARMOR_TOKENS):
         return "armor"
-    if name == "ground" or tokens & {"terrain", "land", "floor", "soil", "rock", "cliff"}:
+    if name == "ground" or _matches(
+        name,
+        tokens,
+        {
+            "terrain",
+            "land",
+            "floor",
+            "soil",
+            "rock",
+            "cliff",
+            "地面",
+            "土地",
+            "地板",
+            "地砖",
+            "岩石",
+            "岩壁",
+            "悬崖",
+            "沙地",
+        },
+    ):
         return "terrain"
-    if tokens & {"water", "river", "lake", "ocean", "sea", "wave"}:
+    if _matches(
+        name,
+        tokens,
+        {
+            "water",
+            "river",
+            "lake",
+            "ocean",
+            "sea",
+            "wave",
+            "水面",
+            "河流",
+            "湖",
+            "海",
+            "波浪",
+        },
+    ):
         return "water"
-    if tokens & _EFFECT_TOKENS:
+    if _matches(name, tokens, _EFFECT_TOKENS):
         return "effect"
-    if tokens & _ACCENT_TOKENS:
+    if _matches(name, tokens, _ACCENT_TOKENS):
         return "accent"
-    if "boss" in tokens:
-        if tokens & _BODY_PARTS:
+    if "boss" in tokens or "首领" in name or "头目" in name:
+        if _matches(name, tokens, _BODY_PARTS):
             return "boss-body"
-        if tokens & _LIMB_PARTS:
+        if _matches(name, tokens, _LIMB_PARTS):
             return "boss-limb"
         return "boss-body"
-    if tokens & _CREATURE_TOKENS:
+    if _matches(name, tokens, _CREATURE_TOKENS):
         return "creature"
-    if tokens & _STRUCTURE_TOKENS:
+    if _matches(name, tokens, _STRUCTURE_TOKENS):
         return "structure"
-    if tokens & _VEGETATION_TOKENS:
+    if _matches(name, tokens, _VEGETATION_TOKENS):
         return "vegetation"
-    if tokens & _ARCHITECTURE_TOKENS:
+    if _matches(name, tokens, _ARCHITECTURE_TOKENS):
         return "architecture"
-    if context_tokens & _CHARACTER_CONTEXT:
+    if _matches(str(context).lower(), context_tokens, _CHARACTER_CONTEXT):
         return "creature"
-    if context_tokens & _MAGIC_CONTEXT:
+    if _matches(str(context).lower(), context_tokens, _MAGIC_CONTEXT):
         return "effect"
-    if context_tokens & _BUILDING_CONTEXT:
+    if _matches(str(context).lower(), context_tokens, _BUILDING_CONTEXT):
         return "architecture"
-    if context_tokens & _PLANT_CONTEXT:
+    if _matches(str(context).lower(), context_tokens, _PLANT_CONTEXT):
         return "vegetation"
-    if context_tokens & _MACHINE_CONTEXT:
+    if _matches(str(context).lower(), context_tokens, _MACHINE_CONTEXT):
         return "structure"
-    if context_tokens & _ARTIFACT_CONTEXT:
+    if _matches(str(context).lower(), context_tokens, _ARTIFACT_CONTEXT):
         return "structure"
     return "unknown"
 
@@ -364,7 +571,7 @@ def audit_entities(entities) -> dict:
     """Audit a mixed scene using each entity's kind and material as context."""
     counts = Counter()
     for entity in entities:
-        context = f"{entity.kind} {entity.material}"
+        context = entity_context(entity)
         counts.update(
             classify_material(glyph.part, context)
             for glyph in entity.glyphs

@@ -570,7 +570,7 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
 
     for entity in entities:
         identifier = entity.identifier
-        material_context = f"{entity.kind} {entity.material}"
+        material_context = visual_director.entity_context(entity)
         pose = poses[identifier]
         ax, ay, az = _vector(pose.get("anchor", (columns / 2, rows / 2, 0.0)))
         rotation = rotation_matrix(pose.get("rotation", (0.0, 0.0, 0.0)))

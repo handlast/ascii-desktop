@@ -789,7 +789,7 @@ class GpuVectorEngine:
         source_glyphs = 0
         next_component = 1.0
         for entity_index, entity in enumerate(entities):
-            material_context = f"{entity.kind} {entity.material}"
+            material_context = visual_director.entity_context(entity)
             radius = 0 if self.coverage == "detail" else entity.splat_radius
             splats = tuple(
                 (x, y, 0.01 * (abs(x) + abs(y)))
