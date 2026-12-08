@@ -106,7 +106,7 @@ def validate_roster(document, *, seed=None):
             raise ValueError(f"duplicate spawn id: {identifier}")
         identifiers.add(identifier)
         preset = spawn.get("preset", "custom")
-        if preset not in (*PRESETS, "custom"):
+        if preset not in (*PRESETS, "custom", "mesh"):
             raise ValueError(f"unknown spawn preset: {preset!r}")
         anchor = spawn.get("anchor")
         if (
@@ -127,6 +127,10 @@ def validate_roster(document, *, seed=None):
             import semantic_plan
 
             semantic_plan.validate_plan(plan)
+        elif preset == "mesh":
+            mesh_path = spawn.get("mesh_path")
+            if not isinstance(mesh_path, str) or not mesh_path.strip():
+                raise ValueError("mesh spawns require a non-empty mesh_path")
     command = document.get("command")
     if command is not None:
         if not isinstance(command, dict):
@@ -176,6 +180,8 @@ def basic_spawn(
     speed=1.0,
     size=1.0,
     identifier=None,
+    faction="hostile",
+    ai_archetype="auto",
 ):
     if preset not in PRESETS:
         raise ValueError(f"unknown preset: {preset!r}")
@@ -194,6 +200,37 @@ def basic_spawn(
         "preset": preset,
         "anchor": [round(float(anchor[0]), 3), round(float(anchor[1]), 3)],
         "hp": float(default_hp if hp is None else hp),
+        "speed": float(speed),
+        "size": float(size),
+        "builtin": False,
+        "faction": str(faction),
+        "ai_archetype": str(ai_archetype),
+    }
+
+
+def mesh_spawn(
+    mesh_path,
+    *,
+    anchor,
+    hp=1400.0,
+    speed=1.0,
+    size=1.0,
+    sample_count=8000,
+    target_height=18.0,
+    identifier=None,
+):
+    path_str = str(mesh_path).strip()
+    if not path_str:
+        raise ValueError("mesh_path must be a non-empty path")
+    stem = Path(path_str).stem or "model"
+    return {
+        "id": identifier or f"mesh-{stem}-{uuid.uuid4().hex[:10]}",
+        "preset": "mesh",
+        "mesh_path": path_str,
+        "sample_count": int(sample_count),
+        "target_height": float(target_height),
+        "anchor": [round(float(anchor[0]), 3), round(float(anchor[1]), 3)],
+        "hp": float(hp),
         "speed": float(speed),
         "size": float(size),
         "builtin": False,

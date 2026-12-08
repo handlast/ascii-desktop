@@ -140,6 +140,15 @@ class MonsterActor:
     part_damage: dict[str, float] = field(default_factory=dict)
     magic_absorbed_total: float = 0.0
     severed_drop: dict[str, float] = field(default_factory=dict)
+    faction: str = "hostile"
+    ai_archetype: str = "auto"
+    aggro_table: dict[str, float] = field(default_factory=dict)
+    ai_target_id: str = ""
+    ai_cooldown: float = 0.0
+    ai_telegraph: float = 0.0
+    ai_pending_skill: str = ""
+    ai_cast_count: int = 0
+    knockback_vel: list[float] = field(default_factory=lambda: [0.0, 0.0])
 
     @property
     def alive(self):
@@ -1179,87 +1188,183 @@ def _make_boss_actor(builder, start, base, x, z, preset, identifier, hp, poise, 
     )
 
 
+def _shade_hex(hex_color: str, factor: float) -> str:
+    h = hex_color.lstrip("#")
+    r = min(255, max(0, int(int(h[0:2], 16) * factor)))
+    g = min(255, max(0, int(int(h[2:4], 16) * factor)))
+    b = min(255, max(0, int(int(h[4:6], 16) * factor)))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _add_lofted_tube(builder, parts, p0, p1, r0, r1, part, base_color, *, slices=14, rings=18, ridge_power=1.0, aspect_z=0.72, chars=("▓", "▒", "#")):
+    """Sculpt an anatomical, tapered, directionally-shaded 3D limb/torso between p0 and p1."""
+    dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    ax_len = max(1e-4, math.sqrt(dx * dx + dy * dy + dz * dz))
+    ux, uy, uz = dx / ax_len, dy / ax_len, dz / ax_len
+    # Orthonormal basis perpendicular to bone axis
+    ref = (0.0, 0.0, 1.0) if abs(uz) < 0.9 else (1.0, 0.0, 0.0)
+    rx, ry, rz = uy * ref[2] - uz * ref[1], uz * ref[0] - ux * ref[2], ux * ref[1] - uy * ref[0]
+    rl = max(1e-4, math.sqrt(rx * rx + ry * ry + rz * rz))
+    rx, ry, rz = rx / rl, ry / rl, rz / rl
+    bx, by, bz = uy * rz - uz * ry, uz * rx - ux * rz, ux * ry - uy * rx
+
+    for s in range(slices):
+        t = s / max(1, slices - 1)
+        cx, cy, cz = p0[0] + dx * t, p0[1] + dy * t, p0[2] + dz * t
+        r = r0 + (r1 - r0) * (t ** ridge_power)
+        for i in range(rings):
+            a = math.tau * i / rings
+            ca, sa = math.cos(a), math.sin(a) * aspect_z
+            nx, ny, nz = rx * ca + bx * sa, ry * ca + by * sa, rz * ca + bz * sa
+            nl = max(1e-4, math.sqrt(nx * nx + ny * ny + nz * nz))
+            nx, ny, nz = nx / nl, ny / nl, nz / nl
+            # Dramatic top-front directional rim lighting + deep underside shadow
+            lit = 0.62 + 0.32 * max(-0.4, ny * 0.6 + nz * 0.7)
+            col = _shade_hex(base_color, lit)
+            ch = chars[0] if lit > 0.78 else (chars[1] if lit > 0.56 else chars[2])
+            _add_glyph(builder, parts, (cx + nx * r, cy + ny * r, cz + nz * r), (nx, ny, nz), ch, col, part)
+
+
+def _add_blade_arc(builder, parts, p0, p1, width_base, width_tip, part, edge_color, core_color, *, steps=28):
+    """Sculpt a sharp, wide, double-edged greatsword / energy blade with fuller & glowing edge."""
+    dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    for st in range(steps):
+        t = st / max(1, steps - 1)
+        taper = (1.0 - t) * width_base + t * width_tip * (1.0 - 0.85 * (t ** 3))
+        cx, cy, cz = p0[0] + dx * t, p0[1] + dy * t, p0[2] + dz * t
+        for w in (-1.0, -0.5, 0.0, 0.5, 1.0):
+            off = w * taper
+            is_edge = abs(w) > 0.8
+            _add_glyph(
+                builder, parts,
+                (cx + off * 0.7, cy + off * 0.25, cz + off * 0.45),
+                (0.0, 0.4, 0.9),
+                "/" if is_edge else "|",
+                edge_color if is_edge else core_color,
+                part,
+            )
+
+
+def _add_feathered_wing(builder, parts, shoulder, side, span, height, arch_y, part, primary_col, tip_col):
+    """Sculpt a sharp, multi-layered angelic/demonic wing with primary & secondary flight feathers."""
+    sx, sy, sz = shoulder
+    # Leading edge bone arch
+    for st in range(26):
+        t = st / 25.0
+        bx = sx + side * (t * span)
+        by = sy + math.sin(t * math.pi * 0.82) * arch_y - (t ** 2.2) * (height * 0.25)
+        bz = sz - t * 2.2
+        _add_glyph(builder, parts, (bx, by, bz), (0, 0, 1), "=" if t < 0.5 else "/", tip_col, part)
+        # Hanging sharp primary flight feathers from the wing arch
+        feather_len = (1.0 - 0.45 * t) * height * (0.55 + 0.55 * math.sin(t * math.pi))
+        f_steps = max(4, int(feather_len * 2.2))
+        for fs in range(1, f_steps):
+            ft = fs / f_steps
+            fx = bx + side * (ft * 0.8)
+            fy = by - ft * feather_len
+            fz = bz - ft * 0.5
+            col = _shade_hex(primary_col, 1.05 - 0.45 * ft) if ft < 0.75 else tip_col
+            _add_glyph(builder, parts, (fx, fy, fz), (0, 0, 1), "/" if side < 0 else "\\", col, part)
+
+
 def add_mahoraga(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="mahoraga"):
+    """Anatomical dark-fantasy Divine General Mahoraga: V-taper muscular frame, sweeping twin head-wings, jagged Extermination Blade & Dharmachakra."""
     start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
-    specs = [
-        (0.0, 8.8, 0.0, 3.2, 4.8, 2.4, "mahoraga-torso", "▓", "#e8eef7", 8, 24),
-        (0.0, 14.3, 0.2, 1.35, 1.45, 1.3, "mahoraga-head", "◆", "#f5f8ff", 5, 16),
-    ]
-    for s, t in ((-1.0, "left"), (1.0, "right")):
-        specs += [
-            (s * 2.2, 14.8, -0.3, 1.8, 0.45, 0.55, f"mahoraga-wing-{t}", "/", "#dce7f7", 3, 10),
-            (s * 3.8, 10.6, 0.2, 1.3, 2.6, 1.2, f"mahoraga-arm-{t}", "▒", "#dfe7f2", 5, 14),
-            (s * 1.6, 2.8, 0.0, 1.25, 3.1, 1.25, f"mahoraga-leg-{t}", "▓", "#cfd9e8", 5, 14),
-        ]
-    _add_ellipsoids(builder, parts, x, base, z, specs)
-    for st in range(14):
-        r = st / 13.0
-        _add_glyph(builder, parts, (x + 4.4 + r * 2.8, base + 7.2 - r * 3.2, z + 1.4 + r * 1.8), (0, 1, 0), "|" if st % 2 == 0 else "/", "#ffe99e", "mahoraga-blade")
-    for i in range(32):
-        a = math.tau * i / 32.0
-        _add_glyph(builder, parts, (x + 3.1 * math.cos(a), base + 17.6, z - 0.8 + 3.1 * math.sin(a)), (0, 1, 0), "O" if i % 4 == 0 else "=", "#ffd86b", "mahoraga-wheel")
+    # 1) Aggressive V-taper torso, narrow armored waist & muscular thighs/shins
+    _add_lofted_tube(builder, parts, (x, base + 7.2, z), (x, base + 14.0, z + 0.3), 1.75, 3.6, "mahoraga-torso", "#d8e2f0", slices=16, rings=26, ridge_power=0.85)
+    _add_lofted_tube(builder, parts, (x, base + 5.6, z), (x, base + 7.4, z), 2.1, 1.7, "mahoraga-pelvis", "#272e3d", slices=6, rings=20)
+    # Gauntlet head with dark visor & four sweeping angular cheek-wings
+    _add_lofted_tube(builder, parts, (x, base + 14.0, z + 0.4), (x, base + 16.4, z + 0.5), 1.05, 0.85, "mahoraga-head", "#e6eef9", slices=8, rings=18)
+    for side, tag in ((-1.0, "left"), (1.0, "right")):
+        # Sweeping sharp facial wing-fins (2 tiers)
+        _add_blade_arc(builder, parts, (x + side * 0.9, base + 15.2, z + 0.3), (x + side * 4.2, base + 16.6, z - 1.0), 0.55, 0.08, f"mahoraga-wing-{tag}", "#ffffff", "#b8c7de", steps=14)
+        _add_blade_arc(builder, parts, (x + side * 0.9, base + 14.6, z + 0.3), (x + side * 3.5, base + 14.9, z - 0.8), 0.45, 0.06, f"mahoraga-wing-{tag}", "#e6f0ff", "#98abc7", steps=12)
+        # Broad angular deltoid -> muscular forearm
+        _add_lofted_tube(builder, parts, (x + side * 3.5, base + 13.6, z + 0.2), (x + side * 4.8, base + 9.8, z + 0.5), 1.45, 0.95, f"mahoraga-arm-{tag}", "#cdd9eb", slices=10, rings=16)
+        _add_lofted_tube(builder, parts, (x + side * 4.8, base + 9.8, z + 0.5), (x + side * 5.2, base + 6.4, z + 1.4), 1.05, 0.78, f"mahoraga-arm-{tag}", "#dfe8f5", slices=10, rings=16)
+        # Athletic planted stance legs
+        _add_lofted_tube(builder, parts, (x + side * 1.5, base + 5.8, z), (x + side * 2.1, base + 2.6, z + 0.3), 1.25, 0.85, f"mahoraga-leg-{tag}", "#2e3647", slices=9, rings=16)
+        _add_lofted_tube(builder, parts, (x + side * 2.1, base + 2.6, z + 0.3), (x + side * 2.3, base - 0.2, z + 0.6), 0.85, 0.65, f"mahoraga-leg-{tag}", "#b4c2d6", slices=9, rings=14)
+    # Tattered dark-indigo battle waist-cloth billowing behind
+    _add_blade_arc(builder, parts, (x, base + 6.2, z - 0.8), (x - 1.5, base + 1.2, z - 2.6), 1.8, 2.4, "mahoraga-cloth", "#4a556e", "#1e2433", steps=14)
+
+    # 2) Massive curved Sword of Extermination extending from right forearm
+    _add_blade_arc(builder, parts, (x + 5.2, base + 6.8, z + 1.4), (x + 10.6, base + 1.8, z + 3.2), 0.75, 0.15, "mahoraga-blade", "#fff5c0", "#ffd15c", steps=30)
+
+    # 3) Tilted, sculpted Golden Eight-Handled Dharmachakra Wheel floating behind crown
+    wy, wz = base + 18.6, z - 1.2
+    for r in (3.0, 3.35):
+        for i in range(64):
+            a = math.tau * i / 64.0
+            _add_glyph(builder, parts, (x + r * math.cos(a), wy + 0.85 * math.sin(a), wz + r * math.sin(a) * 0.75), (0, 1, 0), "O" if i % 8 == 0 else "=", "#ffd86b", "mahoraga-wheel")
     for sp in range(8):
         a = math.tau * sp / 8.0
-        for st in (0.35, 0.7, 1.15):
-            _add_glyph(builder, parts, (x + 3.1 * st * math.cos(a), base + 17.6, z - 0.8 + 3.1 * st * math.sin(a)), (0, 1, 0), "*" if st > 1 else "+", "#ffea96", "mahoraga-wheel")
+        for st in (0.3, 0.65, 1.0, 1.28):
+            _add_glyph(builder, parts, (x + 3.35 * st * math.cos(a), wy + 0.85 * st * math.sin(a), wz + 3.35 * st * math.sin(a) * 0.75), (0, 1, 0), "@" if st > 1.15 else "+", "#fff0a8", "mahoraga-wheel")
     return _make_boss_actor(builder, start, base, x, z, "mahoraga", identifier, 1200.0, 420.0, 1.25, 9.0, (1.0, 0.0), 3.2, parts)
 
 
 def add_sukuna_vessel(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="sukuna-vessel"):
+    """Anatomical King of Curses (Ryomen Sukuna): flared hakama/kimono, 4 sharp arms, cursed markings & crimson aura."""
     start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
-    specs = [
-        (0.0, 7.6, 0.0, 2.5, 4.0, 2.0, "sukuna-torso", "▓", "#f0cfd2", 7, 22),
-        (0.0, 3.2, 0.0, 3.1, 3.0, 2.5, "sukuna-kimono", "#", "#2b1620", 6, 22),
-        (0.0, 12.6, 0.2, 1.25, 1.35, 1.25, "sukuna-head", "@", "#ff7582", 5, 16),
-    ]
-    for s, t in ((-1.0, "left"), (1.0, "right")):
-        specs += [
-            (s * 3.2, 9.6, 0.3, 1.0, 2.2, 1.0, f"sukuna-upper-arm-{t}", "=", "#ff5a67", 4, 12),
-            (s * 2.5, 6.8, 1.2, 0.9, 1.8, 0.9, f"sukuna-lower-arm-{t}", "-", "#e04856", 4, 12),
-        ]
-    _add_ellipsoids(builder, parts, x, base, z, specs)
-    for i in range(24):
-        a = math.tau * i / 24.0
-        _add_glyph(builder, parts, (x + 4.0 * math.cos(a), base + 10.2 + 0.5 * math.sin(a * 3), z + 4.0 * math.sin(a)), (0, 1, 0), "*" if i % 3 == 0 else "·", "#ff3b4e", "sukuna-aura")
+    _add_lofted_tube(builder, parts, (x, base + 6.4, z), (x, base + 12.2, z + 0.2), 1.45, 2.8, "sukuna-torso", "#e8c4c8", slices=14, rings=24)
+    _add_lofted_tube(builder, parts, (x, base + 0.2, z), (x, base + 6.6, z), 3.6, 1.6, "sukuna-kimono", "#24111a", slices=14, rings=26, chars=("#", "▓", ":"))
+    _add_lofted_tube(builder, parts, (x, base + 12.2, z + 0.2), (x, base + 14.3, z + 0.3), 0.95, 0.82, "sukuna-head", "#f2cfd4", slices=8, rings=18)
+    # Glowing crimson eyes + spiky hair silhouette
+    for sx in (-0.35, 0.35):
+        _add_glyph(builder, parts, (x + sx, base + 13.4, z + 1.15), (0, 0, 1), "@", "#ff2a3c", "sukuna-head")
+    for side, tag in ((-1.0, "left"), (1.0, "right")):
+        _add_lofted_tube(builder, parts, (x + side * 2.7, base + 11.8, z + 0.1), (x + side * 4.5, base + 8.6, z + 0.8), 0.95, 0.65, f"sukuna-upper-arm-{tag}", "#e6b8be", slices=10, rings=14)
+        _add_lofted_tube(builder, parts, (x + side * 2.1, base + 9.2, z + 0.4), (x + side * 3.4, base + 6.4, z + 1.6), 0.85, 0.58, f"sukuna-lower-arm-{tag}", "#d99ea6", slices=9, rings=14)
+    for i in range(56):
+        a = math.tau * i / 56.0
+        _add_glyph(builder, parts, (x + 4.4 * math.cos(a), base + 9.5 + 1.4 * math.sin(a * 3), z + 4.4 * math.sin(a)), (0, 1, 0), "/" if i % 4 == 0 else "*", "#ff2a3c", "sukuna-aura")
     return _make_boss_actor(builder, start, base, x, z, "sukuna_vessel", identifier, 980.0, 340.0, 1.4, 7.5, (0.0, 1.0), 4.0, parts)
 
 
 def add_mirror_phantom(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="mirror-phantom"):
-    start, base, parts, core_y = len(builder.glyphs), ground_fn(x, z), defaultdict(list), ground_fn(x, z) + 8.5
-    for layer in range(-5, 6):
-        r = max(0.35, (1.0 - abs(layer) / 5.5) * 3.4)
-        cnt = max(6, int(r * 7))
-        for i in range(cnt):
-            a = math.tau * i / cnt
-            p = (x + r * math.cos(a), core_y + layer * 0.9, z + r * math.sin(a))
-            _add_glyph(builder, parts, p, _normalize((p[0] - x, p[1] - core_y, p[2] - z)), "<>"[i % 2] if abs(layer) <= 2 else "/", "#78f0ff" if layer % 2 == 0 else "#c59bff", "prism-core")
+    """Sharp crystalline Mirror Prism Leviathan: angular diamond bipyramid + 6 floating razor crystal shards."""
+    start, base, parts, core_y = len(builder.glyphs), ground_fn(x, z), defaultdict(list), ground_fn(x, z) + 9.2
+    _add_lofted_tube(builder, parts, (x, core_y, z), (x, core_y + 6.2, z), 3.8, 0.15, "prism-core", "#78f0ff", slices=14, rings=6, chars=("◇", "/", "#"))
+    _add_lofted_tube(builder, parts, (x, core_y, z), (x, core_y - 6.2, z), 3.8, 0.15, "prism-core", "#b88cff", slices=14, rings=6, chars=("◇", "\\", "#"))
     for sh in range(6):
         a = math.tau * sh / 6.0
-        sx, sy, sz = x + 5.6 * math.cos(a), core_y + 1.6 * math.sin(a * 2), z + 5.6 * math.sin(a)
-        for dy in (-0.8, 0.0, 0.8):
-            _add_glyph(builder, parts, (sx, sy + dy, sz), _normalize((sx - x, dy, sz - z)), "◇", "#a8f9ff", f"prism-shard-{sh}")
+        sx, sy, sz = x + 6.2 * math.cos(a), core_y + 1.8 * math.sin(a * 2), z + 6.2 * math.sin(a)
+        _add_blade_arc(builder, parts, (sx, sy - 2.0, sz), (sx, sy + 2.2, sz), 0.7, 0.05, f"prism-shard-{sh}", "#ffffff", "#78f0ff", steps=12)
     return _make_boss_actor(builder, start, base, x, z, "mirror_phantom", identifier, 640.0, 240.0, 1.55, 8.5, (0.707, 0.707), 4.5, parts)
 
 
 def add_abyss_seraph(builder, ground_fn, x=ARENA_CENTER[0], z=ARENA_CENTER[1], identifier="abyss-seraph"):
+    """Dark-Fantasy Archangel World Boss: armored V-taper knight frame, sweeping 6 feathered wings, greatspear & radiant runic crown."""
     start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
-    _add_ellipsoids(builder, parts, x, base, z, [
-        (0.0, 11.2, 0.0, 2.8, 4.6, 2.2, "seraph-torso", "▓", "#e4dcff", 7, 22),
-        (0.0, 16.4, 0.2, 1.4, 1.5, 1.4, "seraph-head", "◎", "#ffffff", 5, 16),
-        (0.0, 11.2, 2.3, 1.2, 1.4, 0.7, "seraph-core", "*", "#5ef2ff", 5, 16),
-    ])
-    for tier, y_off, span in ((1, 14.5, 7.5), (2, 11.5, 9.0), (3, 8.5, 6.8)):
-        for s, t in ((-1.0, "left"), (1.0, "right")):
-            for st in range(12):
-                r = (st + 1) / 12.0
-                _add_glyph(builder, parts, (x + s * (2.6 + span * r), base + y_off + math.sin(r * math.pi) * 2.2 - tier * 0.4, z - 1.2 - r * 1.4), (0, 0, 1), "/" if s < 0 else "\\", "#d9b8ff", f"seraph-wing-{tier}-{t}")
+    # 1) Tall armored seraphic knight silhouette (narrow waist, flaring armored skirt, glowing astral core)
+    _add_lofted_tube(builder, parts, (x, base + 8.8, z), (x, base + 14.8, z), 1.45, 2.8, "seraph-torso", "#cfc4f7", slices=14, rings=22)
+    _add_lofted_tube(builder, parts, (x, base + 2.5, z), (x, base + 8.8, z), 3.4, 1.45, "seraph-skirt", "#362b5c", slices=14, rings=24, chars=("▓", "#", ":"))
+    _add_lofted_tube(builder, parts, (x, base + 14.8, z + 0.1), (x, base + 17.2, z + 0.1), 0.95, 0.75, "seraph-head", "#ffffff", slices=8, rings=16)
+    _add_lofted_tube(builder, parts, (x, base + 11.8, z + 1.5), (x, base + 13.2, z + 1.6), 0.85, 0.85, "seraph-core", "#5ef2ff", slices=5, rings=14, chars=("@", "*", "+"))
+    for side, tag in ((-1.0, "left"), (1.0, "right")):
+        _add_lofted_tube(builder, parts, (x + side * 2.8, base + 14.2, z + 0.1), (x + side * 3.8, base + 9.2, z + 0.8), 0.9, 0.65, f"seraph-arm-{tag}", "#dfd4ff", slices=10, rings=14)
+    # Sweeping astral lance in right hand
+    _add_blade_arc(builder, parts, (x + 3.8, base + 4.5, z + 0.6), (x + 5.2, base + 19.5, z + 1.4), 0.45, 0.08, "seraph-lance", "#ffffff", "#78f6ff", steps=28)
+
+    # 2) Six sweeping feathered wings (upper pair soaring high, middle wide, lower sweeping down)
+    for tier, sy_off, span, h_len, arch, col1, col2 in (
+        (1, 14.6, 10.5, 4.6, 4.2, "#c8b2ff", "#ffffff"),
+        (2, 12.6, 12.0, 4.8, 2.6, "#9e88e6", "#e6dcff"),
+        (3, 10.2, 8.8, 4.4, 1.0, "#6d58b5", "#bfa8ff"),
+    ):
+        for side, tag in ((-1.0, "left"), (1.0, "right")):
+            _add_feathered_wing(builder, parts, (x + side * 2.1, base + sy_off, z - 0.8), side, span, h_len, arch, f"seraph-wing-{tier}-{tag}", col1, col2)
+
+    # 3) Tilted Runic Halo + Angular Obsidian Breastplate (ArmorPlates)
     halo_s = len(builder.glyphs)
-    for i in range(36):
-        a = math.tau * i / 36.0
-        _add_glyph(builder, parts, (x + 4.4 * math.cos(a), base + 18.8, z + 4.4 * math.sin(a)), (0, 1, 0), "O" if i % 6 == 0 else "=", "#78f6ff", "seraph-halo")
+    for r in (4.0, 4.45):
+        for i in range(60):
+            a = math.tau * i / 60.0
+            _add_glyph(builder, parts, (x + r * math.cos(a), base + 19.2 + 0.7 * math.sin(a), z - 0.5 + r * math.sin(a) * 0.8), (0, 1, 0), "O" if i % 6 == 0 else "=", "#78f6ff", "seraph-halo")
     plates = [ArmorPlate("seraph-halo", tuple(range(halo_s, len(builder.glyphs))))]
     chest_s = len(builder.glyphs)
-    _add_ellipsoids(builder, parts, x, base, z, [(0.0, 11.5, 1.4, 3.1, 2.6, 1.4, "seraph-armor-chest", "#", "#2c2444", 5, 18)])
+    _add_lofted_tube(builder, parts, (x, base + 9.8, z + 0.5), (x, base + 14.2, z + 0.6), 1.65, 3.05, "seraph-armor-chest", "#261f3d", slices=9, rings=18, chars=("#", "▓", "="))
     plates.append(ArmorPlate("seraph-armor-chest", tuple(range(chest_s, len(builder.glyphs)))))
     return _make_boss_actor(builder, start, base, x, z, "abyss_seraph", identifier, 1600.0, 520.0, 1.35, 11.5, (1.0, 0.0), 5.0, parts, armor=plates, core=parts["seraph-core"])
 

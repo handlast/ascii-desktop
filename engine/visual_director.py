@@ -41,10 +41,10 @@ PROFILES = {
     ),
     "architecture": MaterialProfile(
         "architecture",
-        0.64,
-        0.54,
-        0.55,
-        rim_rgb=(1.10, 1.09, 1.06),
+        0.66,
+        0.62,
+        0.94,
+        rim_rgb=(1.12, 1.12, 1.10),
     ),
     "structure": MaterialProfile(
         "structure",
@@ -84,23 +84,23 @@ PROFILES = {
     ),
     "boss-body": MaterialProfile(
         "boss-body",
-        0.44,
+        0.56,
         0.78,
-        0.58,
+        0.86,
         rim_rgb=(1.32, 1.24, 1.08),
     ),
     "boss-limb": MaterialProfile(
         "boss-limb",
         0.74,
         0.76,
-        0.28,
+        0.54,
         rim_rgb=(1.52, 1.38, 1.16),
     ),
     "armor": MaterialProfile(
         "armor",
         0.84,
         0.96,
-        0.58,
+        0.82,
         rim_rgb=(1.36, 1.28, 1.10),
     ),
     "effect": MaterialProfile(
@@ -880,6 +880,8 @@ def _compose_coverage_numpy(
     rim_rgb,
 ):
     """Composite a coverage z-buffer through the shared material hierarchy."""
+
+
     visible = np.flatnonzero(depth > -1.0e29)
     if not len(visible):
         return 0
@@ -982,6 +984,29 @@ def _compose_coverage_numpy(
         grid_chars[detail_indexes] = char_codes[detail_indexes].astype("<u2")
         grid_colors[detail_indexes] = colors[detail_indexes]
         grid_alpha[detail_indexes] = alphas[detail_indexes]
+    # 1-pass pure read-only interior pinhole sealing for solid bodies (L+R or T+B enclosed)
+    for y in range(1, rows - 1):
+        row_off = y * columns
+        for x in range(1, columns - 1):
+            idx = row_off + x
+            if depth[idx] > -1.0e29:
+                continue
+            l_i, r_i = idx - 1, idx + 1
+            u_i, d_i = idx - columns, idx + columns
+            lr_solid = (
+                depth[l_i] > -1.0e29 and depth[r_i] > -1.0e29
+                and not no_block_mask[int(parts[l_i])]
+                and not no_block_mask[int(parts[r_i])]
+            )
+            ud_solid = (
+                depth[u_i] > -1.0e29 and depth[d_i] > -1.0e29
+                and not no_block_mask[int(parts[u_i])]
+                and not no_block_mask[int(parts[d_i])]
+            )
+            if lr_solid or ud_solid:
+                src = l_i if lr_solid else u_i
+                background_colors[idx] = background_colors[src]
+                background_alpha[idx] = 255
     return int(len(visible))
 
 
@@ -1005,6 +1030,8 @@ def _compose_coverage_kernel(
     rim_rgb,
 ):
     size = columns * rows
+
+
     visible_count = 0
     for index in range(size):
         if depth[index] <= -1.0e29:
@@ -1104,6 +1131,29 @@ def _compose_coverage_kernel(
             grid_chars[index] = np.uint16(char_codes[index])
             grid_colors[index] = colors[index]
             grid_alpha[index] = alphas[index]
+    # 1-pass pure read-only interior pinhole sealing for solid bodies (L+R or T+B enclosed)
+    for y in range(1, rows - 1):
+        row_off = y * columns
+        for x in range(1, columns - 1):
+            idx = row_off + x
+            if depth[idx] > -1.0e29:
+                continue
+            l_i, r_i = idx - 1, idx + 1
+            u_i, d_i = idx - columns, idx + columns
+            lr_solid = (
+                depth[l_i] > -1.0e29 and depth[r_i] > -1.0e29
+                and not no_block_mask[int(parts[l_i])]
+                and not no_block_mask[int(parts[r_i])]
+            )
+            ud_solid = (
+                depth[u_i] > -1.0e29 and depth[d_i] > -1.0e29
+                and not no_block_mask[int(parts[u_i])]
+                and not no_block_mask[int(parts[d_i])]
+            )
+            if lr_solid or ud_solid:
+                src = l_i if lr_solid else u_i
+                background_colors[idx] = background_colors[src]
+                background_alpha[idx] = 255
     return visible_count
 
 

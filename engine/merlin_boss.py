@@ -19,67 +19,44 @@ MERLIN_MAX_POISE = 560.0
 
 
 def add_merlin(builder, ground_fn, x=world_boss.ARENA_CENTER[0], z=world_boss.ARENA_CENTER[1], identifier="merlin-archmage"):
-    """Build 3D ASCII Grand Archmage Merlin with triple arcane rings, breakable staff, and Thirds deity avatar."""
+    """Sculpted Grand Archmage Merlin: tall flowing coat, sharp wizard hat, ornate staff, spinning triple rings & looming hooded Thirds Deity."""
     start, base, parts = len(builder.glyphs), ground_fn(x, z), defaultdict(list)
+    # 1) Tall, lean archmage silhouette with dramatic flared coat & layered mantle
+    world_boss._add_lofted_tube(builder, parts, (x, base + 0.2, z), (x, base + 7.2, z), 3.4, 1.25, "merlin-robe", "#1a2240", slices=14, rings=24, chars=("#", "▓", ":"))
+    world_boss._add_lofted_tube(builder, parts, (x, base + 7.2, z), (x, base + 11.8, z), 1.25, 2.35, "merlin-torso", "#2d3d73", slices=12, rings=22)
+    world_boss._add_lofted_tube(builder, parts, (x, base + 11.8, z + 0.1), (x, base + 13.7, z + 0.1), 0.85, 0.72, "merlin-head", "#eef4ff", slices=7, rings=16)
+    for sx in (-0.3, 0.3):
+        world_boss._add_glyph(builder, parts, (x + sx, base + 12.9, z + 0.85), (0, 0, 1), "@", "#78e8ff", "merlin-head")
+    # Sharp wide-brimmed pointed wizard hat
+    world_boss._add_lofted_tube(builder, parts, (x, base + 13.6, z + 0.1), (x, base + 14.0, z + 0.1), 2.7, 2.4, "merlin-hat", "#ffd86b", slices=3, rings=24, chars=("=", "-", "#"))
+    world_boss._add_lofted_tube(builder, parts, (x, base + 13.9, z + 0.1), (x - 0.5, base + 17.4, z - 0.6), 1.35, 0.12, "merlin-hat", "#4259a8", slices=10, rings=16, chars=("^", "/", "#"))
+    for side, tag in ((-1.0, "left"), (1.0, "right")):
+        world_boss._add_lofted_tube(builder, parts, (x + side * 2.3, base + 11.4, z + 0.1), (x + side * 3.4, base + 8.4, z + 1.0), 0.75, 0.5, f"merlin-arm-{tag}", "#4a63bd", slices=8, rings=14)
 
-    # 1) Archmage silhouette: flowing starlight robe, torso, head, pointed wizard hat
-    world_boss._add_ellipsoids(builder, parts, x, base, z, [
-        (0.0, 4.0, 0.0, 2.8, 3.8, 2.4, "merlin-robe", "▓", "#1e2749", 7, 22),
-        (0.0, 8.8, 0.0, 2.1, 2.8, 1.8, "merlin-torso", "▒", "#2f3e75", 6, 20),
-        (0.0, 12.6, 0.1, 1.15, 1.25, 1.15, "merlin-head", "◎", "#eef4ff", 5, 16),
-        (-2.6, 8.6, 0.6, 0.85, 2.1, 0.85, "merlin-arm-left", "=", "#485fa8", 4, 12),
-        (2.6, 8.8, 0.6, 0.85, 2.1, 0.85, "merlin-arm-right", "=", "#485fa8", 4, 12),
-    ])
-    # Pointed wizard hat cone
-    for layer in range(6):
-        r = max(0.25, 2.2 - layer * 0.36)
-        cnt = max(6, int(r * 7))
-        for i in range(cnt):
-            a = math.tau * i / cnt
-            world_boss._add_glyph(
-                builder, parts,
-                (x + r * math.cos(a), base + 13.7 + layer * 0.55, z + 0.1 + r * math.sin(a)),
-                (0, 1, 0), "^" if layer >= 4 else "=", "#5670c9" if layer % 2 == 0 else "#ffd86b", "merlin-hat",
-            )
-
-    # 2) Breakable Staff of All-Magic (万象魔导杖) held in right hand
+    # 2) Breakable Ornate Staff of All-Magic (crescent finial + crystal core)
     staff_start = len(builder.glyphs)
-    for st in range(16):
-        t = st / 15.0
-        world_boss._add_glyph(
-            builder, parts,
-            (x + 3.4 + t * 0.4, base + 2.0 + t * 11.8, z + 1.2),
-            (0, 1, 0), "*" if st >= 14 else "|", "#ffe57f" if st >= 13 else "#c7a35e", "merlin-staff",
-        )
+    world_boss._add_blade_arc(builder, parts, (x + 3.4, base + 0.6, z + 1.0), (x + 3.8, base + 14.2, z + 1.2), 0.25, 0.12, "merlin-staff", "#ffe57f", "#c7a35e", steps=24)
+    for i in range(16):
+        a = math.tau * i / 16.0
+        world_boss._add_glyph(builder, parts, (x + 3.8 + 0.9 * math.cos(a), base + 15.0 + 0.9 * math.sin(a), z + 1.2), (0, 0, 1), "*" if i % 2 == 0 else "O", "#78e8ff", "merlin-staff")
     staff_plate = world_boss.ArmorPlate("merlin-staff", tuple(range(staff_start, len(builder.glyphs))))
 
-    # 3) Triple Concentric Arcane Sigil Rings (星轨法阵环 — breakable magic barrier)
+    # 3) Triple Concentric Arcane Sigil Rings behind Merlin
     ring_start = len(builder.glyphs)
-    for r, y_off, cnt, ch, col in (
-        (3.8, 10.5, 24, "o", "#78e8ff"),
-        (5.4, 10.5, 32, "*", "#b68cff"),
-        (7.0, 10.5, 36, "+", "#ffe066"),
-    ):
+    for r, y_off, cnt, ch, col in ((4.0, 10.2, 36, "o", "#78e8ff"), (5.8, 10.2, 48, "*", "#b68cff"), (7.6, 10.2, 56, "+", "#ffe066")):
         for i in range(cnt):
             a = math.tau * i / cnt
-            world_boss._add_glyph(
-                builder, parts,
-                (x + r * math.cos(a), base + y_off + 0.35 * math.sin(a * 3.0), z - 1.6 + r * math.sin(a) * 0.35),
-                (0, 0, 1), ch, col, "merlin-sigil-ring",
-            )
+            world_boss._add_glyph(builder, parts, (x + r * math.cos(a), base + y_off + 0.35 * math.sin(a * 4.0), z - 1.8 + r * math.sin(a) * 0.35), (0, 0, 1), ch, col, "merlin-sigil-ring")
     ring_plate = world_boss.ArmorPlate("merlin-sigil-ring", tuple(range(ring_start, len(builder.glyphs))))
 
-    # 4) Towering Thirds: Sovereign of Space Deity Avatar behind Merlin (三线神之法相)
-    world_boss._add_ellipsoids(builder, parts, x, base, z, [
-        (0.0, 18.0, -4.2, 4.2, 5.2, 2.2, "merlin-thirds-deity", "◇", "#8cecff", 6, 20),
-    ])
-    for i in range(28):
-        a = math.tau * i / 28.0
-        world_boss._add_glyph(
-            builder, parts,
-            (x + 5.8 * math.cos(a), base + 22.8, z - 4.2 + 5.8 * math.sin(a)),
-            (0, 1, 0), "O" if i % 4 == 0 else "=", "#ffe88a", "merlin-thirds-halo",
-        )
+    # 4) Looming Towering Hooded Deity Avatar behind Merlin (Thirds: Sovereign of Space — NOT a ball!)
+    world_boss._add_lofted_tube(builder, parts, (x, base + 9.0, z - 4.8), (x, base + 19.5, z - 4.4), 2.4, 5.2, "merlin-thirds-deity", "#62c4eb", slices=16, rings=26, chars=("◇", "▒", "#"))
+    world_boss._add_lofted_tube(builder, parts, (x, base + 19.5, z - 4.4), (x, base + 23.6, z - 3.8), 2.4, 0.35, "merlin-thirds-deity", "#9ef0ff", slices=10, rings=20, chars=("^", "/", "#"))
+    for side in (-1.0, 1.0):
+        world_boss._add_lofted_tube(builder, parts, (x + side * 5.0, base + 18.8, z - 4.4), (x + side * 7.2, base + 11.5, z - 2.2), 1.4, 0.85, "merlin-thirds-deity", "#7ce2ff", slices=12, rings=16)
+    for i in range(44):
+        a = math.tau * i / 44.0
+        world_boss._add_glyph(builder, parts, (x + 6.4 * math.cos(a), base + 21.5 + 6.4 * math.sin(a) * 0.75, z - 5.2), (0, 0, 1), "O" if i % 4 == 0 else "=", "#ffe88a", "merlin-thirds-halo")
 
     return world_boss._make_boss_actor(
         builder, start, base, x, z, MERLIN_PRESET, identifier,

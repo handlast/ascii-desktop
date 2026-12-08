@@ -35,9 +35,15 @@ import visual_director  # noqa: E402
 import world_boss  # noqa: E402
 import world_runtime  # noqa: E402
 import merlin_boss  # noqa: E402
+import shinjuku_duel  # noqa: E402
+import boss_ai  # noqa: E402
+import chunk_culling  # noqa: E402
+import mesh_sculptor  # noqa: E402
+import scene_blueprint  # noqa: E402
 from compact_grid import CompactGrid  # noqa: E402
 
 merlin_boss.register_merlin()
+shinjuku_duel.register_shinjuku_bosses()
 
 try:
     from numba import njit  # noqa: E402
@@ -681,9 +687,46 @@ class WorldData:
 
 
 class WorldCollision:
-    def __init__(self, colliders):
+    def __init__(self, colliders, *, flat_ground=False):
         self.colliders = tuple(colliders)
+        self.flat_ground = bool(flat_ground)
         self.holes = {}
+        self.rubble_surfaces = []      # (min_x, max_x, min_z, max_z, top_y)
+        self.terrain_craters = []      # (cx, cz, radius, depth, rim_h)
+        self.breached_colliders = set()
+
+    def add_rubble_surface(self, min_x, max_x, min_z, max_z, top_y):
+        if len(self.rubble_surfaces) >= 160:
+            self.rubble_surfaces.pop(0)
+        self.rubble_surfaces.append(
+            (float(min_x), float(max_x), float(min_z), float(max_z), float(top_y))
+        )
+
+    def add_terrain_crater(self, cx, cz, radius, depth, rim_h):
+        if len(self.terrain_craters) >= 48:
+            self.terrain_craters.pop(0)
+        self.terrain_craters.append(
+            (float(cx), float(cz), max(1.0, float(radius)), float(depth), float(rim_h))
+        )
+
+    def breach_colliders_near(self, x, z, radius):
+        r = float(radius)
+        for collider in self.colliders:
+            if id(collider) in self.breached_colliders:
+                continue
+            if isinstance(collider, BoxCollider):
+                dx = max(0.0, abs(float(x) - collider.x) - collider.half_width)
+                dz = max(0.0, abs(float(z) - collider.z) - collider.half_depth)
+                if math.hypot(dx, dz) <= r:
+                    self.breached_colliders.add(id(collider))
+            elif isinstance(collider, CircleCollider):
+                if math.hypot(float(x) - collider.x, float(z) - collider.z) <= collider.radius + r:
+                    self.breached_colliders.add(id(collider))
+
+    def reset_destruction(self):
+        self.rubble_surfaces.clear()
+        self.terrain_craters.clear()
+        self.breached_colliders.clear()
 
     def add_hole(self, identifier, x, z, radius, kind):
         self.holes[identifier] = CutHole(
@@ -703,7 +746,7 @@ class WorldCollision:
         self.holes.pop(identifier, None)
 
     def ground_height(self, x, z):
-        height = ground_height(x, z)
+        height = 0.0 if self.flat_ground else ground_height(x, z)
         for hole in self.holes.values():
             if hole.kind not in ("terrain", "bridge"):
                 continue
@@ -713,6 +756,21 @@ class WorldCollision:
                 height = min(height, land_height(x, z))
             elif hole.kind == "terrain":
                 height = min(height, land_height(x, z) - 4.2)
+        for cx, cz, r, depth, rim_h in self.terrain_craters:
+            d = math.hypot(x - cx, z - cz)
+            if d <= r * 1.15:
+                u = d / r
+                if u < 0.78:
+                    t_in = u / 0.78
+                    height -= depth * (1.0 - t_in * t_in)
+                else:
+                    t_rim = (u - 0.78) / 0.37
+                    height += rim_h * math.sin(t_rim * math.pi)
+        pad = 0.35
+        for min_x, max_x, min_z, max_z, top_y in self.rubble_surfaces:
+            if (min_x - pad) <= x <= (max_x + pad) and (min_z - pad) <= z <= (max_z + pad):
+                if top_y > height:
+                    height = top_y
         return height
 
     def _pass_hole(self, x, z, kind):
@@ -728,7 +786,8 @@ class WorldCollision:
         terrain_hole = self._pass_hole(x, z, "terrain")
         bridge_hole = self._pass_hole(x, z, "bridge")
         if (
-            not on_bridge(x, z)
+            not self.flat_ground
+            and not on_bridge(x, z)
             and land_height(x, z) < WATER_Y - 0.55
             and not terrain_hole
             and not bridge_hole
@@ -2942,6 +3001,10 @@ class MonsterRoster:
                 actor.hp = min(requested_hp, requested_hp * ratio)
         actor.speed = float(spawn.get("speed", actor.speed))
         actor.size = float(spawn.get("size", actor.size))
+        if "faction" in spawn:
+            actor.faction = str(spawn["faction"])
+        if "ai_archetype" in spawn:
+            actor.ai_archetype = str(spawn["ai_archetype"])
 
     def _create_dynamic_actor(self, spawn):
         if self.rasterizer is None:
@@ -2968,12 +3031,32 @@ class MonsterRoster:
             "mirror_phantom",
             "abyss_seraph",
             merlin_boss.MERLIN_PRESET,
+            shinjuku_duel.GOJO_PRESET,
+            shinjuku_duel.SUKUNA_PRESET,
+            shinjuku_duel.AGITO_PRESET,
         ):
             fn = getattr(world_boss, f"add_{preset}")
             actor = fn(builder, ground_height, x, z) if preset == "colossus" else fn(builder, ground_height, x, z, identifier=spawn["id"])
         elif preset in world_boss.CUSTOM_BOSS_BLUEPRINTS:
             actor = world_boss.build_boss_from_blueprint(
                 world_boss.CUSTOM_BOSS_BLUEPRINTS[preset], builder, ground_height, x, z, identifier=spawn["id"]
+            )
+        elif preset == "mesh":
+            actor = mesh_sculptor.load_mesh_as_boss(
+                spawn["mesh_path"],
+                builder,
+                ground_height,
+                preset="mesh",
+                identifier=spawn["id"],
+                x=x,
+                z=z,
+                target_height=float(spawn.get("target_height", 18.0)),
+                sample_count=int(spawn.get("sample_count", 8000)),
+                hp=float(spawn.get("hp", 1400.0)),
+            )
+        elif preset in mesh_sculptor.MESH_BOSS_REGISTRY:
+            actor = mesh_sculptor.build_registered_mesh_boss(
+                preset, builder, ground_height, x, z, identifier=spawn["id"]
             )
         else:
             asset = semantic_plan.compile_plan(spawn["plan"])
@@ -3450,14 +3533,30 @@ class WorldGame:
         backend="auto",
         cell_aspect=2.0,
         runtime_dir=None,
+        scene_id=None,
+        scene_path=None,
     ):
         if columns < 32 or rows < 18:
             raise ValueError("游戏窗口至少需要 32 x 18 字符格")
         self.columns = columns
         self.rows = rows
         self.cell_aspect = float(cell_aspect)
-        self.world = build_world()
-        self.collision = WorldCollision(self.world.colliders)
+        self.atmosphere = None
+        self.chunk_index = None
+        if scene_path is not None or scene_id is not None:
+            if scene_path is not None:
+                bp = scene_blueprint.load_scene_blueprint(scene_path)
+            else:
+                scenes = scene_blueprint.discover_scenes(HERE / "data" / "scenes")
+                if scene_id not in scenes:
+                    raise ValueError(f"Unknown scene_id {scene_id!r}; available: {sorted(scenes)}")
+                bp = scene_blueprint.load_scene_blueprint(scenes[scene_id])
+            self.world, self.atmosphere, self.chunk_index = scene_blueprint.build_scene_world(bp)
+            self.collision = WorldCollision(self.world.colliders, flat_ground=(bp.terrain == "flat_city"))
+            self.ground_height = self.collision.ground_height
+        else:
+            self.world = build_world()
+            self.collision = WorldCollision(self.world.colliders)
         self.runtime_dir = Path(runtime_dir or world_runtime.default_runtime_dir())
         self.roster_path = self.runtime_dir / "world-roster.json"
         self.save_path = self.runtime_dir / "world-save.json"
@@ -3465,6 +3564,7 @@ class WorldGame:
         self.runtime_path = self.runtime_dir / "world-runtime.json"
         blueprint_loader.load_skill_blueprints_dir(HERE / "data" / "skills")
         blueprint_loader.load_boss_blueprints_dir(HERE / "data" / "bosses")
+        mesh_sculptor.discover_mesh_bosses(HERE / "data" / "bosses")
         self.save = world_runtime.load_save(self.save_path)
         self.loadout = world_runtime.load_loadout(self.loadout_path)
         self.last_loadout_revision = 0
@@ -4416,6 +4516,7 @@ class WorldGame:
             boss.last_event = ""
         if boss.dead and self.challenge_active:
             self._record_boss_victory()
+        boss_ai.step_all(self, dt)
 
     def _start_boss_challenge(self):
         self.challenge_active = True
@@ -4760,12 +4861,33 @@ class WorldGame:
 
     def _compose_raster(self):
         started = time.perf_counter()
-        depth, colors, alphas, char_codes, parts = self.rasterizer.render(
-            self.camera,
-            self.columns,
-            self.rows,
-            self.cell_aspect,
-        )
+        saved_active = None
+        n_cull = 0
+        if self.chunk_index is not None and len(self.chunk_index.chunks) > 4:
+            n_cull = min(self.chunk_index.total_glyphs, len(self.rasterizer.active))
+            basis = self.camera.basis()
+            cam_fwd = basis[2] if (len(basis) == 3 and hasattr(basis[2], '__len__')) else basis[0]
+            vis_mask = self.chunk_index.visible_glyph_mask(
+                self.camera.position, cam_fwd, fov_cos=0.22, max_distance=185.0
+            )
+            # Never cull boss/actor glyphs
+            for act in self.roster.actors.values():
+                if act.glyph_indexes:
+                    for gi in act.glyph_indexes:
+                        if gi < n_cull:
+                            vis_mask[gi] = True
+            saved_active = self.rasterizer.active[:n_cull].copy()
+            self.rasterizer.active[:n_cull] &= vis_mask[:n_cull]
+        try:
+            depth, colors, alphas, char_codes, parts = self.rasterizer.render(
+                self.camera,
+                self.columns,
+                self.rows,
+                self.cell_aspect,
+            )
+        finally:
+            if saved_active is not None:
+                self.rasterizer.active[:n_cull] = saved_active
         self.last_visible_cells = visual_director.compose_coverage(
             np.frombuffer(self.grid._bg_colors, dtype="<u4"),
             np.frombuffer(self.grid._bg_alpha, dtype=np.uint8),
@@ -5320,6 +5442,11 @@ class WorldGame:
                 label,
                 "#d98a91",
             )
+        duel = boss_ai.active_duel_pair(self)
+        if duel is not None:
+            a, b = duel
+            banner = f"VS DUEL  {a.preset.upper()} {a.hp:.0f}/{a.max_hp:.0f}  VS  {b.preset.upper()} {b.hp:.0f}/{b.max_hp:.0f}"
+            self.grid.text(max(2, (self.columns - len(banner)) // 2), 4, banner[: max(0, self.columns - 4)], "#75e8ff")
         if self.elapsed < self.message_until:
             text = self.message[: max(0, self.columns - 8)]
             x = max(2, (self.columns - len(text)) // 2)
@@ -5387,6 +5514,9 @@ class WorldGame:
         self._draw_battle_bindings()
         self._draw_vector_control_fields()
         self._apply_cinematic_postprocess()
+        if self.atmosphere is not None:
+            depth_buf = getattr(self.rasterizer, "depth", None) if self.rasterizer is not None else None
+            chunk_culling.apply_atmosphere_and_weather(self.grid, depth_buf, self.atmosphere, self.elapsed, columns=self.columns, rows=self.rows)
         self.last_fps = fps
         self._draw_hud(fps)
         return self.grid
