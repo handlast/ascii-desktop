@@ -168,6 +168,22 @@ This workload measures compact projection only, not the final Windows paint.
 The compiled-vs-scalar parity test also covers a pose with no bone entries, so
 the rest-joint fast path cannot silently remove requested animation.
 
+The same fixed `254x70` canvas was then stressed through doubling source counts:
+
+| Entities | Source glyphs | Median | P95 | Offscreen projection FPS |
+|---:|---:|---:|---:|---:|
+| 2 | 7,282 | 0.687 ms | 0.934 ms | 1,454.55 |
+| 8 | 29,128 | 2.474 ms | 3.247 ms | 404.25 |
+| 32 | 116,512 | 7.396 ms | 8.584 ms | 135.21 |
+| 64 | 233,024 | 13.369 ms | 14.971 ms | 74.80 |
+| 128 | 466,048 | 23.789 ms | 25.619 ms | 42.04 |
+
+These are compact Numba projection timings with fixed poses, camera and canvas,
+not end-to-end paint or hardware capacity claims. They show the current
+low-resolution scene remains above 60 projection FPS through roughly 233k source
+glyphs on this machine; final presentation and animation work still need separate
+budgets.
+
 The optional GPU-only environment selected `backend=gpu` through `auto` and
 completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working
 fallback, but remains slower than the Numba raster on this machine because each
