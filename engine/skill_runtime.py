@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+import scene_destruction
 import skill_composition
 
 
@@ -193,44 +194,15 @@ def _push_debris(game, chunk):
 
 
 def destruct_environment(game, mode, center, radius, *, strength=1.0):
-    """Apply FPS-budgeted environment destruction (erase | blast | uproot | shred)."""
-    hits = _query_destructible_env(game, center, radius)
-    if not len(hits):
-        return 0
-    c = np.asarray(center, dtype=np.float32)
-    diff = (game.rasterizer.positions[hits] + game.rasterizer.offsets[hits]) - c[None, :]
-    dist = np.maximum(0.25, np.linalg.norm(diff, axis=1, keepdims=True))
-    r_hat = diff / dist
-    anchor = tuple(map(float, center))
-
-    if mode == "erase":
-        inner = dist[:, 0] <= float(radius) * 0.72
-        erased, rim = hits[inner], hits[~inner]
-        if len(erased):
-            game.rasterizer.active[erased] = False
-            game.erased_env_indexes.update(int(i) for i in erased)
-        if len(rim):
-            vel = r_hat[~inner] * (9.0 * strength)
-            vel[:, 1] += 4.5
-            _push_debris(game, DebrisChunk(rim, vel.astype(np.float32), 1.6, "blast", anchor))
-    elif mode == "blast":
-        vel = r_hat * (11.0 * strength)
-        vel[:, 1] += 6.5 * strength
-        _push_debris(game, DebrisChunk(hits, vel.astype(np.float32), 1.8, "blast", anchor))
-    elif mode == "uproot":
-        tan = np.stack((-r_hat[:, 2], np.zeros_like(r_hat[:, 1]), r_hat[:, 0]), axis=1)
-        vel = (-r_hat * 3.5 + tan * 8.5) * strength
-        vel[:, 1] += 5.5
-        _push_debris(game, DebrisChunk(hits, vel.astype(np.float32), 2.0, "uproot", anchor))
-    elif mode == "shred":
-        normal = np.asarray((0.6, 0.7, 0.38), dtype=np.float32)
-        side = np.where((diff @ normal) >= 0.0, 1.0, -1.0)[:, None].astype(np.float32)
-        vel = side * normal[None, :] * (5.5 * strength)
-        vel[:, 1] -= 2.5
-        _push_debris(game, DebrisChunk(hits, vel.astype(np.float32), 1.3, "shred", anchor))
-    else:
-        return 0
-    return int(len(hits))
+    """Apply universal engine destruction (rigid-block fracture, 3D terrain crater/trench, wave-sliced shockwave)."""
+    _ensure_destruction_state(game)
+    r = float(radius)
+    if r >= 10.5 and mode in ("blast", "shred", "erase"):
+        # Large-scale shockwave: immediate core impact + multi-frame expanding outer demolition wave
+        core = scene_destruction.destroy(game, mode, center, min(r, 7.5), strength=strength)
+        scene_destruction.queue_wave(game, mode, center, r, strength=strength, speed=max(18.0, r * 1.6))
+        return int(core)
+    return int(scene_destruction.destroy(game, mode, center, r, strength=strength))
 
 
 def restore_environment(game, mode, center, radius, *, duration=1.6, power_multiplier=1.0):
@@ -263,6 +235,12 @@ def restore_environment(game, mode, center, radius, *, duration=1.6, power_multi
         game.rasterizer.offsets[erased_in, 1] = -2.2 if mode == "heal" else 2.8
         game.erased_env_indexes.difference_update(int(i) for i in erased_in)
     tset = {int(i) for i in targets}
+    if getattr(game, "_destruction_claimed", None) is not None:
+        valid_t = targets[targets < len(game._destruction_claimed)]
+        game._destruction_claimed[valid_t] = False
+    if getattr(game, "slash_system", None) is not None and getattr(game.slash_system, "claimed", None) is not None:
+        valid_s = targets[targets < len(game.slash_system.claimed)]
+        game.slash_system.claimed[valid_s] = False
     game.debris_chunks = [ch for ch in game.debris_chunks if not any(int(i) in tset for i in ch.indices)]
     game.restore_waves.append(RestoreWave(targets, float(duration), float(duration), mode, tuple(map(float, center))))
     return int(len(targets))
@@ -270,12 +248,8 @@ def restore_environment(game, mode, center, radius, *, duration=1.6, power_multi
 
 def reset_destruction(game):
     _ensure_destruction_state(game)
-    if game.rasterizer is not None:
-        if game.erased_env_indexes:
-            game.rasterizer.active[np.asarray(sorted(game.erased_env_indexes), dtype=np.intp)] = True
-        if game.displaced_env_indexes:
-            game.rasterizer.offsets[np.asarray(sorted(game.displaced_env_indexes), dtype=np.intp)] = 0.0
-    for attr in ("erased_env_indexes", "displaced_env_indexes", "debris_chunks", "restore_waves", "telegraph_casts", "active_modifiers"):
+    scene_destruction.reset(game)
+    for attr in ("restore_waves", "telegraph_casts", "active_modifiers"):
         getattr(game, attr).clear()
 
 
@@ -517,22 +491,8 @@ def update_fields_and_domains(game, dt):
             tick_domain(game, dom, initial=False)
     game.active_domains = [d for d in game.active_domains if d.remaining > 0.0]
 
-    if game.rasterizer is not None and game.debris_chunks:
-        kept_d = []
-        for ch in game.debris_chunks:
-            ch.remaining = max(0.0, ch.remaining - dt)
-            if ch.mode == "uproot" and ch.remaining > 0.4:
-                pts = game.rasterizer.positions[ch.indices] + game.rasterizer.offsets[ch.indices]
-                diff = np.asarray(ch.anchor, dtype=np.float32)[None, :] - pts
-                tan = np.stack((-diff[:, 2], np.zeros_like(diff[:, 1]), diff[:, 0]), axis=1)
-                ch.velocities += (diff * 1.4 + tan * 2.2) * dt
-            else:
-                ch.velocities[:, 1] -= 15.0 * dt
-            game.rasterizer.offsets[ch.indices] += ch.velocities * dt
-            ch.velocities *= float(math.exp(-1.2 * dt))
-            if ch.remaining > 0.0:
-                kept_d.append(ch)
-        game.debris_chunks = kept_d
+    if game.rasterizer is not None:
+        scene_destruction.update(game, dt)
 
     if game.rasterizer is not None and game.restore_waves:
         kept_w = []

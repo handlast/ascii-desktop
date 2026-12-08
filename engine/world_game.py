@@ -685,6 +685,42 @@ class WorldCollision:
     def __init__(self, colliders):
         self.colliders = tuple(colliders)
         self.holes = {}
+        self.rubble_surfaces = []      # (min_x, max_x, min_z, max_z, top_y)
+        self.terrain_craters = []      # (cx, cz, radius, depth, rim_h)
+        self.breached_colliders = set()
+
+    def add_rubble_surface(self, min_x, max_x, min_z, max_z, top_y):
+        if len(self.rubble_surfaces) >= 160:
+            self.rubble_surfaces.pop(0)
+        self.rubble_surfaces.append(
+            (float(min_x), float(max_x), float(min_z), float(max_z), float(top_y))
+        )
+
+    def add_terrain_crater(self, cx, cz, radius, depth, rim_h):
+        if len(self.terrain_craters) >= 48:
+            self.terrain_craters.pop(0)
+        self.terrain_craters.append(
+            (float(cx), float(cz), max(1.0, float(radius)), float(depth), float(rim_h))
+        )
+
+    def breach_colliders_near(self, x, z, radius):
+        r = float(radius)
+        for collider in self.colliders:
+            if id(collider) in self.breached_colliders:
+                continue
+            if isinstance(collider, BoxCollider):
+                dx = max(0.0, abs(float(x) - collider.x) - collider.half_width)
+                dz = max(0.0, abs(float(z) - collider.z) - collider.half_depth)
+                if math.hypot(dx, dz) <= r:
+                    self.breached_colliders.add(id(collider))
+            elif isinstance(collider, CircleCollider):
+                if math.hypot(float(x) - collider.x, float(z) - collider.z) <= collider.radius + r:
+                    self.breached_colliders.add(id(collider))
+
+    def reset_destruction(self):
+        self.rubble_surfaces.clear()
+        self.terrain_craters.clear()
+        self.breached_colliders.clear()
 
     def add_hole(self, identifier, x, z, radius, kind):
         self.holes[identifier] = CutHole(
@@ -714,6 +750,21 @@ class WorldCollision:
                 height = min(height, land_height(x, z))
             elif hole.kind == "terrain":
                 height = min(height, land_height(x, z) - 4.2)
+        for cx, cz, r, depth, rim_h in self.terrain_craters:
+            d = math.hypot(x - cx, z - cz)
+            if d <= r * 1.15:
+                u = d / r
+                if u < 0.78:
+                    t_in = u / 0.78
+                    height -= depth * (1.0 - t_in * t_in)
+                else:
+                    t_rim = (u - 0.78) / 0.37
+                    height += rim_h * math.sin(t_rim * math.pi)
+        pad = 0.35
+        for min_x, max_x, min_z, max_z, top_y in self.rubble_surfaces:
+            if (min_x - pad) <= x <= (max_x + pad) and (min_z - pad) <= z <= (max_z + pad):
+                if top_y > height:
+                    height = top_y
         return height
 
     def _pass_hole(self, x, z, kind):
