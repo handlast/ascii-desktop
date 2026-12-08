@@ -425,10 +425,10 @@ def entity_context(entity) -> str:
 @lru_cache(maxsize=256)
 def classify_material(part: str, context: str = "") -> str:
     """Resolve arbitrary agent-authored part names to a stable visual class."""
-    name = re.sub(r"[^a-z0-9]+", "-", str(part).lower()).strip("-")
+    name = re.sub(r"[\W_]+", "-", str(part).lower()).strip("-")
     tokens = set(name.split("-"))
     context_tokens = set(
-        re.sub(r"[^a-z0-9]+", "-", str(context).lower()).strip("-").split("-")
+        re.sub(r"[\W_]+", "-", str(context).lower()).strip("-").split("-")
     )
     if not name:
         return "unknown"
