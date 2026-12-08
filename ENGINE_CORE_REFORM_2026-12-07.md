@@ -86,6 +86,9 @@ default import path.
   exports: visible ratio, luminance mean/std/range, tonal bands, high-frequency
   density and bright-accent ratio. They are review evidence rather than an
   aesthetic score.
+- Added a rendered-frame quality-floor regression across eight representative
+  agent scenes. Every sampled frame has 15-16 luminance bands, nonzero bright
+  accents, and no empty, flat, low-band, high-noise or missing-accent warning.
 - Added the semantic-plan publication gate. Every primitive `part` must resolve
   through the same entity-context classifier before compilation; all example
   agent plans pass, while unknown parts fail with actionable naming guidance.
@@ -245,7 +248,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `220 passed, 19 skipped, 71 subtests passed`; GPU vector 10/10; GPU
+Results: `221 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 A detached worktree containing only the committed tree, without the local

@@ -14,6 +14,18 @@ import vector_scene  # noqa: E402
 import visual_director  # noqa: E402
 
 
+REPRESENTATIVE_SCENE_TYPES = (
+    vector_scene.SemanticPilotAquarium,
+    vector_scene.SemanticDiversityAquarium,
+    vector_scene.SemanticSchoolAquarium,
+    vector_scene.SemanticConstructsAquarium,
+    vector_scene.MagicSealAquarium,
+    vector_scene.SemanticMagicCasterAquarium,
+    vector_scene.InteractiveGardenAquarium,
+    vector_scene.MythicReefAquarium,
+)
+
+
 class VectorSceneTest(unittest.TestCase):
     @staticmethod
     def _entities_in_scene(scene):
@@ -41,17 +53,7 @@ class VectorSceneTest(unittest.TestCase):
         return tuple(found.values())
 
     def test_representative_scene_entities_have_no_unknown_materials(self):
-        scene_types = (
-            vector_scene.SemanticPilotAquarium,
-            vector_scene.SemanticDiversityAquarium,
-            vector_scene.SemanticSchoolAquarium,
-            vector_scene.SemanticConstructsAquarium,
-            vector_scene.MagicSealAquarium,
-            vector_scene.SemanticMagicCasterAquarium,
-            vector_scene.InteractiveGardenAquarium,
-            vector_scene.MythicReefAquarium,
-        )
-        for index, scene_type in enumerate(scene_types):
+        for index, scene_type in enumerate(REPRESENTATIVE_SCENE_TYPES):
             with self.subTest(scene=scene_type.__name__):
                 scene = scene_type(
                     160,
@@ -68,6 +70,36 @@ class VectorSceneTest(unittest.TestCase):
                         0,
                         report["categories"],
                     )
+                finally:
+                    close = getattr(scene, "close", None)
+                    if close is not None:
+                        close()
+
+    def test_representative_scene_frames_pass_the_quality_floor(self):
+        for index, scene_type in enumerate(REPRESENTATIVE_SCENE_TYPES):
+            with self.subTest(scene=scene_type.__name__):
+                rows = 80 if scene_type in (
+                    vector_scene.SemanticMagicCasterAquarium,
+                    vector_scene.InteractiveGardenAquarium,
+                ) else 60
+                scene = scene_type(
+                    160,
+                    rows,
+                    random.Random(100 + index),
+                    2.1,
+                )
+                grid = aquarium_scene.CompactGrid(160, rows)
+                try:
+                    scene.frame(grid, 1.0, 1 / 30)
+                    metrics = visual_director.frame_metrics(
+                        grid._bg_colors,
+                        grid._colors,
+                        grid._alpha,
+                        grid._chars,
+                        grid.cols,
+                        grid.rows,
+                    )
+                    self.assertEqual(metrics["warnings"], [])
                 finally:
                     close = getattr(scene, "close", None)
                     if close is not None:
