@@ -156,6 +156,11 @@ def _ensure_state(game):
                 prof = MATERIAL_PROFILES[classify_material(glyph.part)]
                 mat_min_strength[index] = prof["min_strength"]
                 mat_radius_scale[index] = prof["radius_scale"]
+        building_tags = ("building", "skyscraper", "wall", "window", "girder", "floor-slab", "roof", "architecture")
+        game._building_env_mask = np.fromiter(
+            (any(tag in (g.part or "").lower() for tag in building_tags) for g in glyphs),
+            dtype=np.bool_, count=base_n,
+        ) & struct_mask
         game._destructible_env_mask = struct_mask
         game._terrain_env_mask = terrain_mask
         game._material_min_strength = mat_min_strength
@@ -179,7 +184,7 @@ def _ground_height_fn(game):
     return lambda _x, _z: 0.0
 
 
-def _query_cells(game, center, radius, *, extra_up: float = 0.0):
+def _query_cells(game, center, radius, *, extra_up: float = 0.0, full_radius=False):
     if not getattr(game, "slash_system", None) or not game.slash_system.environment_cells:
         return np.empty(0, dtype=np.intp)
     cell_size = game.slash_system.environment_cell_size
@@ -189,12 +194,18 @@ def _query_cells(game, center, radius, *, extra_up: float = 0.0):
     candidates = []
     cells = game.slash_system.environment_cells
     cx, cy, cz = cell
-    for dx in range(-span_xz, span_xz + 1):
-        for dy in range(-span_xz, span_up + 1):
-            for dz in range(-span_xz, span_xz + 1):
-                bucket = cells.get((cx + dx, cy + dy, cz + dz))
-                if bucket:
-                    candidates.extend(bucket)
+    if full_radius:
+        span = max(1, math.ceil(radius / cell_size))
+        for (x, y, z), bucket in cells.items():
+            if abs(x - cx) <= span and abs(y - cy) <= span and abs(z - cz) <= span:
+                candidates.extend(bucket)
+    else:
+        for dx in range(-span_xz, span_xz + 1):
+            for dy in range(-span_xz, span_up + 1):
+                for dz in range(-span_xz, span_xz + 1):
+                    bucket = cells.get((cx + dx, cy + dy, cz + dz))
+                    if bucket:
+                        candidates.extend(bucket)
     if not candidates:
         return np.empty(0, dtype=np.intp)
     return np.unique(np.asarray(candidates, dtype=np.intp))
@@ -209,13 +220,14 @@ def _query(
     max_count: int = MAX_INDICES_PER_CAST,
     mode: str = "blast",
     strength: float = 1.0,
+    buildings_only: bool = False,
 ):
     _ensure_state(game)
     # Query slightly wider to catch fragile glass curtain walls shattered by outer shockwave
-    indexes = _query_cells(game, center, float(radius) * 1.38)
+    indexes = _query_cells(game, center, float(radius) * 1.38, full_radius=buildings_only)
     if not len(indexes):
         return indexes
-    mask = game._destructible_env_mask
+    mask = game._building_env_mask if buildings_only else game._destructible_env_mask
     limit = min(len(mask), len(game.rasterizer.positions))
     indexes = indexes[indexes < limit]
     indexes = indexes[
@@ -706,6 +718,7 @@ def destroy(
     slash_normal: tuple[float, float, float] | None = None,
     deform_ground: bool = True,
     check_collapse: bool = True,
+    buildings_only: bool = False,
 ) -> int:
     """Universal engine destruction entry point (erase | blast | uproot | shred)."""
     if game.rasterizer is None:
@@ -722,7 +735,8 @@ def destroy(
             game, mode, center, radius, strength=strength, slash_normal=slash_normal
         )
 
-    hits = _query(game, center, radius, inner_radius=inner_radius, mode=mode, strength=strength)
+    hits = _query(game, center, radius, inner_radius=inner_radius, mode=mode,
+                  strength=strength, buildings_only=buildings_only)
     if not len(hits):
         return terrain_hits
 

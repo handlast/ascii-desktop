@@ -302,7 +302,11 @@ def apply_boss_damage_and_counterplay(game, actor, skill_id, skill_group, raw_da
             eff *= 0.8
         inter["effective_damage"] = eff
     if eff > 0.0:
+        before = actor.hp
         actor.apply_hp_damage(eff)
+        dm = getattr(game, "domain_manager", None)
+        if dm is not None and actor.hp < before:
+            dm.notify_owner_damaged(game, actor.identifier, before - actor.hp)
         if eff >= 80.0:
             game.hit_flash_remaining = max(game.hit_flash_remaining, 0.08)
     if skill_id == "fuga_flame" and eff > 0.0:

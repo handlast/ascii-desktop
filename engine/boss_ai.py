@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import domain_engine
 import scene_destruction
 import skill_runtime
 
@@ -263,6 +264,9 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
                 hook_msg = f"KLANG! 魔虚罗转动法轮适应 [{dtype}] 并瞬间再生 +{regen:.0f} HP！"
 
     register_aggro(target, attacker.identifier, actual + 25.0)
+    dm = getattr(game, "domain_manager", None)
+    if dm is not None and actual > 0.0:
+        dm.notify_owner_damaged(game, target.identifier, actual)
     register_aggro(attacker, target.identifier, 10.0)
 
     # Knockback impulse away from attacker -> can slam target into skyscrapers!
@@ -334,7 +338,13 @@ def step_all(game, dt: float) -> list[str]:
     """Advance universal Boss-vs-Boss / Monster AI for all active actors in the world."""
     if dt <= 0.0 or not hasattr(game, "roster"):
         return []
+    dm = getattr(game, "domain_manager", None)
+    if dm is not None:
+        dm.update(game, dt)
+
     all_actors = list(game.roster.actors.values())
+    if not all_actors:
+        return []
     if len(all_actors) < 2:
         # Still process knockback even for a single actor
         for actor in all_actors:
@@ -386,6 +396,25 @@ def step_all(game, dt: float) -> list[str]:
         dist = max(0.1, math.hypot(dx, dz))
         ux, uz = dx / dist, dz / dist
 
+        # Universal Priority Domain Clash: Domain-capable actors prioritize expanding their Domain
+        # immediately when an enemy Domain is active or when facing another Domain user!
+        if dm is not None and dm.can_expand(actor):
+            enemy_dom_active = any(
+                are_factions_hostile(getattr(actor, "faction", "hostile"), d.faction)
+                and math.hypot(actor.anchor[0] - d.center[0], actor.anchor[1] - d.center[2])
+                <= domain_engine.get_actor_domain_spec(actor).radius + d.spec.radius
+                for d in dm.active.values()
+            )
+            target_has_domain = domain_engine.get_actor_domain_spec(target) is not None
+            if enemy_dom_active or (target_has_domain and int(getattr(actor, "ai_cast_count", 0)) <= 1 and dist <= 28.0):
+                inst = dm.expand(game, actor)
+                if inst is not None:
+                    actor.ai_telegraph = 0.0
+                    actor.ai_pending_skill = ""
+                    actor.ai_cooldown = max(actor.ai_cooldown, 0.9)
+                    events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
+                    continue
+
         # Telegraph -> Execute state machine
         tele = float(getattr(actor, "ai_telegraph", 0.0))
         if tele > 0.0:
@@ -393,7 +422,15 @@ def step_all(game, dt: float) -> list[str]:
             actor.ai_telegraph = tele
             if tele <= 0.0:
                 skill = getattr(actor, "ai_pending_skill", "") or _pick_skill(actor, target, profile)
-                dmg = _apply_damage_to_actor(game, actor, target, skill, profile)
+                spec = domain_engine.get_actor_domain_spec(actor) if dm is not None else None
+                if spec is not None and skill == spec.domain_id:
+                    # The old skill catalog must not bypass clash neutralization or burnout.
+                    inst = dm.expand(game, actor, spec)
+                    dmg = 0.0
+                    if inst is not None:
+                        events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
+                else:
+                    dmg = _apply_damage_to_actor(game, actor, target, skill, profile)
                 actor.ai_cast_count = int(getattr(actor, "ai_cast_count", 0)) + 1
                 actor.ai_cooldown = profile.attack_cooldown
                 actor.ai_pending_skill = ""

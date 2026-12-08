@@ -37,6 +37,7 @@ import world_runtime  # noqa: E402
 import merlin_boss  # noqa: E402
 import shinjuku_duel  # noqa: E402
 import boss_ai  # noqa: E402
+import domain_engine  # noqa: E402
 import chunk_culling  # noqa: E402
 import mesh_sculptor  # noqa: E402
 import scene_blueprint  # noqa: E402
@@ -3543,6 +3544,7 @@ class WorldGame:
         self.cell_aspect = float(cell_aspect)
         self.atmosphere = None
         self.chunk_index = None
+        self.domain_manager = domain_engine.DomainManager()
         if scene_path is not None or scene_id is not None:
             if scene_path is not None:
                 bp = scene_blueprint.load_scene_blueprint(scene_path)
@@ -3809,6 +3811,8 @@ class WorldGame:
         self.damage_effect.reset(self.rasterizer)
         self.cut_manager.reset()
         skill_runtime.reset_destruction(self)
+        if hasattr(self, 'domain_manager'):
+            self.domain_manager.reset()
         self.slash_system.reset()
         self.effect_engine.reset()
         self._refresh_loadout(force=True)
@@ -5442,6 +5446,18 @@ class WorldGame:
                 label,
                 "#d98a91",
             )
+        if hasattr(self, "domain_manager"):
+            dom_hud = self.domain_manager.hud_status()
+            if dom_hud:
+                label = dom_hud[: self.columns - 4]
+                x = (self.columns - len(label)) // 2
+                self.grid.erase(x - 1, 5, x + len(label) + 1, 6)
+                self.grid.text(x, 5, label, "#ff9ef2")
+                bar = self.domain_manager.hud_bar(min(24, self.columns - 6))
+                if bar:
+                    x = (self.columns - len(bar)) // 2
+                    self.grid.erase(x, 6, x + len(bar), 7)
+                    self.grid.text(x, 6, bar, "#e69aff")
         duel = boss_ai.active_duel_pair(self)
         if duel is not None:
             a, b = duel
@@ -5487,6 +5503,28 @@ class WorldGame:
         shown = body[:width - 4]
         self.grid.text((self.columns - len(shown)) // 2, y0 + 4, shown, "#f0d5a0")
 
+    def _draw_reality_marble(self):
+        # A reversible visual battlefield override; leave collision and terrain data intact.
+        for dom in self.domain_manager.active.values():
+            if dom.clashing or dom.spec.domain_type != "reality_marble":
+                continue
+            cx, cy, cz = dom.center
+            px, _, pz = self.camera.position
+            if math.hypot(px - cx, pz - cz) <= dom.spec.radius:
+                bg = np.frombuffer(self.grid._bg_colors, dtype="<u4")
+                r, g, b = dom.spec.tint_rgb
+                bg[:] = (
+                    (((bg & 255) + 3 * r) // 4)
+                    | (((((bg >> 8) & 255) + 3 * g) // 4) << 8)
+                    | (((((bg >> 16) & 255) + 3 * b) // 4) << 16)
+                )
+            for i in range(24):
+                angle = i * 2.399963
+                radius = dom.spec.radius * math.sqrt((i + 1) / 25.0)
+                y = cy + 1.0 + 11.0 * (1.0 - (self.elapsed * 1.7 + i * .37) % 1.0)
+                self._put_world((cx + math.cos(angle) * radius, y, cz + math.sin(angle) * radius),
+                                "†", "#ffd598")
+
     def render(self, fps=0.0):
         started = time.perf_counter()
         self.grid.clear()
@@ -5518,6 +5556,7 @@ class WorldGame:
             depth_buf = getattr(self.rasterizer, "depth", None) if self.rasterizer is not None else None
             chunk_culling.apply_atmosphere_and_weather(self.grid, depth_buf, self.atmosphere, self.elapsed, columns=self.columns, rows=self.rows)
         self.last_fps = fps
+        self._draw_reality_marble()
         self._draw_hud(fps)
         return self.grid
 
