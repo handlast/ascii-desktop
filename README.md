@@ -102,6 +102,11 @@ python .\比赛交付\verify_submission.py
 python -m pytest -q .\engine
 ```
 
+Agent-generated scenes must follow [engine/SCENE_QUALITY.md](engine/SCENE_QUALITY.md).
+The shared material/quality pipeline, scene-destruction API, benchmark boundaries
+and remaining physical-display acceptance limits are recorded in
+[ENGINE_CORE_REFORM_2026-12-07.md](ENGINE_CORE_REFORM_2026-12-07.md).
+
 See [比赛交付/verification.json](比赛交付/verification.json) for artifact hashes,
 frame health and the current verification result.
 
