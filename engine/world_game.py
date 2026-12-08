@@ -27,6 +27,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import glyph_vectors  # noqa: E402
+import scene_destruction  # noqa: E402
 import skill_composition  # noqa: E402
 import skill_effects  # noqa: E402
 import visual_director  # noqa: E402
@@ -3540,6 +3541,10 @@ class WorldGame:
         self.black_holes = []
         self.slash_impacts = []
         self.pending_time_slashes = []
+        self.debris_chunks = []
+        self.erased_env_indexes = set()
+        self._destruction_claimed = None
+        self._destructible_env_mask = None
         self.cast_sequence = 0
         self.respawn_remaining = 0.0
         self.last_runtime_write = -1.0
@@ -3612,6 +3617,7 @@ class WorldGame:
         self.message_until = self.elapsed + 4.0
         self.damage_effect.reset(self.rasterizer)
         self.cut_manager.reset()
+        scene_destruction.reset(self)
         self.slash_system.reset()
         self.effect_engine.reset()
         self._refresh_loadout(force=True)
@@ -3991,9 +3997,24 @@ class WorldGame:
             freeze=freeze,
         )
         self.black_holes.append(field_effect)
+        self.destruct_environment(
+            "uproot",
+            field_effect.center,
+            9.0,
+        )
         self._sync_black_hole(field_effect, 0.0)
         action = "attracts and freezes" if freeze else "attracts"
         self._set_message(f"Black hole {action} light vectors.")
+
+    def destruct_environment(self, mode, center, radius, *, strength=1.0):
+        """Shared entry point for agent-authored environment effects."""
+        return scene_destruction.destroy(
+            self,
+            mode,
+            center,
+            radius,
+            strength=strength,
+        )
 
     def _sync_black_hole(self, field_effect, dt):
         field_effect.remaining = max(0.0, field_effect.remaining - dt)
@@ -4221,6 +4242,7 @@ class WorldGame:
         self._update_slash_impacts(dt)
         self.cut_manager.update(dt, self.camera.position)
         self._update_black_holes(dt)
+        scene_destruction.update(self, dt)
         self.roster.update(dt, self.elapsed)
         command = self.roster.take_pending_command()
         if command and command.get("kind") == "rechallenge-colossus":
@@ -5267,7 +5289,12 @@ class WorldGame:
         if scenario == "arena-wide":
             z += 24.0
             pitch = 0.10
-        elif scenario in ("boss-front", "slash-flight", "time-slash"):
+        elif scenario in (
+            "boss-front",
+            "slash-flight",
+            "time-slash",
+            "black-hole",
+        ):
             z -= 1.0
             pitch = 0.17
         elif scenario in ("armor-broken", "phase-two"):
@@ -5338,6 +5365,14 @@ class WorldGame:
                 camera_snapshot=slash_camera,
             )
             self.slash_system.update(0.055)
+        elif scenario == "black-hole":
+            self.cast_black_hole(
+                (
+                    boss.anchor[0],
+                    boss.base_y + 9.0,
+                    boss.anchor[1],
+                )
+            )
         elif scenario == "time-slash":
             self.start_time_slash(
                 180.0,
@@ -5409,6 +5444,7 @@ def preview_suite(args):
     scenarios = (
         "arena-wide",
         "boss-front",
+        "black-hole",
         "slash-flight",
         "time-slash",
         "armor-broken",

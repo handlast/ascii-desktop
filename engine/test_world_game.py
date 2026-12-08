@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -248,7 +249,14 @@ class WorldGenerationTest(unittest.TestCase):
             game.close()
 
     def test_cpu_fallback_keeps_normal_slash_collision(self):
-        game = world_game.WorldGame(96, 32, backend="cpu")
+        directory = tempfile.TemporaryDirectory(prefix="world-game-cpu-")
+        self.addCleanup(directory.cleanup)
+        game = world_game.WorldGame(
+            96,
+            32,
+            backend="cpu",
+            runtime_dir=Path(directory.name),
+        )
         try:
             actor = game.roster.actors["sunfall-colossus"]
             positions = np.asarray([

@@ -12,7 +12,14 @@ effects and HUD text through one glyph-vector scene:
    active masks through one instanced OpenGL pass.
 3. `SkillEffectEngine` resolves renderer-independent `SkillCommand` objects.
 4. `MonsterRoster` reconciles live actors with `world-roster/1`.
-5. `save_preview()` provides deterministic headless PNG acceptance frames.
+5. `scene_destruction.py` moves or erases bounded authored environment cells
+   through the same mutable rasterizer offsets and active mask.
+6. `save_preview()` provides deterministic headless PNG acceptance frames.
+
+Environment destruction uses the slash system's spatial hash, caps each cast
+and the retained debris chunks, preserves terrain/water and character cells,
+and restores every touched cell on reset. Black holes uproot nearby authored
+props; spatial slash retains its more precise planar-cut path.
 
 The Numba raster path remains the default. At the current 254×70 cell surface,
 GPU readback costs more than its raster work; `--backend gpu` exists for
@@ -50,7 +57,8 @@ Current mappings:
 | Golden chain | `control`, `poise_damage` |
 
 The renderer-independent command layer prevents skills from mutating rasterizer
-arrays directly. Commands are resolved once per target and cast. Multiplicative
+arrays directly, except through the bounded `scene_destruction` API. Commands
+are resolved once per target and cast. Multiplicative
 buffs are combined before damage and poise resolution, so registration order does
 not change the result. Every skill also declares a `VectorControlSpec`, so damage
 numbers cannot exist without a concrete behavior for the affected glyph vectors.

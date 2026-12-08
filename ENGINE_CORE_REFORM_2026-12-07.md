@@ -57,6 +57,19 @@ default import path.
 - Replaced the NumPy bloom fallback's wrapping `roll` pass with a bounded 3x3
   maximum and matched compiled-kernel rounding. Numba-free installations now
   produce the same postprocessed frame.
+- Replaced the prepared-glyph `lru_cache`'s recursive entity-tree hash with a
+  bounded identity-keyed cache. Static geometry is prepared once while poses,
+  skeletal animation and camera transforms remain per-frame.
+- Added an ordered batch write path for authored glyph layers. It preserves the
+  depth/alpha/multi-layer stack contract with one Python dispatch per visible
+  batch instead of one call per cell.
+- Extended material context to include entity name and description, and added
+  common Chinese semantic names across terrain, water, architecture,
+  vegetation, creature, armor, effect, structure and accent classes.
+- Added bounded scene destruction through `WorldGame.destruct_environment()`.
+  Black holes uproot eligible authored props through the existing spatial hash;
+  erasure, blast and shred modes share capped debris physics and reset restored
+  active masks and offsets. Terrain, water and character vectors are excluded.
 - Added P95 timing to both the offscreen benchmark and hidden-window report.
 
 ## Cleanup accounting
@@ -122,6 +135,12 @@ baseline median 8.217 ms / P95 9.131 ms; candidate median 8.175 ms / P95
 faster at P95 in this fixed workload after moving the tint out of the frame
 loop.
 
+The generic Semantic Magic Caster scene was also measured at `254x70` across
+four alternating 120-frame runs. Against `86d6c4a`, whole-scene median fell
+from 8.773 ms to 6.247 ms and P95 from 10.356 ms to 7.518 ms, improvements of
+28.8% and 27.4%. This path includes environment painting, posed entities,
+Numba projection, authored layer composition and scene-specific overlays.
+
 The optional GPU-only environment selected `backend=gpu` through `auto` and
 completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working
 fallback, but remains slower than the Numba raster on this machine because each
@@ -135,6 +154,7 @@ Same scene and resolution, no temporal interpolation:
 - [Candidate boss](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews/boss-front.png)
 - [Baseline slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/baseline-previews/slash-flight.png)
 - [Candidate slash](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews/slash-flight.png)
+- [Black-hole destruction preview](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/previews-blackhole/black-hole.png)
 - [Side-by-side baseline and candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/comparison.png)
 - [Generic agent scene: baseline](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-baseline.png)
 - [Generic agent scene: candidate](D:/CLAUDE工作区/ascll桌面-core-v1/tmp/engine-core-final/semantic-candidate.png)
@@ -169,7 +189,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `209 passed, 19 skipped, 43 subtests passed`; GPU vector 10/10; GPU
+Results: `215 passed, 19 skipped, 66 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 A detached worktree containing only the committed tree, without the local
