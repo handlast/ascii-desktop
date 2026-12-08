@@ -10,7 +10,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import numpy as np
+
 import scene_destruction
+import sound_fx
 
 
 @dataclass
@@ -275,6 +278,7 @@ class CombatFeelEngine:
                     ratio = p1.power / max(1e-9, p2.power)
                     scene_destruction.destroy(game, "blast", mid, max(p1.dest_radius, p2.dest_radius) * 1.15, strength=1.55)
                     self.trigger_hitstop(0.09)
+                    sound_fx.play("black_flash")
                     self.trigger_shake(1.15, 0.40, origin=mid, cam_pos=cam_pos)
                     if 1.0 / 1.55 <= ratio <= 1.55:
                         dead_ids.add(p1.identifier)
@@ -367,3 +371,248 @@ class CombatFeelEngine:
                 if 1 <= cy < rows - 2:
                     cx = max(1, min(cols - len(ft.text) - 1, cx))
                     grid.text(cx, cy, ft.text[: max(0, cols - 2)], ft.color)
+
+
+# ---------------------------------------------------------------------------
+# 3. Universal Procedural Limb & Body Combat Animation (Zero Extra Voxels!)
+# ---------------------------------------------------------------------------
+
+def _classify_anim_zone(part_name: str) -> str:
+    low = str(part_name or "").lower()
+    if any(k in low for k in ("wheel", "halo", "aura", "orb", "ring")):
+        return "aura"
+    if any(k in low for k in ("wing", "feather")):
+        return "wing"
+    if any(k in low for k in ("arm", "hand", "blade", "sword", "claw", "staff", "weapon")):
+        return "arm"
+    if any(k in low for k in ("head", "hair", "crown", "antler", "horn", "face")):
+        return "head"
+    if any(k in low for k in ("leg", "shin", "foot", "pants", "hakama", "tail")):
+        return "leg"
+    return "torso"
+
+
+def step_actor_animations(game, dt: float, elapsed: float):
+    """Apply crisp, reversible per-part procedural combat poses (breathe, wind-up, strike lunge, hit recoil, stride)."""
+    rasterizer = getattr(game, "rasterizer", None)
+    roster = getattr(game, "roster", None)
+    if rasterizer is None or roster is None or dt <= 0.0:
+        return
+
+    n_off = len(rasterizer.offsets)
+    actors = list(roster.actors.values())
+    by_id = {a.identifier: a for a in actors}
+
+    for actor in actors:
+        if not actor.part_glyphs:
+            continue
+        # Decay short pose timers
+        actor._strike_timer = max(0.0, float(getattr(actor, "_strike_timer", 0.0)) - dt)
+        actor._recoil_timer = max(0.0, float(getattr(actor, "_recoil_timer", 0.0)) - dt)
+
+        # Undo previous frame's animation delta so anchor movement & cut_offsets NEVER drift!
+        prev_deltas: dict[str, tuple[float, float, float]] = getattr(actor, "_anim_prev_deltas", None) or {}
+        if prev_deltas:
+            for pname, (pdx, pdy, pdz) in prev_deltas.items():
+                idxs = actor.part_glyphs.get(pname)
+                if idxs and (abs(pdx) > 1e-5 or abs(pdy) > 1e-5 or abs(pdz) > 1e-5):
+                    arr = np.asarray(idxs, dtype=np.intp)
+                    arr = arr[arr < n_off]
+                    if len(arr):
+                        rasterizer.offsets[arr, 0] -= pdx
+                        rasterizer.offsets[arr, 1] -= pdy
+                        rasterizer.offsets[arr, 2] -= pdz
+        actor._anim_prev_deltas = {}
+
+        if not actor.alive or not getattr(actor, "roster_visible", True):
+            continue
+
+        # Determine facing vector toward current target (defaults to +Z)
+        fx, fz = 0.0, 1.0
+        tid = getattr(actor, "ai_target_id", "")
+        if tid and tid in by_id:
+            tx, tz = by_id[tid].anchor
+            ax, az = actor.anchor
+            d = math.hypot(tx - ax, tz - az)
+            if d > 0.1:
+                fx, fz = (tx - ax) / d, (tz - az) / d
+
+        tele = float(getattr(actor, "ai_telegraph", 0.0))
+        strike = float(getattr(actor, "_strike_timer", 0.0))
+        recoil = float(getattr(actor, "_recoil_timer", 0.0))
+        phase = elapsed * 3.0 + (hash(actor.identifier) % 13) * 0.45
+        breathe = math.sin(phase) * 0.22
+        stride = math.sin(elapsed * 9.5 + (hash(actor.identifier) % 7)) * 0.24 if tid else 0.0
+
+        new_deltas: dict[str, tuple[float, float, float]] = {}
+        for pname, idxs in actor.part_glyphs.items():
+            if not idxs or pname in getattr(actor, "severed_parts", ()):
+                continue
+            zone = _classify_anim_zone(pname)
+            dx = dy = dz = 0.0
+
+            # 1) Base breathing & aura hover
+            if zone in ("torso", "head"):
+                dy += breathe
+            elif zone == "aura":
+                dy += math.sin(phase * 1.8) * 0.38
+            elif zone == "wing":
+                dy += math.sin(phase * 2.2) * 0.55
+            elif zone == "leg":
+                sign = 1.0 if ("left" in pname.lower() or (hash(pname) & 1)) else -1.0
+                dy += max(0.0, stride * sign)
+
+            # 2) Telegraph Wind-Up: arms raise high & pull back, torso leans back!
+            if tele > 0.0:
+                w = min(1.0, tele / 0.35)
+                if zone == "arm":
+                    dy += 1.25 * w
+                    dx -= fx * 0.65 * w
+                    dz -= fz * 0.65 * w
+                elif zone in ("torso", "head"):
+                    dx -= fx * 0.35 * w
+                    dz -= fz * 0.35 * w
+                elif zone == "aura":
+                    dy += 0.60 * w
+
+            # 3) Strike Follow-Through Lunge: torso & arms snap forward aggressively!
+            if strike > 0.0:
+                s = min(1.0, strike / 0.26)
+                if zone == "arm":
+                    dx += fx * 1.85 * s
+                    dz += fz * 1.85 * s
+                    dy -= 0.45 * s
+                elif zone in ("torso", "head"):
+                    dx += fx * 0.85 * s
+                    dz += fz * 0.85 * s
+
+            # 4) Hit Recoil Flinch: head & torso snap back with impact jitter!
+            if recoil > 0.0:
+                r = min(1.0, recoil / 0.22)
+                jitter = math.sin(elapsed * 65.0) * 0.25 * r
+                if zone in ("head", "torso", "arm"):
+                    dx += (-fx * 0.90 + jitter) * r
+                    dz += (-fz * 0.90 - jitter) * r
+                    dy += 0.18 * r
+
+            if abs(dx) > 1e-4 or abs(dy) > 1e-4 or abs(dz) > 1e-4:
+                arr = np.asarray(idxs, dtype=np.intp)
+                arr = arr[arr < n_off]
+                if len(arr):
+                    rasterizer.offsets[arr, 0] += dx
+                    rasterizer.offsets[arr, 1] += dy
+                    rasterizer.offsets[arr, 2] += dz
+                    new_deltas[pname] = (dx, dy, dz)
+
+        actor._anim_prev_deltas = new_deltas
+
+
+# ---------------------------------------------------------------------------
+# 4. Fighting-Game Top VS Health Bars (with Delayed Damage Trail) + 3D Overhead Bars
+# ---------------------------------------------------------------------------
+
+def _actor_status_tag(actor) -> str:
+    tags = []
+    if actor.preset == "gojo_satoru":
+        tags.append("INFINITY")
+    if float(getattr(actor, "domain_burnout", 0.0)) > 0.0:
+        tags.append("BURNOUT")
+    if actor.preset == "mahoraga":
+        if actor.adaptation_immune:
+            tags.append(f"IMMUNE:{len(actor.adaptation_immune)}")
+        elif actor.adaptation_stacks:
+            top = max(actor.adaptation_stacks.values())
+            tags.append(f"WHEEL {top}/4")
+    if actor.preset == "merged_beast_agito":
+        tags.append("RCT")
+    if float(getattr(actor, "time_lock_remaining", 0.0)) > 0.0:
+        tags.append("STUN")
+    return f" [{' '.join(tags)}]" if tags else ""
+
+
+def _build_bar_segments(hp: float, trail_hp: float, max_hp: float, width: int) -> tuple[str, str, str]:
+    m = max(1.0, float(max_hp))
+    fill_n = max(0, min(width, int(round((max(0.0, hp) / m) * width))))
+    trail_n = max(fill_n, min(width, int(round((max(hp, trail_hp) / m) * width))))
+    return ("█" * fill_n, "▒" * (trail_n - fill_n), "░" * (width - trail_n))
+
+
+def draw_boss_health_bars(game, dt: float = 0.033):
+    """Draw polished fighting-game VS health bars (with damage trail & status badges) + 3D overhead bars."""
+    grid = getattr(game, "grid", None)
+    roster = getattr(game, "roster", None)
+    if grid is None or roster is None:
+        return
+    cols, rows = int(game.columns), int(game.rows)
+    if cols < 48 or rows < 18:
+        return
+
+    alive_bosses = [
+        a for a in roster.actors.values()
+        if a.alive and getattr(a, "roster_visible", True) and a.max_hp >= 300.0
+    ]
+    if not alive_bosses:
+        return
+
+    # Smoothly drain delayed damage trail (`_display_hp`) toward actual `hp`
+    for a in alive_bosses:
+        dhp = float(getattr(a, "_display_hp", a.hp))
+        if dhp < a.hp:
+            dhp = a.hp
+        elif dhp > a.hp:
+            dhp = max(a.hp, dhp - max(60.0, a.max_hp * 0.35) * dt)
+        a._display_hp = dhp
+
+    import boss_ai
+    duel = boss_ai.active_duel_pair(game)
+
+    # 1) Top Fighting-Game Split VS Health Bars when two opposing Bosses are fighting!
+    if duel is not None:
+        left_a, right_a = duel
+        bar_w = max(12, min(32, (cols - 30) // 2))
+        mid_x = cols // 2
+
+        # Left fighter (Team A - Cyan/Ice)
+        l_name = f"{left_a.preset.upper()}{_actor_status_tag(left_a)} {left_a.hp:.0f}/{left_a.max_hp:.0f}"
+        l_fill, l_trail, l_empty = _build_bar_segments(left_a.hp, getattr(left_a, "_display_hp", left_a.hp), left_a.max_hp, bar_w)
+        lx = max(2, mid_x - 4 - bar_w)
+        grid.text(lx, 2, l_name[: bar_w + 10], "#75e8ff")
+        grid.text(lx, 3, l_fill, "#48d6ff")
+        grid.text(lx + len(l_fill), 3, l_trail, "#ffe066")
+        grid.text(lx + len(l_fill) + len(l_trail), 3, l_empty, "#263448")
+
+        # Center VS badge
+        grid.text(mid_x - 2, 3, " VS ", "#ffdd66")
+
+        # Right fighter (Team B - Crimson/Gold)
+        r_name = f"{right_a.preset.upper()}{_actor_status_tag(right_a)} {right_a.hp:.0f}/{right_a.max_hp:.0f}"
+        r_fill, r_trail, r_empty = _build_bar_segments(right_a.hp, getattr(right_a, "_display_hp", right_a.hp), right_a.max_hp, bar_w)
+        rx = min(cols - bar_w - 2, mid_x + 3)
+        grid.text(rx, 2, r_name[: max(8, cols - rx - 1)], "#ff7b8a")
+        grid.text(rx, 3, r_fill, "#ff4f64")
+        grid.text(rx + len(r_fill), 3, r_trail, "#ffd24d")
+        grid.text(rx + len(r_fill) + len(r_trail), 3, r_empty, "#3a222c")
+
+    # 2) Compact 3D Overhead Mini-Bars above every visible Boss / Summon (Mahoraga, Agito, etc.)
+    proj_fn = getattr(game, "_project_world", None)
+    if proj_fn is None:
+        return
+    mini_w = 12
+    for actor in alive_bosses:
+        ax, az = actor.anchor
+        head_y = float(getattr(actor, "base_y", 0.0)) + float(getattr(actor, "center_height", 6.0)) * 2.15 + 1.5
+        sc = proj_fn((ax, head_y, az))
+        if sc is None:
+            continue
+        cx, cy = int(sc[0]), int(sc[1])
+        if not (6 <= cy < rows - 5 and 8 <= cx < cols - 8):
+            continue
+        title = f"{actor.preset.split('_')[-1].upper()}{_actor_status_tag(actor)}"
+        fill, trail, empty = _build_bar_segments(actor.hp, getattr(actor, "_display_hp", actor.hp), actor.max_hp, mini_w)
+        x0 = max(2, min(cols - mini_w - 2, cx - mini_w // 2))
+        tx0 = max(2, min(cols - len(title) - 2, cx - len(title) // 2))
+        col_main = "#5ee4ff" if getattr(actor, "faction", "") == "team_a" else "#ff6878"
+        grid.text(tx0, cy - 1, title[: cols - tx0 - 1], col_main)
+        grid.text(x0, cy, fill, col_main)
+        grid.text(x0 + len(fill), cy, trail, "#ffe066")
+        grid.text(x0 + len(fill) + len(trail), cy, empty, "#2a3040")

@@ -38,6 +38,7 @@ import merlin_boss  # noqa: E402
 import shinjuku_duel  # noqa: E402
 import boss_ai  # noqa: E402
 import combat_feel  # noqa: E402
+import sound_fx  # noqa: E402
 import domain_engine  # noqa: E402
 import chunk_culling  # noqa: E402
 import mesh_sculptor  # noqa: E402
@@ -2969,6 +2970,8 @@ class MonsterRoster:
         self.actors = dict(self.base_actors)
         self.dynamic_entities = []
         self.dynamic_ids = set()
+        self.session_spawns = {}
+        self.suppressed_ids = set()
         self.dynamic_part_names = {}
         self.last_revision = 0
         self.last_check = -1.0
@@ -2999,6 +3002,9 @@ class MonsterRoster:
             spawn["id"]: spawn
             for spawn in document["spawns"]
         }
+        by_id.update(self.session_spawns)
+        for identifier in self.suppressed_ids:
+            by_id.pop(identifier, None)
         command = document.get("command")
         if (
             isinstance(command, dict)
@@ -3569,6 +3575,7 @@ class WorldGame:
         runtime_dir=None,
         scene_id=None,
         scene_path=None,
+        duel_preset=None,
     ):
         if columns < 32 or rows < 18:
             raise ValueError("游戏窗口至少需要 32 x 18 字符格")
@@ -3579,6 +3586,8 @@ class WorldGame:
         self.chunk_index = None
         self.domain_manager = domain_engine.DomainManager()
         self.combat_feel = combat_feel.CombatFeelEngine()
+        self.time_scale = 1.0
+        self.duel_preset = duel_preset
         generation_started = time.perf_counter()
         if scene_path is not None or scene_id is not None:
             if scene_path is not None:
@@ -3772,6 +3781,8 @@ class WorldGame:
             self._set_message(
                 "The Stone Heart answers. The colossus rises for another trial."
             )
+        if self.duel_preset:
+            self.spawn_duel_preset(self.duel_preset)
 
     def _maybe_enable_adaptive_gpu(self):
         if (
@@ -4405,6 +4416,7 @@ class WorldGame:
         dt = _clamp(float(dt), 0.0, 0.08)
         if self.combat_feel.step_feel_timers(dt):
             return
+        dt *= self.time_scale
         self.elapsed += dt
         if self.elapsed - self.last_loadout_check >= 0.5:
             self.last_loadout_check = self.elapsed
@@ -4521,6 +4533,28 @@ class WorldGame:
         self._update_composites(dt)
         self._update_stone_heart()
         self._write_runtime()
+
+    def toggle_slow_motion(self) -> float:
+        self.time_scale = 0.25 if float(getattr(self, "time_scale", 1.0)) > 0.5 else 1.0
+        self._set_message(f"TIME SCALE: {self.time_scale:.2f}x (Press T to toggle)")
+        return self.time_scale
+
+    def spawn_duel_preset(self, preset: str):
+        if str(preset or "").lower() != "shinjuku":
+            return
+        if self.world.boss is not None:
+            self.roster.suppressed_ids.add(self.world.boss.identifier)
+            self.world.boss.dead = True
+        ax, az = self.world.shrine
+        for name, x, hp, faction in (
+            (shinjuku_duel.GOJO_PRESET, ax - 12.0, 1800.0, "team_a"),
+            (shinjuku_duel.SUKUNA_PRESET, ax + 12.0, 1850.0, "team_b"),
+        ):
+            spawn = world_runtime.basic_spawn(name, anchor=(x, az), hp=hp, faction=faction)
+            spawn["id"] = f"duel-{name}"
+            self.roster.session_spawns[spawn["id"]] = spawn
+        self.roster.sync(force=True)
+        self._set_message("SHINJUKU SHOWDOWN: GOJO SATORU vs RYOMEN SUKUNA!")
 
     def _update_boss_combat(self, dt):
         boss = self.world.boss
@@ -5503,6 +5537,9 @@ class WorldGame:
             a, b = duel
             banner = f"VS DUEL  {a.preset.upper()} {a.hp:.0f}/{a.max_hp:.0f}  VS  {b.preset.upper()} {b.hp:.0f}/{b.max_hp:.0f}"
             self.grid.text(max(2, (self.columns - len(banner)) // 2), 4, banner[: max(0, self.columns - 4)], "#75e8ff")
+        combat_feel.draw_boss_health_bars(self)
+        if float(getattr(self, "time_scale", 1.0)) < 0.99:
+            self.grid.text(max(2, self.columns - 18), 1, f"[SLOW-MO {self.time_scale:.2f}x]", "#ffe066")
         if self.elapsed < self.message_until:
             text = self.message[: max(0, self.columns - 8)]
             x = max(2, (self.columns - len(text)) // 2)
@@ -5618,6 +5655,9 @@ class WorldGame:
     def summary(self):
         return {
             "scene_id": self.scene_id,
+            "duel": self.duel_preset,
+            "duel_fighters": [a.preset for a in self.roster.actors.values()
+                             if a.identifier in self.roster.session_spawns and a.alive and a.roster_visible],
             "backend": self.backend,
             "backend_detail": self.backend_detail,
             "grid": [self.columns, self.rows],
@@ -5847,6 +5887,7 @@ def benchmark(args):
             args.size[0],
             args.size[1],
             backend=args.backend,
+            duel_preset=args.duel,
             runtime_dir=runtime_dir,
             scene_id=args.scene,
         )
@@ -5869,7 +5910,7 @@ def benchmark(args):
             )
             world_runtime.atomic_write_json(game.roster_path, document)
             game.roster.sync(force=True)
-            if not args.scene:
+            if not args.scene and not args.duel:
                 game.configure_preview("boss-front")
             for _ in range(5):
                 game.update(1.0 / 60.0)
@@ -5939,7 +5980,9 @@ def benchmark(args):
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
-def _launch_runtime_dir(scene):
+def _launch_runtime_dir(scene, duel=None):
+    if duel:
+        return world_runtime.default_runtime_dir() / "duels" / (scene or "sunfall_vale") / duel
     return world_runtime.default_runtime_dir() / "scenes" / scene if scene else None
 
 
@@ -5981,9 +6024,10 @@ def run_window(args):
         surface.cols,
         surface.rows,
         backend=args.backend,
+        duel_preset=args.duel,
         cell_aspect=surface.aspect,
         scene_id=args.scene,
-        runtime_dir=_launch_runtime_dir(args.scene),
+        runtime_dir=_launch_runtime_dir(args.scene, args.duel),
     )
     surface.set_mouse_look(True)
     surface.on_close = lambda: setattr(surface, "alive", False)
@@ -5992,6 +6036,7 @@ def run_window(args):
     previous_console = False
     previous_rechallenge = False
     previous_damage = False
+    previous_slowmo = False
     previous_hotkeys = {str(i): False for i in range(1, 6)}
     pointer_down = False
     slash_distance = 0.0
@@ -6007,6 +6052,7 @@ def run_window(args):
     previous_loop_started = None
     started = time.perf_counter()
     deadline = started + args.seconds if args.seconds is not None else None
+    sound_fx.DEFAULT_SOUND_BANK.enabled = True
     try:
         while surface.alive:
             desktop.pump_messages()
@@ -6081,6 +6127,10 @@ def run_window(args):
             console = focused and key_down(0x4D)
             rechallenge = focused and key_down(0x45)
             damage = focused and key_down(0x46)
+            slowmo = focused and key_down(0x54)
+            if slowmo and not previous_slowmo:
+                game.toggle_slow_motion()
+            previous_slowmo = slowmo
             jump = space and not previous_space
             if reset and not previous_reset:
                 game.reset()
@@ -6136,6 +6186,8 @@ def run_window(args):
             if sleep_time:
                 time.sleep(sleep_time)
     finally:
+        sound_fx.DEFAULT_SOUND_BANK.enabled = False
+        sound_fx.DEFAULT_SOUND_BANK.close()
         game.close()
         surface.destroy()
         if args.seconds is not None and render_times:
@@ -6157,8 +6209,8 @@ def run_window(args):
 def headless(args):
     columns, rows = args.size
     game = WorldGame(
-        columns, rows, backend=args.backend, scene_id=args.scene,
-        runtime_dir=_launch_runtime_dir(args.scene),
+        columns, rows, backend=args.backend, scene_id=args.scene, duel_preset=args.duel,
+        runtime_dir=_launch_runtime_dir(args.scene, args.duel),
     )
     try:
         grid = game.render()
@@ -6180,6 +6232,7 @@ def main(argv=None):
         "--scene", choices=tuple(scene_blueprint.discover_scenes()),
         help="scene blueprint ID (default: Sunfall Vale)",
     )
+    parser.add_argument("--duel", choices=("shinjuku",), help="launch a boss duel")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--png", help="headless preview output path")
     parser.add_argument("--preview-dir", type=Path)
@@ -6194,6 +6247,8 @@ def main(argv=None):
     )
     parser.add_argument("--hidden", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.duel and args.scene is None:
+        args.scene = "shibuya_crossing"
     if args.benchmark_frames is not None and args.benchmark_frames < 1:
         parser.error("--benchmark-frames must be at least 1")
     if args.preview_dir is not None:

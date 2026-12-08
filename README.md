@@ -15,7 +15,8 @@ python -m pip install -r requirements.txt
 ```
 
 Then double-click `启动大涩谷.cmd` for Shibuya Crossing or `启动日光谷.cmd`
-for the original valley. If using a repository-local `.venv`, install those
+for the original valley. Double-click `启动大涩谷-五条悟VS宿傩.cmd` to start
+the preset duel; press `T` to toggle quarter-speed playback. If using a repository-local `.venv`, install those
 dependencies into it; the Shibuya launcher prefers that environment.
 
 ```powershell

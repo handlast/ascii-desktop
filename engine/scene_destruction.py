@@ -26,6 +26,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import sound_fx
+
 
 FLUID_PARTS = frozenset({"water", "river"})
 TERRAIN_PARTS = frozenset({"ground", "road", "path", "arena-floor"})
@@ -859,6 +861,7 @@ def update(game, dt: float):
                     feel = getattr(game, "combat_feel", None)
                     if feel is not None:
                         feel.trigger_shake(0.85, 0.34, origin=blk.centroid, cam_pos=getattr(getattr(game, "camera", None), "position", None))
+                    sound_fx.play("collapse")
                     sub_blocks = _cluster_into_rigid_blocks(
                         game,
                         blk.indices,

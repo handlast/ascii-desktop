@@ -149,5 +149,47 @@ class CombatFeelAndProjectileTest(unittest.TestCase):
                 game.close()
 
 
+    def test_procedural_limb_animation_moves_parts_without_drift_and_draws_vs_bars(self):
+        with tempfile.TemporaryDirectory(prefix="anim-bars-") as td:
+            game = world_game.WorldGame(160, 48, backend="raster", runtime_dir=Path(td), scene_id="shibuya_crossing")
+            try:
+                game.world.boss.roster_visible = False
+                game.world.boss.dead = True
+                sp_g = world_runtime.basic_spawn(shinjuku_duel.GOJO_PRESET, anchor=(-8.0, -4.0), hp=1800.0, faction="team_a")
+                sp_s = world_runtime.basic_spawn(shinjuku_duel.SUKUNA_PRESET, anchor=(8.0, -4.0), hp=1850.0, faction="team_b")
+                gojo = game.roster._create_dynamic_actor(sp_g)
+                sukuna = game.roster._create_dynamic_actor(sp_s)
+                game.roster._apply_spawn_stats(gojo, sp_g)
+                game.roster._apply_spawn_stats(sukuna, sp_s)
+                game.roster.actors[gojo.identifier] = gojo
+                game.roster.actors[sukuna.identifier] = sukuna
+
+                # Trigger telegraph wind-up on Gojo and verify arm glyphs raise upward cleanly
+                gojo.ai_target_id = sukuna.identifier
+                sukuna.ai_target_id = gojo.identifier
+                gojo.ai_telegraph = 0.35
+                arm_idxs = gojo.part_glyphs["gojo-arm"]
+                y_before = float(game.rasterizer.offsets[arm_idxs[0], 1])
+                combat_feel.step_actor_animations(game, 0.05, 1.0)
+                y_windup = float(game.rasterizer.offsets[arm_idxs[0], 1])
+                self.assertGreater(y_windup, y_before + 0.8)
+
+                # Clear telegraph -> animation delta cleanly resets (zero drift!)
+                gojo.ai_telegraph = 0.0
+                combat_feel.step_actor_animations(game, 0.05, 0.0)
+                y_rest = float(game.rasterizer.offsets[arm_idxs[0], 1])
+                self.assertLess(abs(y_rest - y_before), 0.35)
+
+                # Damage Sukuna -> verify delayed damage trail & VS bars render cleanly
+                sukuna._display_hp = 1850.0
+                sukuna.hp = 1200.0
+                game.render()
+                combat_feel.draw_boss_health_bars(game, dt=0.05)
+                self.assertGreater(sukuna._display_hp, sukuna.hp)
+                self.assertLess(sukuna._display_hp, 1850.0)
+            finally:
+                game.close()
+
+
 if __name__ == "__main__":
     unittest.main()

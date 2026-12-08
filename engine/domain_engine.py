@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass, field
 
 import scene_destruction
+import sound_fx
 
 
 @dataclass(frozen=True)
@@ -245,10 +246,12 @@ class DomainManager:
                 domain_b_owner=rival.owner_id,
                 balance=init_bal,
             )
+            sound_fx.play("domain")
             self._emit(game, f"DOMAIN CLASH! {spec.display_name} VS {rival.spec.display_name} 领域对拼开始！")
             return inst
 
         self.active[owner.identifier] = inst
+        sound_fx.play("domain")
         self._emit(game, f"领域展开 · {spec.display_name} ({spec.domain_type.upper()} Lv.{spec.tier})")
         return inst
 
@@ -409,6 +412,7 @@ class DomainManager:
                         else:
                             target.hp = max(0.0, target.hp - burst)
                         self.notify_owner_damaged(game, target.identifier, burst)
+                sound_fx.play("fuga")
                 self._emit(game, f"灶·开 (THERMOBARIC FUGA)！{dom.spec.display_name} 引爆漫天建筑粉尘产生温压核爆！")
 
     def hud_bar(self, width: int = 24) -> str:

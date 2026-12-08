@@ -20,6 +20,7 @@ import numpy as np
 
 import combat_feel
 import domain_engine
+import sound_fx
 import scene_destruction
 import skill_runtime
 
@@ -301,10 +302,14 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
         if not is_oblit:
             regen = min(target.max_hp - target.hp, (target.max_hp - target.hp) * 0.48 + 75.0)
             target.hp = min(target.max_hp, target.hp + regen)
+            sound_fx.play("wheel_klang")
             if not hook_msg:
                 hook_msg = f"KLANG! 魔虚罗转动法轮适应 [{dtype}] 并瞬间再生 +{regen:.0f} HP！"
 
     register_aggro(target, attacker.identifier, actual + 25.0)
+    attacker._strike_timer = 0.28
+    if actual > 0.0:
+        target._recoil_timer = 0.22
     dm = getattr(game, "domain_manager", None)
     if dm is not None and actual > 0.0:
         dm.notify_owner_damaged(game, target.identifier, actual)
@@ -342,6 +347,7 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
             feel.trigger_shake(1.1 if actual >= 100.0 else 0.65, 0.32, origin=tpos, cam_pos=cam_pos)
             label = f"BLACK FLASH! -{actual:.0f}" if skill_name == "black_flash" else f"{skill_name.upper()} -{actual:.0f}"
             feel.spawn_text(tpos, label, "#ff6878" if skill_name == "black_flash" else "#ffe680", duration=1.3)
+            sound_fx.play("black_flash" if skill_name == "black_flash" else ("fuga" if skill_name in ("fuga_flame", "unlimited_purple", "hollow_purple") else "slash"))
         elif actual <= 0.1 and target.preset == "mahoraga":
             feel.spawn_text(tpos, "IMMUNE (ADAPTED)", "#ffd85c", duration=1.0)
         elif actual > 0.0:
@@ -385,6 +391,7 @@ def _step_knockback_and_wall_slam(game, actor, dt: float):
                 feel.trigger_hitstop(0.065)
                 feel.trigger_shake(0.95, 0.32, origin=impact_pos, cam_pos=getattr(getattr(game, "camera", None), "position", None))
                 feel.spawn_text(impact_pos, "WALL SLAM! -35", "#ff9b54", duration=1.15)
+                sound_fx.play("collapse")
         actor.knockback_vel = [vx * 0.35, vz * 0.35]
         _move_actor(game, actor, step_x * 0.5, step_z * 0.5)
         return
@@ -554,6 +561,7 @@ def step_all(game, dt: float) -> list[str]:
             actor.ai_pending_skill = picked
             actor.ai_telegraph = profile.telegraph_time
 
+    combat_feel.step_actor_animations(game, dt, float(getattr(game, "elapsed", 0.0)))
     return events
 
 
