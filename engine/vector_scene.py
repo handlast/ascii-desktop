@@ -1727,16 +1727,15 @@ class SemanticMagicCasterAquarium(SemanticConstructsAquarium):
         colors = (red | green | blue).tolist()
         char_indexes = cells.char_indexes.tolist()
         alphas = cells.alphas.tolist()
-        for index, x in enumerate(xs):
-            g.put_authored(
-                x,
-                ys[index],
-                cells.glyph_chars[char_indexes[index]],
-                colors[index],
-                depth_values[index],
-                alphas[index],
-                0,
-            )
+        chars = [cells.glyph_chars[index] for index in char_indexes]
+        g.put_authored_batch(
+            xs,
+            ys,
+            chars,
+            colors,
+            depth_values,
+            alphas,
+        )
         g.text(3, 2, "ORBIT CAMERA", "6")
         g.text(3, 4, "LEFT DRAG: ROTATE | WHEEL: ZOOM", "7")
         snapshot = self.camera.snapshot()

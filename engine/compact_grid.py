@@ -180,6 +180,90 @@ class CompactGrid:
         self._alpha[index] = 255 if alpha > 255 else alpha
         self._offset[index] = offset
 
+    def put_authored_batch(
+        self,
+        xs,
+        ys,
+        chars,
+        colors,
+        depths,
+        alphas,
+        offsets=None,
+    ):
+        """Apply an ordered run of z-buffered cells with one dispatch."""
+        if offsets is None:
+            offsets = (0,) * len(xs)
+        columns = self.cols
+        rows = self.rows
+        depth_buffer = self._depth
+        grid_chars = self._chars
+        grid_colors = self._colors
+        grid_alphas = self._alpha
+        grid_offsets = self._offset
+        base_chars = self._base_chars
+        base_colors = self._base_colors
+        base_alphas = self._base_alpha
+        base_offsets = self._base_offset
+        under_chars = self._under_chars
+        under_colors = self._under_colors
+        under_alphas = self._under_alpha
+        under_offsets = self._under_offset
+        multi = self._multi
+        for x, y, char, color, depth, alpha, offset in zip(
+            xs,
+            ys,
+            chars,
+            colors,
+            depths,
+            alphas,
+            offsets,
+        ):
+            if not (0 <= x < columns and 0 <= y < rows) or alpha <= 0:
+                continue
+            index = y * columns + x
+            if depth < depth_buffer[index]:
+                continue
+            color = int(color)
+            stack = multi.get(index)
+            if stack is not None:
+                stack.append((char, color, alpha, offset))
+            elif base_chars[index] != " ":
+                multi[index] = [
+                    (
+                        base_chars[index],
+                        base_colors[index],
+                        base_alphas[index],
+                        base_offsets[index],
+                    ),
+                    (
+                        under_chars[index],
+                        under_colors[index],
+                        under_alphas[index],
+                        under_offsets[index],
+                    ),
+                    (
+                        grid_chars[index],
+                        grid_colors[index],
+                        grid_alphas[index],
+                        grid_offsets[index],
+                    ),
+                    (char, color, alpha, offset),
+                ]
+            else:
+                base_chars[index] = under_chars[index]
+                base_colors[index] = under_colors[index]
+                base_alphas[index] = under_alphas[index]
+                base_offsets[index] = under_offsets[index]
+                under_chars[index] = grid_chars[index]
+                under_colors[index] = grid_colors[index]
+                under_alphas[index] = grid_alphas[index]
+                under_offsets[index] = grid_offsets[index]
+            grid_chars[index] = char
+            grid_colors[index] = color
+            depth_buffer[index] = 255 if depth > 255 else depth
+            grid_alphas[index] = 255 if alpha > 255 else alpha
+            grid_offsets[index] = offset
+
     def text(self, x, y, text, level):
         for offset, char in enumerate(text):
             if char != " ":

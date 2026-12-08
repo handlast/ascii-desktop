@@ -15,6 +15,45 @@ import glyph_vectors  # noqa: E402
 import vector_scene  # noqa: E402
 
 
+class CompactGridBatchTest(unittest.TestCase):
+    def test_authored_batch_matches_ordered_single_writes(self):
+        import aquarium_scene
+
+        sequential = aquarium_scene.CompactGrid(4, 3)
+        batched = aquarium_scene.CompactGrid(4, 3)
+        cells = (
+            (1, 1, "#", 0x112233, 20, 200, 0),
+            (1, 1, "=", 0x445566, 30, 120, 1),
+            (4, 1, "!", 0x778899, 40, 255, 0),
+            (2, 2, "+", 0xABCDEF, 10, 0, 0),
+        )
+        for cell in cells:
+            sequential.put_authored(*cell)
+        batched.put_authored_batch(*zip(*cells))
+
+        for name in (
+            "_chars",
+            "_colors",
+            "_depth",
+            "_base_chars",
+            "_base_colors",
+            "_base_alpha",
+            "_base_offset",
+            "_under_chars",
+            "_under_colors",
+            "_alpha",
+            "_under_alpha",
+            "_offset",
+            "_under_offset",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    list(getattr(sequential, name)),
+                    list(getattr(batched, name)),
+                )
+        self.assertEqual(sequential._multi, batched._multi)
+
+
 @unittest.skipUnless(glyph_numba.njit is not None, "Numba backend unavailable")
 class GlyphBatchTest(unittest.TestCase):
     def test_prepared_scene_cache_uses_entity_identity(self):
