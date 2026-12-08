@@ -576,23 +576,31 @@ function normalizeExternalModel(source, vrm = null) {
   for (const child of meshes) {
     const sourceMaterial = Array.isArray(child.material) ? child.material : [child.material];
     const converted = sourceMaterial.map((old) => {
-      if (old?.isMToonMaterial) return old;
-      if (old?.isMeshStandardMaterial || old?.isMeshPhysicalMaterial) {
-        return toon(
-        old.color?.getHex?.() ?? 0x8290aa,
-        {
-          side: old.side,
-          transparent: old.transparent,
-          opacity: old.opacity,
-          emissive: old.emissive?.getHex?.() ?? 0x000000,
-          emissiveIntensity: 0.35,
-        },
-      );
+      if (!old) return old;
+      const color = old.color?.clone?.() ?? new THREE.Color(0x8290aa);
+      const peak = Math.max(color.r, color.g, color.b);
+      if (peak > 0.62) color.multiplyScalar(0.62 / peak);
+      const material = toon(color.getHex(), {
+        side: old.side,
+        transparent: old.transparent,
+        opacity: old.opacity,
+      });
+      for (const property of [
+        "map",
+        "alphaMap",
+        "normalMap",
+        "aoMap",
+        "vertexColors",
+        "alphaTest",
+        "depthWrite",
+      ]) {
+        if (old[property] !== undefined) material[property] = old[property];
       }
-      return old;
+      material.name = old.name || "ExternalToon";
+      return material;
     });
     child.material = Array.isArray(child.material) ? converted : converted[0];
-    if (!child.material?.isMToonMaterial) {
+    if (!child.material?.transparent) {
       const outlineMaterial = new THREE.MeshBasicMaterial({
         color: 0x000000,
         side: THREE.BackSide,
@@ -611,7 +619,33 @@ function normalizeExternalModel(source, vrm = null) {
   }
   const wrapper = new THREE.Group();
   wrapper.add(model);
-  return { wrapper, model, vrm };
+  const humanoidBones = {};
+  if (vrm?.humanoid?.getNormalizedBoneNode) {
+    for (const name of [
+      "hips",
+      "spine",
+      "chest",
+      "neck",
+      "head",
+      "leftUpperArm",
+      "rightUpperArm",
+      "leftLowerArm",
+      "rightLowerArm",
+      "leftUpperLeg",
+      "rightUpperLeg",
+      "leftLowerLeg",
+      "rightLowerLeg",
+    ]) {
+      const node = vrm.humanoid.getNormalizedBoneNode(name);
+      if (node) {
+        humanoidBones[name] = {
+          node,
+          rest: node.quaternion.clone(),
+        };
+      }
+    }
+  }
+  return { wrapper, model, vrm, humanoidBones };
 }
 
 function createActorModel(preset) {
@@ -631,6 +665,8 @@ function createActorModel(preset) {
       time: 0,
       external: true,
       vrm: normalized.vrm,
+      humanoidBones: normalized.humanoidBones,
+      model: normalized.model,
     };
     return rig;
   }
@@ -681,6 +717,84 @@ function resetPoseTargets(rig) {
   rig.limbs.rightKnee.rotation.set(0, 0, 0);
 }
 
+function applyExternalPose(model, actorState, dt) {
+  const bones = model.humanoidBones;
+  if (!bones || !Object.keys(bones).length) return;
+  for (const { node, rest } of Object.values(bones)) {
+    node.quaternion.copy(rest);
+  }
+  const pose = actorState.pose || "idle";
+  const breathing = Math.sin(model.time * 2.1) * 0.025;
+  const setBone = (name, x = 0, y = 0, z = 0) => {
+    const bone = bones[name];
+    if (!bone) return;
+    const offset = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(x, y, z, "XYZ"),
+    );
+    bone.node.quaternion.multiply(offset);
+  };
+
+  setBone("spine", breathing * 0.25, 0, 0);
+  setBone("chest", -0.035 + breathing, 0, 0);
+  setBone("leftUpperArm", 0.04, 0, -1.16);
+  setBone("rightUpperArm", 0.04, 0, 1.16);
+  setBone("leftLowerArm", -0.12, 0, -0.10);
+  setBone("rightLowerArm", -0.12, 0, 0.10);
+
+  if (pose === "run") {
+    const stride = Math.sin(model.time * 10.5) * 0.72;
+    setBone("leftUpperLeg", stride);
+    setBone("rightUpperLeg", -stride);
+    setBone("leftLowerLeg", Math.max(0, -stride) * 0.55);
+    setBone("rightLowerLeg", Math.max(0, stride) * 0.55);
+    setBone("leftUpperArm", -stride * 0.58, 0, -1.12);
+    setBone("rightUpperArm", stride * 0.58, 0, 1.12);
+  } else if (pose === "windup") {
+    setBone("spine", -0.50);
+    setBone("chest", -0.12, 0, 0);
+    setBone("leftUpperArm", 0.58, 0, -0.70);
+    setBone("rightUpperArm", 0.58, 0, 0.70);
+    setBone("leftLowerArm", -0.46, 0, -0.18);
+    setBone("rightLowerArm", -0.46, 0, 0.18);
+  } else if (pose === "dash") {
+    setBone("spine", -0.43);
+    setBone("leftUpperLeg", 0.68);
+    setBone("rightUpperLeg", -0.58);
+    setBone("leftLowerLeg", 0.26);
+    setBone("rightLowerLeg", 0.48);
+    setBone("leftUpperArm", -0.82, 0, -0.85);
+    setBone("rightUpperArm", -0.52, 0, 0.88);
+  } else if (pose.startsWith("combo")) {
+    const combo = Number(pose.slice(-1));
+    const swing = combo === 1 ? -1 : combo === 2 ? 1 : 0.7;
+    setBone("chest", -0.12, -swing * 0.34, 0);
+    setBone("rightUpperArm", swing * 1.08, 0, 0.44);
+    setBone("rightLowerArm", -0.62, 0, 0.12);
+    setBone("leftUpperArm", -swing * 0.34, 0, -1.02);
+  } else if (pose === "jump") {
+    setBone("spine", -0.20);
+    setBone("leftUpperLeg", -0.44);
+    setBone("rightUpperLeg", -0.26);
+    setBone("leftLowerLeg", 0.84);
+    setBone("rightLowerLeg", 0.70);
+    setBone("leftUpperArm", -0.34, 0, -0.66);
+    setBone("rightUpperArm", -0.34, 0, 0.66);
+  } else if (pose === "hit") {
+    setBone("spine", 0.30, 0, Math.sin(model.time * 38) * 0.055);
+    setBone("leftUpperArm", 0, 0, -1.36);
+    setBone("rightUpperArm", 0, 0, 1.36);
+  } else if (pose === "stun") {
+    setBone("chest", 0, 0, Math.sin(model.time * 12) * 0.04);
+    setBone("head", 0, 0, Math.sin(model.time * 8.5) * 0.08);
+    setBone("leftUpperArm", 0, 0, -1.32);
+    setBone("rightUpperArm", 0, 0, 1.32);
+  } else {
+    setBone("leftUpperArm", Math.sin(model.time * 1.8) * 0.035, 0, -1.16);
+    setBone("rightUpperArm", -Math.sin(model.time * 1.8) * 0.035, 0, 1.16);
+  }
+  model.model.rotation.x *= Math.exp(-8 * dt);
+}
+
 function updateActor(model, actorState, rawDt) {
   const dt = performance.now() < hitstopUntil ? 0 : Math.min(rawDt, 0.05);
   model.time += dt;
@@ -689,8 +803,6 @@ function updateActor(model, actorState, rawDt) {
   const target = new THREE.Vector3(...actorState.pos);
   model.root.position.lerp(target, 1 - Math.exp(-14 * dt));
   model.root.rotation.y = dampAngle(model.root.rotation.y, actorState.yaw, 16, dt);
-  if (model.vrm?.update) model.vrm.update(dt);
-  if (model.external || !model.limbs?.leftArm || !model.torso) return;
 
   const pose = actorState.pose || "idle";
   if (model.pose !== pose) {
@@ -699,6 +811,12 @@ function updateActor(model, actorState, rawDt) {
     }
     model.pose = pose;
   }
+  if (model.external) {
+    applyExternalPose(model, actorState, dt);
+    if (model.vrm?.update) model.vrm.update(dt);
+    return;
+  }
+  if (!model.limbs?.leftArm || !model.torso) return;
   resetPoseTargets(model);
   const breathe = Math.sin(model.time * 2.1) * 0.025;
   model.torso.position.y = breathe;
@@ -1935,6 +2053,9 @@ window.__ANIME_ARENA__ = {
         vrmLoader: "@pixiv/three-vrm@3.6.1",
         externalLoaded: Boolean(externalModel),
         isVRM: Boolean(externalVRM),
+        humanoidRig: Object.keys(
+          actors.get("gojo_satoru")?.humanoidBones ?? {},
+        ).length > 0,
       },
       drawingBuffer: [renderer.domElement.width, renderer.domElement.height],
       pixelRatio: renderer.getPixelRatio(),

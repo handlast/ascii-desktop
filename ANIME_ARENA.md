@@ -43,13 +43,15 @@
 python -m unittest discover -s engine -p "test_*.py"
 python engine\web_acceptance.py --duration 20
 python engine\web_browser_acceptance.py
+python engine\web_browser_acceptance.py --vrm path\to\model.vrm
 ```
 
 `web_browser_acceptance.py` 使用已安装的 Edge，以 `1920 × 1080`、
 设备像素比 1、全画质运行；同时验证三机位、玩家移动、规则 JSON、
 GLB 拖入、冲击帧和 200 FPS 门槛。它不会启用自动降分辨率。最新实测
-`466.46 FPS`、P95 帧间隔 `3.9 ms`，该数值是关闭 VSync 的渲染余量压力
+`514.77 FPS`、P95 帧间隔 `3.6 ms`，该数值是关闭 VSync 的渲染余量压力
 测试，日常画面仍遵循显示器刷新率。
 
-自动拖入门禁使用最小 GLB；VRM 端到端解析器已接入，但真实角色 VRM 应在
-路演前用参赛模型做一次目视验收，确认骨骼比例、材质与描边符合预期。
+自动拖入门禁内置最小 GLB 检查；传入 `--vrm` 时会额外验证真实 VRM
+解析、Humanoid 骨骼驱动、Toon 材质替换和角色接入战局。官方
+`VRM1_Constraint_Twist_Sample.vrm` 已完成端到端拖入验收。

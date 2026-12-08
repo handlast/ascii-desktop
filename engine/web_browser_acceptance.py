@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
+import argparse
 import base64
+import json
 import struct
 import subprocess
 import sys
@@ -85,6 +86,13 @@ def minimal_glb_base64() -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--vrm",
+        type=Path,
+        help="optional real VRM file for an end-to-end drag-and-rig check",
+    )
+    args = parser.parse_args()
     failures: list[str] = []
     server_process = None
     try:
@@ -271,6 +279,53 @@ def main() -> int:
             )
         except Exception:
             failures.append("dragged GLB did not materialize the Gojo avatar")
+
+        vrm_verified = None
+        if args.vrm is not None:
+            vrm_verified = False
+            if not args.vrm.is_file():
+                failures.append(f"VRM file not found: {args.vrm}")
+            else:
+                page.evaluate(
+                    """() => {
+                        const input = document.createElement("input");
+                        input.id = "__vrm_acceptance_input";
+                        input.type = "file";
+                        input.hidden = true;
+                        document.body.append(input);
+                    }"""
+                )
+                page.set_input_files(
+                    "#__vrm_acceptance_input",
+                    str(args.vrm.resolve()),
+                )
+                page.evaluate(
+                    """() => {
+                        const input = document.querySelector(
+                            "#__vrm_acceptance_input",
+                        );
+                        const transfer = new DataTransfer();
+                        for (const file of input.files) transfer.items.add(file);
+                        window.dispatchEvent(new DragEvent("drop", {
+                            dataTransfer: transfer,
+                            bubbles: true,
+                            cancelable: true,
+                        }));
+                    }"""
+                )
+                try:
+                    page.wait_for_function(
+                        """() => {
+                            const io = window.__ANIME_ARENA__.diagnostics.modelIO;
+                            return io.isVRM === true && io.humanoidRig === true;
+                        }""",
+                        timeout=30000,
+                    )
+                    vrm_verified = True
+                except Exception:
+                    failures.append(
+                        "dragged VRM did not expose a parsed humanoid rig",
+                    )
         diagnostics = page.evaluate("() => window.__ANIME_ARENA__.diagnostics")
         state = page.evaluate(
             """() => ({
@@ -316,6 +371,7 @@ def main() -> int:
             "camera_modes_verified": ["cinematic", "orbit", "player"],
             "player_motion": {"before": before, "after": after},
             "drag_drop_glb_loaded": diagnostics["modelIO"]["externalLoaded"],
+            "drag_drop_vrm_verified": vrm_verified,
             "rule_log": page.locator("#rule-json").inner_text(),
             "render_performance": performance,
             "diagnostics": diagnostics,
