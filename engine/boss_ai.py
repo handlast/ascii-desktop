@@ -1,0 +1,432 @@
+"""Universal Faction, Aggro & Boss-vs-Boss / Monster Combat AI Engine.
+
+Completely scene-agnostic and actor-agnostic: works identically on built-in Bosses,
+JSON BossBlueprints, external .obj/.glb 3D Bosses, and regular monsters across any map.
+Includes:
+1. Faction hostility & dynamic damage-driven aggro table (Boss vs Boss, 3-way chaos, allies)
+2. Archetype behavior state machine (brawler | caster | domain_master | skirmisher)
+3. Smart adaptation counter-play (switches damage/skill type when target adapts/is immune)
+4. Real skill_runtime VFX + scene_destruction demolition on AI casts
+5. Knockback-into-building wall-slam physics (smashing an opponent into a building
+   triggers bonus impact damage + rigid-block structural collapse!)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+import scene_destruction
+import skill_runtime
+
+
+CUSTOM_SKILL_PICKERS: dict = {}
+CUSTOM_CAST_HOOKS: dict = {}
+
+VALID_FACTIONS = ("hostile", "team_a", "team_b", "team_c", "rogue", "ally")
+
+
+@dataclass(frozen=True)
+class AIProfile:
+    archetype: str
+    preferred_range: float
+    move_speed: float
+    attack_cooldown: float
+    telegraph_time: float
+    skills: tuple[str, ...]
+    knockback_power: float = 16.0
+
+
+ARCHETYPE_PROFILES = {
+    "brawler": AIProfile(
+        archetype="brawler",
+        preferred_range=5.5,
+        move_speed=8.8,
+        attack_cooldown=1.65,
+        telegraph_time=0.40,
+        skills=("arcane_impact", "spatial_slash", "reversal_red"),
+        knockback_power=22.0,
+    ),
+    "domain_master": AIProfile(
+        archetype="domain_master",
+        preferred_range=11.0,
+        move_speed=7.8,
+        attack_cooldown=1.45,
+        telegraph_time=0.38,
+        skills=("dismantle", "cleave", "fuga_flame", "malevolent_shrine"),
+        knockback_power=18.0,
+    ),
+    "caster": AIProfile(
+        archetype="caster",
+        preferred_range=16.5,
+        move_speed=7.2,
+        attack_cooldown=1.85,
+        telegraph_time=0.48,
+        skills=("lapse_blue", "hollow_purple", "black_hole", "starfall_meteor"),
+        knockback_power=19.0,
+    ),
+    "skirmisher": AIProfile(
+        archetype="skirmisher",
+        preferred_range=4.5,
+        move_speed=9.5,
+        attack_cooldown=1.35,
+        telegraph_time=0.30,
+        skills=("arcane_impact", "spatial_slash"),
+        knockback_power=10.0,
+    ),
+}
+
+PRESET_DEFAULT_ARCHETYPE = {
+    "mahoraga": "brawler",
+    "colossus": "brawler",
+    "warden": "brawler",
+    "sukuna_vessel": "domain_master",
+    "abyss_seraph": "domain_master",
+    "merlin_archmage": "caster",
+    "mirror_phantom": "caster",
+    "thrall": "skirmisher",
+}
+
+SKILL_DAMAGE_PROFILE = {
+    "arcane_impact":     (42.0, "impact", "blast", 5.2, 1.15),
+    "spatial_slash":     (48.0, "slash",  "shred", 5.5, 1.15),
+    "reversal_red":      (58.0, "force",  "blast", 6.8, 1.35),
+    "dismantle":         (36.0, "slash",  "shred", 6.2, 1.10),
+    "cleave":            (54.0, "slash",  "shred", 5.8, 1.30),
+    "fuga_flame":        (82.0, "fire",   "blast", 8.2, 1.55),
+    "malevolent_shrine": (66.0, "slash",  "shred", 12.0, 1.40),
+    "lapse_blue":        (40.0, "gravity","uproot", 7.2, 1.20),
+    "hollow_purple":     (88.0, "void",   "erase", 7.5, 1.50),
+    "black_hole":        (62.0, "gravity","uproot", 8.5, 1.35),
+    "starfall_meteor":   (76.0, "fire",   "blast", 8.8, 1.45),
+}
+
+
+def are_factions_hostile(faction_a: str, faction_b: str) -> bool:
+    """Universal faction hostility matrix."""
+    fa = str(faction_a or "hostile").lower()
+    fb = str(faction_b or "hostile").lower()
+    if fa == "rogue" or fb == "rogue":
+        return True
+    if fa == fb:
+        return False
+    # Different explicit teams/factions are hostile to each other
+    return True
+
+
+def is_hostile_to_player(faction: str) -> bool:
+    return str(faction or "hostile").lower() != "ally"
+
+
+def resolve_profile(actor) -> AIProfile:
+    arch = str(getattr(actor, "ai_archetype", "auto") or "auto").lower()
+    if arch in ARCHETYPE_PROFILES:
+        return ARCHETYPE_PROFILES[arch]
+    preset = str(getattr(actor, "preset", "") or "").lower()
+    mapped = PRESET_DEFAULT_ARCHETYPE.get(preset)
+    if mapped:
+        return ARCHETYPE_PROFILES[mapped]
+    return ARCHETYPE_PROFILES["brawler" if getattr(actor, "max_hp", 100.0) >= 400.0 else "skirmisher"]
+
+
+def register_aggro(defender, attacker_id: str, amount: float):
+    """Record combat threat so damaged actors dynamically retaliate against their attacker."""
+    if not hasattr(defender, "aggro_table") or defender.aggro_table is None:
+        defender.aggro_table = {}
+    defender.aggro_table[attacker_id] = defender.aggro_table.get(attacker_id, 0.0) + max(1.0, float(amount))
+
+
+def _actor_pos(actor) -> tuple[float, float, float]:
+    ax, az = actor.anchor
+    by = float(getattr(actor, "base_y", 0.0)) + float(getattr(actor, "center_height", 2.0))
+    return (float(ax), by, float(az))
+
+
+def _move_actor(game, actor, dx: float, dz: float):
+    """Translate an actor's anchor and all of its rasterizer glyphs smoothly."""
+    if abs(dx) < 1e-5 and abs(dz) < 1e-5:
+        return
+    ax, az = actor.anchor
+    nx, nz = ax + dx, az + dz
+    actor.anchor = (nx, nz)
+    if game.rasterizer is not None and actor.glyph_indexes:
+        idx = np.asarray(actor.glyph_indexes, dtype=np.intp)
+        idx = idx[idx < len(game.rasterizer.offsets)]
+        if len(idx):
+            game.rasterizer.offsets[idx, 0] += float(dx)
+            game.rasterizer.offsets[idx, 2] += float(dz)
+
+
+def _select_target(game, actor, all_actors: list):
+    """Select the highest-priority hostile actor based on faction, aggro threat, and distance."""
+    my_faction = getattr(actor, "faction", "hostile")
+    ax, az = actor.anchor
+    aggro = getattr(actor, "aggro_table", {}) or {}
+    best_target = None
+    best_score = -1e9
+    for other in all_actors:
+        if other is actor or not other.alive or not getattr(other, "roster_visible", True):
+            continue
+        if not are_factions_hostile(my_faction, getattr(other, "faction", "hostile")):
+            continue
+        ox, oz = other.anchor
+        dist = max(1.0, math.hypot(ox - ax, oz - az))
+        threat = float(aggro.get(other.identifier, 0.0))
+        score = (threat * 2.5 + 120.0) / dist
+        if score > best_score:
+            best_score = score
+            best_target = other
+    return best_target
+
+
+def _pick_skill(actor, target, profile: AIProfile) -> str:
+    """Smart tactical skill selection: honors registered custom pickers & adapts around immunities."""
+    picker = CUSTOM_SKILL_PICKERS.get(getattr(actor, "preset", ""))
+    if picker is not None:
+        chosen = picker(actor, target, profile)
+        if chosen:
+            return chosen
+    immune = getattr(target, "adaptation_immune", set()) or set()
+    candidates = []
+    for sk in profile.skills:
+        dmg, dtype, *_ = SKILL_DAMAGE_PROFILE.get(sk, (40.0, "impact", "blast", 5.0, 1.0))
+        # Avoid spamming damage types the opponent has already adapted to!
+        penalty = 0.08 if dtype in immune else 1.0
+        # Prefer domain/ultimate when below 70% HP
+        hp_ratio = actor.hp / max(1.0, actor.max_hp)
+        ult_bonus = 1.65 if (sk in ("malevolent_shrine", "hollow_purple", "fuga_flame", "starfall_meteor") and hp_ratio < 0.72) else 1.0
+        candidates.append((dmg * penalty * ult_bonus, sk))
+    # Rotate deterministically among top skills to keep fights varied & dramatic
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    cast_n = int(getattr(actor, "ai_cast_count", 0))
+    top_pool = [sk for _, sk in candidates[: min(2, len(candidates))]]
+    return top_pool[cast_n % len(top_pool)]
+
+
+def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIProfile) -> float:
+    """Apply damage, adaptation wheel progression, knockback impulse, and VFX/destruction."""
+    base_dmg, dtype, dest_mode, dest_r, dest_str = SKILL_DAMAGE_PROFILE.get(
+        skill_name, (40.0, "impact", "blast", 5.5, 1.1)
+    )
+    hook_msg = ""
+    for preset_key in (getattr(attacker, "preset", ""), getattr(target, "preset", "")):
+        hook = CUSTOM_CAST_HOOKS.get(preset_key)
+        if hook is not None:
+            base_dmg, msg_part = hook(game, attacker, target, skill_name, base_dmg)
+            if msg_part:
+                hook_msg = msg_part
+    # Canonical Mahoraga Wheel: progressive resistance (0% -> 35% -> 65% -> 85% -> 100% immune),
+    # AND every wheel spin triggers instant regeneration of missing HP unless obliterated by a huge unadapted burst!
+    wheel_healed = 0.0
+    if target.preset == "mahoraga":
+        if dtype in target.adaptation_immune:
+            applied = 0.0
+            # Even adapted hits keep the wheel humming & top off minor scratches
+            wheel_healed = min(target.max_hp - target.hp, target.max_hp * 0.12)
+            target.hp += wheel_healed
+        else:
+            prior_stacks = target.adaptation_stacks.get(dtype, 0)
+            resist_curve = (1.0, 0.65, 0.35, 0.15)
+            applied = base_dmg * resist_curve[min(3, prior_stacks)]
+            # Only unadapted obliteration finishers (unlimited_purple / fuga_flame / world_cutting_slash) bypass emergency wheel regen
+            is_obliteration = skill_name in ("unlimited_purple", "fuga_flame", "world_cutting_slash") and prior_stacks == 0
+            if not is_obliteration:
+                stacks = prior_stacks + 1
+                target.adaptation_stacks[dtype] = stacks
+                target.adaptation_wheel_angle = getattr(target, "adaptation_wheel_angle", 0.0) + math.pi * 0.25
+                if stacks >= 4:
+                    target.adaptation_immune.add(dtype)
+                    # Pass offensive adaptation blueprint to allied Sukuna!
+                    for ally in game.roster.actors.values():
+                        if getattr(ally, "preset", "") == "ryomen_sukuna" and not are_factions_hostile(target.faction, ally.faction):
+                            ally._world_slash_unlocked = True
+    else:
+        applied = base_dmg
+
+    if hasattr(target, "apply_damage"):
+        actual = float(target.apply_damage(applied, poise_damage=applied * 0.45))
+    else:
+        actual = min(target.hp, applied)
+        target.hp = max(0.0, target.hp - actual)
+        if target.hp <= 1e-6:
+            target.dead = True
+
+    # Canonical Mahoraga Wheel-Turn Regeneration: if not vaporized, spinning the wheel regenerates 45% missing HP!
+    if target.preset == "mahoraga" and target.alive and actual > 0.0:
+        is_oblit = skill_name in ("unlimited_purple", "fuga_flame", "world_cutting_slash") and target.adaptation_stacks.get(dtype, 0) <= 1
+        if not is_oblit:
+            regen = min(target.max_hp - target.hp, (target.max_hp - target.hp) * 0.48 + 75.0)
+            target.hp = min(target.max_hp, target.hp + regen)
+            if not hook_msg:
+                hook_msg = f"KLANG! 魔虚罗转动法轮适应 [{dtype}] 并瞬间再生 +{regen:.0f} HP！"
+
+    register_aggro(target, attacker.identifier, actual + 25.0)
+    register_aggro(attacker, target.identifier, 10.0)
+
+    # Knockback impulse away from attacker -> can slam target into skyscrapers!
+    ax, _, az = _actor_pos(attacker)
+    tx, ty, tz = _actor_pos(target)
+    dx, dz = tx - ax, tz - az
+    dist = max(0.25, math.hypot(dx, dz))
+    kb = profile.knockback_power * (1.25 if applied >= 65.0 else 0.85)
+    target.knockback_vel = [dx / dist * kb, dz / dist * kb]
+
+    # Trigger real universal environment destruction at impact point!
+    scene_destruction.destroy(game, dest_mode, (tx, max(1.0, ty * 0.5), tz), dest_r, strength=dest_str)
+
+    # Trigger visible 3D VFX field so spectator sees the actual clash!
+    if hasattr(skill_runtime, "VectorFieldEffect") and hasattr(game, "vector_fields"):
+        game.vector_fields.append(
+            skill_runtime.VectorFieldEffect(
+                kind=skill_name,
+                center=(tx, max(1.5, ty * 0.65), tz),
+                radius=dest_r,
+                remaining=0.85,
+                duration=0.85,
+                strength=dest_str,
+            )
+        )
+    if hasattr(game, "_set_message"):
+        game._set_message(hook_msg or f"{attacker.identifier.upper()} [{skill_name}] -> {target.identifier.upper()} (-{actual:.0f})")
+    return actual
+
+
+def _step_knockback_and_wall_slam(game, actor, dt: float):
+    """Integrate actor knockback and trigger building demolition if slammed into a wall/skyscraper!"""
+    kv = getattr(actor, "knockback_vel", None)
+    if not kv:
+        return
+    vx, vz = float(kv[0]), float(kv[1])
+    speed = math.hypot(vx, vz)
+    if speed < 0.4:
+        actor.knockback_vel = [0.0, 0.0]
+        return
+
+    step_x, step_z = vx * dt, vz * dt
+    ax, az = actor.anchor
+    nx, nz = ax + step_x, az + step_z
+
+    # Check if knocked-back actor slammed into a solid building/collider
+    collision = getattr(game, "collision", None)
+    if collision is not None and speed >= 8.5 and collision.blocked(nx, nz):
+        impact_pos = (nx, float(getattr(actor, "base_y", 0.0)) + 2.5, nz)
+        destroyed = scene_destruction.destroy(game, "blast", impact_pos, 6.8, strength=1.45)
+        if destroyed > 0:
+            # Wall-slam bonus damage!
+            if hasattr(actor, "apply_damage"):
+                actor.apply_damage(35.0, poise_damage=40.0)
+            else:
+                actor.hp = max(0.0, actor.hp - 35.0)
+            if hasattr(game, "_set_message"):
+                game._set_message(f"WALL SLAM! {actor.identifier.upper()} smashed through a building!")
+        actor.knockback_vel = [vx * 0.35, vz * 0.35]
+        _move_actor(game, actor, step_x * 0.5, step_z * 0.5)
+        return
+
+    _move_actor(game, actor, step_x, step_z)
+    damp = math.exp(-4.2 * dt)
+    actor.knockback_vel = [vx * damp, vz * damp]
+
+
+def step_all(game, dt: float) -> list[str]:
+    """Advance universal Boss-vs-Boss / Monster AI for all active actors in the world."""
+    if dt <= 0.0 or not hasattr(game, "roster"):
+        return []
+    all_actors = list(game.roster.actors.values())
+    if len(all_actors) < 2:
+        # Still process knockback even for a single actor
+        for actor in all_actors:
+            if actor.alive:
+                _step_knockback_and_wall_slam(game, actor, dt)
+        # Canonical time-based Mahoraga wheel rotation: once a phenomenon is experienced, adaptation progresses over time
+        if actor.preset == "mahoraga" and actor.adaptation_stacks:
+            actor._wheel_timer = float(getattr(actor, "_wheel_timer", 0.0)) + dt
+            if actor._wheel_timer >= 4.5:
+                actor._wheel_timer = 0.0
+                for dkey, st in list(actor.adaptation_stacks.items()):
+                    if dkey not in actor.adaptation_immune and st < 4:
+                        actor.adaptation_stacks[dkey] = st + 1
+                        actor.adaptation_wheel_angle = getattr(actor, "adaptation_wheel_angle", 0.0) + math.pi * 0.25
+                        regen = min(actor.max_hp - actor.hp, (actor.max_hp - actor.hp) * 0.45 + 60.0)
+                        actor.hp = min(actor.max_hp, actor.hp + regen)
+                        if st + 1 >= 4:
+                            actor.adaptation_immune.add(dkey)
+                            for ally in all_actors:
+                                if getattr(ally, "preset", "") == "ryomen_sukuna" and not are_factions_hostile(actor.faction, ally.faction):
+                                    ally._world_slash_unlocked = True
+                        break
+        return []
+
+    events: list[str] = []
+    for actor in all_actors:
+        if not actor.alive or not getattr(actor, "roster_visible", True):
+            continue
+        if getattr(actor, "time_lock_remaining", 0.0) > 0.0:
+            actor.time_lock_remaining = max(0.0, float(actor.time_lock_remaining) - dt)
+            continue
+        if getattr(actor, "frozen", False):
+            continue
+
+        _step_knockback_and_wall_slam(game, actor, dt)
+
+        target = _select_target(game, actor, all_actors)
+        if target is None:
+            actor.ai_target_id = ""
+            continue
+
+        actor.ai_target_id = target.identifier
+        profile = resolve_profile(actor)
+        actor.ai_cooldown = max(0.0, float(getattr(actor, "ai_cooldown", 0.0)) - dt)
+
+        ax, az = actor.anchor
+        tx, tz = target.anchor
+        dx, dz = tx - ax, tz - az
+        dist = max(0.1, math.hypot(dx, dz))
+        ux, uz = dx / dist, dz / dist
+
+        # Telegraph -> Execute state machine
+        tele = float(getattr(actor, "ai_telegraph", 0.0))
+        if tele > 0.0:
+            tele = max(0.0, tele - dt)
+            actor.ai_telegraph = tele
+            if tele <= 0.0:
+                skill = getattr(actor, "ai_pending_skill", "") or _pick_skill(actor, target, profile)
+                dmg = _apply_damage_to_actor(game, actor, target, skill, profile)
+                actor.ai_cast_count = int(getattr(actor, "ai_cast_count", 0)) + 1
+                actor.ai_cooldown = profile.attack_cooldown
+                actor.ai_pending_skill = ""
+                events.append(f"{actor.identifier}:{skill}:{target.identifier}:{dmg:.0f}")
+            continue
+
+        # Movement toward preferred combat range + subtle flanking strafe
+        speed = profile.move_speed * float(getattr(actor, "speed", 1.0))
+        if dist > profile.preferred_range + 1.5:
+            _move_actor(game, actor, ux * speed * dt, uz * speed * dt)
+        elif dist < profile.preferred_range * 0.55 and profile.archetype == "caster":
+            _move_actor(game, actor, -ux * speed * 0.75 * dt, -uz * speed * 0.75 * dt)
+        else:
+            # Strafe orbit around opponent
+            sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
+            _move_actor(game, actor, -uz * sign * speed * 0.45 * dt, ux * sign * speed * 0.45 * dt)
+
+        # Initiate telegraph when within strike envelope and off cooldown
+        if actor.ai_cooldown <= 0.0 and dist <= max(profile.preferred_range + 12.0, 22.0):
+            actor.ai_pending_skill = _pick_skill(actor, target, profile)
+            actor.ai_telegraph = profile.telegraph_time
+
+    return events
+
+
+def active_duel_pair(game):
+    """Return (actor_a, actor_b) if two opposing Bosses are actively dueling, for HUD VS display."""
+    if not hasattr(game, "roster"):
+        return None
+    actors = list(game.roster.actors.values())
+    by_id = {a.identifier: a for a in actors}
+    for a in actors:
+        tid = getattr(a, "ai_target_id", "")
+        if a.alive and tid and tid in by_id and by_id[tid].alive:
+            return (a, by_id[tid])
+    return None

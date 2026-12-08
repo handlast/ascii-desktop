@@ -35,12 +35,15 @@ import visual_director  # noqa: E402
 import world_boss  # noqa: E402
 import world_runtime  # noqa: E402
 import merlin_boss  # noqa: E402
+import shinjuku_duel  # noqa: E402
+import boss_ai  # noqa: E402
 import chunk_culling  # noqa: E402
 import mesh_sculptor  # noqa: E402
 import scene_blueprint  # noqa: E402
 from compact_grid import CompactGrid  # noqa: E402
 
 merlin_boss.register_merlin()
+shinjuku_duel.register_shinjuku_bosses()
 
 try:
     from numba import njit  # noqa: E402
@@ -2998,6 +3001,10 @@ class MonsterRoster:
                 actor.hp = min(requested_hp, requested_hp * ratio)
         actor.speed = float(spawn.get("speed", actor.speed))
         actor.size = float(spawn.get("size", actor.size))
+        if "faction" in spawn:
+            actor.faction = str(spawn["faction"])
+        if "ai_archetype" in spawn:
+            actor.ai_archetype = str(spawn["ai_archetype"])
 
     def _create_dynamic_actor(self, spawn):
         if self.rasterizer is None:
@@ -3024,6 +3031,9 @@ class MonsterRoster:
             "mirror_phantom",
             "abyss_seraph",
             merlin_boss.MERLIN_PRESET,
+            shinjuku_duel.GOJO_PRESET,
+            shinjuku_duel.SUKUNA_PRESET,
+            shinjuku_duel.AGITO_PRESET,
         ):
             fn = getattr(world_boss, f"add_{preset}")
             actor = fn(builder, ground_height, x, z) if preset == "colossus" else fn(builder, ground_height, x, z, identifier=spawn["id"])
@@ -4506,6 +4516,7 @@ class WorldGame:
             boss.last_event = ""
         if boss.dead and self.challenge_active:
             self._record_boss_victory()
+        boss_ai.step_all(self, dt)
 
     def _start_boss_challenge(self):
         self.challenge_active = True
@@ -5410,6 +5421,11 @@ class WorldGame:
                 label,
                 "#d98a91",
             )
+        duel = boss_ai.active_duel_pair(self)
+        if duel is not None:
+            a, b = duel
+            banner = f"VS DUEL  {a.preset.upper()} {a.hp:.0f}/{a.max_hp:.0f}  VS  {b.preset.upper()} {b.hp:.0f}/{b.max_hp:.0f}"
+            self.grid.text(max(2, (self.columns - len(banner)) // 2), 4, banner[: max(0, self.columns - 4)], "#75e8ff")
         if self.elapsed < self.message_until:
             text = self.message[: max(0, self.columns - 8)]
             x = max(2, (self.columns - len(text)) // 2)

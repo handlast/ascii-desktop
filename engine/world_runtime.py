@@ -180,6 +180,8 @@ def basic_spawn(
     speed=1.0,
     size=1.0,
     identifier=None,
+    faction="hostile",
+    ai_archetype="auto",
 ):
     if preset not in PRESETS:
         raise ValueError(f"unknown preset: {preset!r}")
@@ -201,6 +203,8 @@ def basic_spawn(
         "speed": float(speed),
         "size": float(size),
         "builtin": False,
+        "faction": str(faction),
+        "ai_archetype": str(ai_archetype),
     }
 
 

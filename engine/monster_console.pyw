@@ -11,13 +11,23 @@ from tkinter import filedialog, messagebox, ttk
 
 import semantic_plan
 import merlin_boss
+import shinjuku_duel
 import mesh_sculptor
 import skill_composition
 import world_runtime
 
 merlin_boss.register_merlin()
+shinjuku_duel.register_shinjuku_bosses()
 _BOSSES_DIR = Path(__file__).resolve().parent / "data" / "bosses"
 _DISCOVERED_MESHES = mesh_sculptor.discover_mesh_bosses(_BOSSES_DIR)
+
+FACTION_LABELS = {
+    "默认敌对": "hostile",
+    "蓝方 (team_a)": "team_a",
+    "红方 (team_b)": "team_b",
+    "自由混战 (rogue)": "rogue",
+    "友军 (ally)": "ally",
+}
 
 PRESET_LABELS = {
     "雾卫": "warden",
@@ -28,6 +38,9 @@ PRESET_LABELS = {
     "镜界棱镜": "mirror_phantom",
     "星骸炽天使": "abyss_seraph",
     "大魔法师梅林": merlin_boss.MERLIN_PRESET,
+    "五条悟": shinjuku_duel.GOJO_PRESET,
+    "两面宿傩": shinjuku_duel.SUKUNA_PRESET,
+    "嵌合兽·颚吐": shinjuku_duel.AGITO_PRESET,
     **{spec.display_name: preset for preset, spec in _DISCOVERED_MESHES.items()},
 }
 
@@ -175,6 +188,7 @@ class MonsterConsole:
         self.hp_var = tk.DoubleVar(value=180.0)
         self.speed_var = tk.DoubleVar(value=1.0)
         self.size_var = tk.DoubleVar(value=1.0)
+        self.faction_var = tk.StringVar(value="默认敌对")
         self.spawn_mode = tk.StringVar(value="crosshair")
         self.x_var = tk.DoubleVar(value=55.0)
         self.z_var = tk.DoubleVar(value=-35.0)
@@ -186,6 +200,7 @@ class MonsterConsole:
             ("HP", "hp"),
             ("速度", "speed"),
             ("体型", "size"),
+            ("阵营", "faction"),
         )
         for column, (label, name) in enumerate(fields):
             cell = tk.Frame(form, bg=self.panel)
@@ -208,6 +223,13 @@ class MonsterConsole:
                     cell,
                     textvariable=self.preset_var,
                     values=list(PRESET_LABELS),
+                    state="readonly",
+                )
+            elif name == "faction":
+                widget = ttk.Combobox(
+                    cell,
+                    textvariable=self.faction_var,
+                    values=list(FACTION_LABELS),
                     state="readonly",
                 )
             elif name == "count":
@@ -754,6 +776,7 @@ class MonsterConsole:
                     hp=self.hp_var.get(),
                     speed=self.speed_var.get(),
                     size=self.size_var.get(),
+                    faction=FACTION_LABELS.get(self.faction_var.get(), "hostile"),
                 ))
             self._commit(spawns)
             self.status.configure(

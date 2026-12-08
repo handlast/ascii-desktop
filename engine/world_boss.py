@@ -140,6 +140,15 @@ class MonsterActor:
     part_damage: dict[str, float] = field(default_factory=dict)
     magic_absorbed_total: float = 0.0
     severed_drop: dict[str, float] = field(default_factory=dict)
+    faction: str = "hostile"
+    ai_archetype: str = "auto"
+    aggro_table: dict[str, float] = field(default_factory=dict)
+    ai_target_id: str = ""
+    ai_cooldown: float = 0.0
+    ai_telegraph: float = 0.0
+    ai_pending_skill: str = ""
+    ai_cast_count: int = 0
+    knockback_vel: list[float] = field(default_factory=lambda: [0.0, 0.0])
 
     @property
     def alive(self):
