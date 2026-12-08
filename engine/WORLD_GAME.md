@@ -175,6 +175,19 @@ validates and compiles a semantic model plan before adding it.
 seven slots, five added bosses and JSON blueprints. `test_merlin_boss.py` covers
 Merlin's geometry, defensive reactions, world spawning and regeneration.
 
+Launch Shibuya Crossing from the repository root (omit `--scene` for Sunfall
+Vale):
+
+```powershell
+python engine/world_game.py --scene shibuya_crossing
+python engine/world_game.py --scene shibuya_crossing --headless --backend raster
+python engine/world_game.py --scene shibuya_crossing --benchmark-frames 120
+```
+
+The alternate scene has its own save and roster directory. Headless and
+benchmark JSON report the actual `scene_id`. The arena preview suite below
+remains specific to Sunfall Vale.
+
 Preview scenarios:
 
 ```powershell

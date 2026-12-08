@@ -3545,6 +3545,7 @@ class WorldGame:
         self.atmosphere = None
         self.chunk_index = None
         self.domain_manager = domain_engine.DomainManager()
+        generation_started = time.perf_counter()
         if scene_path is not None or scene_id is not None:
             if scene_path is not None:
                 bp = scene_blueprint.load_scene_blueprint(scene_path)
@@ -3559,6 +3560,7 @@ class WorldGame:
         else:
             self.world = build_world()
             self.collision = WorldCollision(self.world.colliders)
+        self.generation_ms = (time.perf_counter() - generation_started) * 1000.0
         self.runtime_dir = Path(runtime_dir or world_runtime.default_runtime_dir())
         self.roster_path = self.runtime_dir / "world-roster.json"
         self.save_path = self.runtime_dir / "world-save.json"
@@ -5560,8 +5562,13 @@ class WorldGame:
         self._draw_hud(fps)
         return self.grid
 
+    @property
+    def scene_id(self):
+        return self.world.stats.get("scene_id", "sunfall_vale")
+
     def summary(self):
         return {
+            "scene_id": self.scene_id,
             "backend": self.backend,
             "backend_detail": self.backend_detail,
             "grid": [self.columns, self.rows],
@@ -5786,25 +5793,23 @@ def preview_suite(args):
 
 
 def benchmark(args):
-    generation_started = time.perf_counter()
-    world = build_world()
-    generation_ms = (time.perf_counter() - generation_started) * 1000.0
-    del world
     with tempfile.TemporaryDirectory(prefix="sunfall-benchmark-") as runtime_dir:
         game = WorldGame(
             args.size[0],
             args.size[1],
             backend=args.backend,
             runtime_dir=runtime_dir,
+            scene_id=args.scene,
         )
         try:
             document = world_runtime.load_roster(game.roster_path, [])
+            center = game.world.start if args.scene else world_boss.ARENA_CENTER
             extras = [
                 world_runtime.basic_spawn(
                     "thrall",
                     anchor=(
-                        world_boss.ARENA_CENTER[0] + 5.0 * math.cos(index),
-                        world_boss.ARENA_CENTER[1] + 5.0 * math.sin(index),
+                        center[0] + 5.0 * math.cos(index),
+                        center[1] + 5.0 * math.sin(index),
                     ),
                 )
                 for index in range(10)
@@ -5815,7 +5820,8 @@ def benchmark(args):
             )
             world_runtime.atomic_write_json(game.roster_path, document)
             game.roster.sync(force=True)
-            game.configure_preview("boss-front")
+            if not args.scene:
+                game.configure_preview("boss-front")
             for _ in range(5):
                 game.update(1.0 / 60.0)
                 game.render()
@@ -5855,14 +5861,15 @@ def benchmark(args):
                 frame_times.append((rendered - started) * 1000.0)
                 render_times.append(game.last_engine_ms)
             result = {
+                "scene_id": game.scene_id,
                 "grid": list(args.size),
                 "backend": game.backend,
                 "source_glyphs": len(game.rasterizer.positions)
                 if game.rasterizer is not None
                 else len(game.world.entity.glyphs),
                 "characters": len(game.roster.actors),
-                "scenario": "world + colossus + 13 small/roster characters",
-                "generation_ms": round(generation_ms, 3),
+                "scenario": "scene spawn + 10 test actors" if args.scene else "world + colossus + 13 small/roster characters",
+                "generation_ms": round(game.generation_ms, 3),
                 "slash_scan_median_ms": round(
                     statistics.median(slash_scan_times),
                     3,
@@ -5871,7 +5878,7 @@ def benchmark(args):
                 "frames": len(frame_times),
                 "render_median_ms": round(statistics.median(render_times), 3),
                 "render_p95_ms": round(
-                    statistics.quantiles(render_times, n=20)[18],
+                    _p95(render_times),
                     3,
                 ),
                 "frame_median_ms": round(statistics.median(frame_times), 3),
@@ -5881,6 +5888,10 @@ def benchmark(args):
         finally:
             game.close()
     print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def _launch_runtime_dir(scene):
+    return world_runtime.default_runtime_dir() / "scenes" / scene if scene else None
 
 
 def run_window(args):
@@ -5922,6 +5933,8 @@ def run_window(args):
         surface.rows,
         backend=args.backend,
         cell_aspect=surface.aspect,
+        scene_id=args.scene,
+        runtime_dir=_launch_runtime_dir(args.scene),
     )
     surface.set_mouse_look(True)
     surface.on_close = lambda: setattr(surface, "alive", False)
@@ -6078,6 +6091,7 @@ def run_window(args):
         surface.destroy()
         if args.seconds is not None and render_times:
             print(json.dumps({
+                "scene_id": game.scene_id,
                 "grid": [surface.cols, surface.rows],
                 "render_ms": round(statistics.median(render_times), 3),
                 "render_p95_ms": round(_p95(render_times), 3),
@@ -6093,12 +6107,17 @@ def run_window(args):
 
 def headless(args):
     columns, rows = args.size
-    game = WorldGame(columns, rows, backend=args.backend)
-    grid = game.render()
-    if args.png:
-        save_preview(grid, args.png)
-    print(json.dumps(game.summary(), ensure_ascii=False, indent=2))
-    game.close()
+    game = WorldGame(
+        columns, rows, backend=args.backend, scene_id=args.scene,
+        runtime_dir=_launch_runtime_dir(args.scene),
+    )
+    try:
+        grid = game.render()
+        if args.png:
+            save_preview(grid, args.png)
+        print(json.dumps(game.summary(), ensure_ascii=False, indent=2))
+    finally:
+        game.close()
 
 
 def main(argv=None):
@@ -6107,6 +6126,10 @@ def main(argv=None):
         "--backend",
         choices=("auto", "raster", "gpu", "cpu"),
         default="auto",
+    )
+    parser.add_argument(
+        "--scene", choices=tuple(scene_blueprint.discover_scenes()),
+        help="scene blueprint ID (default: Sunfall Vale)",
     )
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--png", help="headless preview output path")
@@ -6122,7 +6145,11 @@ def main(argv=None):
     )
     parser.add_argument("--hidden", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.benchmark_frames is not None and args.benchmark_frames < 1:
+        parser.error("--benchmark-frames must be at least 1")
     if args.preview_dir is not None:
+        if args.scene:
+            parser.error("--preview-dir only supports the default Sunfall Vale arena; use --headless for other scenes")
         preview_suite(args)
     elif args.benchmark_frames is not None:
         benchmark(args)

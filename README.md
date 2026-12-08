@@ -5,7 +5,18 @@ ASCAI character-vector engine. Explore a procedural valley, wake five solar
 fires, enter the eastern stone ring, break the three armor plates of the original
 Sunfall Colossus, and claim its Stone Heart.
 
-## Play Sunfall Vale
+## Play Sunfall Vale or Shibuya Crossing
+
+On Windows, install 64-bit Python 3.12 with tkinter and add it to PATH.
+From the repository root, install the game dependencies once:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Then double-click `启动大涩谷.cmd` for Shibuya Crossing or `启动日光谷.cmd`
+for the original valley. If using a repository-local `.venv`, install those
+dependencies into it; the Shibuya launcher prefers that environment.
 
 ```powershell
 .\启动日光谷.cmd
@@ -97,8 +108,8 @@ without it the same window falls back to the CPU renderer.
 ## Requirements
 
 - Windows 10 or 11 for desktop placement and the production GDI character surface.
-- Python 3.9+ with tkinter.
-- Pillow for transparent multi-layer glyph composition.
+- 64-bit Python 3.12 with tkinter is recommended for the game.
+- Install Pillow, NumPy, Numba and SciPy with `python -m pip install -r requirements.txt`.
 - pytest for the full development suite; the standalone submission verifier does not
   require it.
 
