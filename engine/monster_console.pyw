@@ -10,14 +10,25 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import semantic_plan
+import merlin_boss
+import mesh_sculptor
 import skill_composition
 import world_runtime
 
+merlin_boss.register_merlin()
+_BOSSES_DIR = Path(__file__).resolve().parent / "data" / "bosses"
+_DISCOVERED_MESHES = mesh_sculptor.discover_mesh_bosses(_BOSSES_DIR)
 
 PRESET_LABELS = {
     "雾卫": "warden",
     "雾伥": "thrall",
     "日陨巨像": "colossus",
+    "魔虚罗": "mahoraga",
+    "宿傩幻影": "sukuna_vessel",
+    "镜界棱镜": "mirror_phantom",
+    "星骸炽天使": "abyss_seraph",
+    "大魔法师梅林": merlin_boss.MERLIN_PRESET,
+    **{spec.display_name: preset for preset, spec in _DISCOVERED_MESHES.items()},
 }
 
 
@@ -43,6 +54,7 @@ class MonsterConsole:
         self.loadout = world_runtime.load_loadout(self.loadout_path)
         self.advanced_plan = None
         self.advanced_asset = None
+        self.advanced_mesh_path = None
         root.title("日光谷 · 游戏控制台")
         root.geometry("1040x700")
         root.minsize(900, 620)
@@ -345,10 +357,18 @@ class MonsterConsole:
         self.skill_channels = {}
         slots = tk.Frame(self.skills_tab, bg=self.panel)
         slots.pack(fill="x")
-        for column, (slot, title) in enumerate((
-            ("left", "左键"),
-            ("right", "右键"),
-        )):
+        slot_defs = (
+            ("left", "左键 LMB"),
+            ("right", "右键 RMB"),
+            ("1", "按键 1"),
+            ("2", "按键 2"),
+            ("3", "按键 3"),
+            ("4", "按键 4"),
+            ("5", "按键 5"),
+        )
+        for index, (slot, title) in enumerate(slot_defs):
+            grid_row = index // 4
+            column = index % 4
             names = self.loadout.get(slot, [])
             accent = (
                 skill_composition.COMPONENT_ACCENTS[names[0]]
@@ -365,10 +385,11 @@ class MonsterConsole:
                 pady=12,
             )
             frame.grid(
-                row=0,
+                row=grid_row,
                 column=column,
                 sticky="nsew",
-                padx=(0, 12) if column == 0 else (0, 0),
+                padx=(0, 8),
+                pady=(0, 8),
             )
             slots.columnconfigure(column, weight=1)
             header = tk.Frame(frame, bg=self.panel)
@@ -406,7 +427,7 @@ class MonsterConsole:
                 sticky="ew",
                 pady=(0, 6),
             )
-            for row, role in enumerate(("主核心", "副核心")):
+            for row, role in enumerate(("核心1", "核心2", "核心3", "核心4", "核心5")):
                 tk.Label(
                     frame,
                     text=role,
@@ -470,7 +491,7 @@ class MonsterConsole:
 
     def _slot_components(self, slot):
         result = []
-        for row in range(2):
+        for row in range(skill_composition.MAX_SLOT_COMPONENTS):
             label = self.skill_vars[(slot, row)].get()
             if label == "无":
                 continue
@@ -487,7 +508,15 @@ class MonsterConsole:
             return
         self.skill_preview.configure(state="normal")
         self.skill_preview.delete("1.0", "end")
-        for slot, title in (("left", "左键"), ("right", "右键")):
+        for slot, title in (
+            ("left", "左键"),
+            ("right", "右键"),
+            ("1", "按键1"),
+            ("2", "按键2"),
+            ("3", "按键3"),
+            ("4", "按键4"),
+            ("5", "按键5"),
+        ):
             try:
                 composite = skill_composition.compose_skills(
                     self._slot_components(slot)
@@ -550,25 +579,23 @@ class MonsterConsole:
         self.skill_preview.configure(state="disabled")
 
     def apply_loadout(self):
-        try:
-            left = self._slot_components("left")
-            right = self._slot_components("right")
-            skill_composition.compose_skills(left)
-            skill_composition.compose_skills(right)
-        except ValueError as error:
-            messagebox.showerror("技能装配无效", str(error), parent=self.root)
-            return
         document = {
             "format": world_runtime.LOADOUT_FORMAT,
             "revision": int(self.loadout.get("revision", 0)) + 1,
-            "left": left,
-            "right": right,
         }
+        try:
+            for slot in world_runtime.LOADOUT_SLOTS:
+                comps = self._slot_components(slot)
+                skill_composition.compose_skills(comps)
+                document[slot] = comps
+        except ValueError as error:
+            messagebox.showerror("技能装配无效", str(error), parent=self.root)
+            return
         world_runtime.validate_loadout(document)
         world_runtime.atomic_write_json(self.loadout_path, document)
         self.loadout = document
         self.status.configure(
-            text="技能已装配；游戏将在 0.5 秒内同步左右键。",
+            text="技能已装配；游戏将在 0.5 秒内同步左右键及 1-5 号槽位。",
             fg=self.accent,
         )
 
@@ -794,57 +821,94 @@ class MonsterConsole:
     def choose_plan(self):
         path = filedialog.askopenfilename(
             parent=self.root,
-            title="选择 semantic-model-plan/1",
-            filetypes=(("Semantic model plan", "*.json"), ("All files", "*.*")),
+            title="选择 3D 模型 (.obj / .glb) 或 semantic-model-plan/1 (.json)",
+            filetypes=(
+                ("3D 模型与语义计划", "*.obj *.glb *.json"),
+                ("3D 网格模型 (.obj/.glb)", "*.obj *.glb"),
+                ("Semantic model plan (.json)", "*.json"),
+                ("All files", "*.*"),
+            ),
         )
         if not path:
             return
-        try:
-            plan = json.loads(Path(path).read_text(encoding="utf-8"))
-            asset = semantic_plan.compile_plan(plan)
-        except (OSError, TypeError, ValueError) as error:
-            messagebox.showerror(
-                "模型被拒绝",
-                str(error),
-                parent=self.root,
+        suffix = Path(path).suffix.lower()
+        if suffix in mesh_sculptor.SUPPORTED_MESH_SUFFIXES:
+            try:
+                info = mesh_sculptor.inspect_mesh(path)
+            except (OSError, TypeError, ValueError) as error:
+                messagebox.showerror("3D 模型加载失败", str(error), parent=self.root)
+                return
+            self.advanced_plan = None
+            self.advanced_asset = None
+            self.advanced_mesh_path = path
+            self.plan_path_var.set(path)
+            if self.custom_hp.get() < 500.0:
+                self.custom_hp.set(1400.0)
+            summary = (
+                f"类型: 外部 3D 网格模型 ({info['format'].upper()})\n"
+                f"名称: {info['name']}\n"
+                f"路径: {info['path']}\n"
+                f"可切断部件: {', '.join(info['parts'])}\n"
+                f"默认采样密度: 8000 体素 (支持 .mtl / UV 贴图 / GLB 内嵌纹理)\n"
+                f"提示: 也可直接将 .obj / .glb 放进 engine/data/bosses/ 自动出现在基础预设列表。"
             )
-            return
-        self.advanced_plan = plan
-        self.advanced_asset = asset
-        self.plan_path_var.set(path)
-        parts = sorted({glyph.part for glyph in asset.entity.glyphs})
-        summary = (
-            f"ID: {asset.entity.identifier}\n"
-            f"名称: {asset.entity.name}\n"
-            f"类型: {asset.entity.kind}\n"
-            f"字符量: {len(asset.entity.glyphs)}\n"
-            f"骨骼: {len(asset.entity.bones)}\n"
-            f"部件: {', '.join(parts)}\n\n"
-            f"{asset.entity.description}"
-        )
+        else:
+            try:
+                plan = json.loads(Path(path).read_text(encoding="utf-8"))
+                asset = semantic_plan.compile_plan(plan)
+            except (OSError, TypeError, ValueError) as error:
+                messagebox.showerror(
+                    "模型被拒绝",
+                    str(error),
+                    parent=self.root,
+                )
+                return
+            self.advanced_plan = plan
+            self.advanced_asset = asset
+            self.advanced_mesh_path = None
+            self.plan_path_var.set(path)
+            parts = sorted({glyph.part for glyph in asset.entity.glyphs})
+            summary = (
+                f"ID: {asset.entity.identifier}\n"
+                f"名称: {asset.entity.name}\n"
+                f"类型: {asset.entity.kind}\n"
+                f"字符量: {len(asset.entity.glyphs)}\n"
+                f"骨骼: {len(asset.entity.bones)}\n"
+                f"部件: {', '.join(parts)}\n\n"
+                f"{asset.entity.description}"
+            )
         self.plan_summary.configure(state="normal")
         self.plan_summary.delete("1.0", "end")
         self.plan_summary.insert("1.0", summary)
         self.plan_summary.configure(state="disabled")
 
     def spawn_custom(self):
-        if self.advanced_plan is None:
-            messagebox.showinfo("语义模型", "先选择并验证一个模型。", parent=self.root)
+        if self.advanced_plan is None and self.advanced_mesh_path is None:
+            messagebox.showinfo("模型导入", "先选择一个 .obj / .glb 3D 模型或 .json 语义计划。", parent=self.root)
             return
         try:
             self._reload()
             anchor = self._anchor()
             spawns = list(self.document["spawns"])
-            spawns.append(world_runtime.custom_spawn(
-                self.advanced_plan,
-                anchor=anchor,
-                hp=self.custom_hp.get(),
-                speed=self.custom_speed.get(),
-                size=self.custom_size.get(),
-            ))
+            if self.advanced_mesh_path is not None:
+                spawns.append(world_runtime.mesh_spawn(
+                    self.advanced_mesh_path,
+                    anchor=anchor,
+                    hp=self.custom_hp.get(),
+                    speed=self.custom_speed.get(),
+                    size=self.custom_size.get(),
+                ))
+            else:
+                spawns.append(world_runtime.custom_spawn(
+                    self.advanced_plan,
+                    anchor=anchor,
+                    hp=self.custom_hp.get(),
+                    speed=self.custom_speed.get(),
+                    size=self.custom_size.get(),
+                ))
             self._commit(spawns)
             self.status.configure(
-                text="自定义模型已加入 world-roster/1。",
+                text="自定义 3D / 语义模型已加入 world-roster/1。",
                 fg=self.accent,
             )
         except (TypeError, ValueError) as error:

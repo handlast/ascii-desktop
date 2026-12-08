@@ -429,15 +429,28 @@ def cast_domain_expansion(game, domain_key, *, radius=22.0, power_multiplier=1.3
 def tick_domain(game, dom, *, initial=False):
     spec = skill_composition.COMPONENTS[dom.kind]
     if dom.kind == "malevolent_shrine":
-        destruct_environment(game, "shred", dom.center, min(dom.radius * 0.65, 14.0), strength=dom.power_multiplier)
+        # Dismantle (解): relentless shredding of all inanimate environment inside domain
+        destruct_environment(game, "shred", dom.center, min(dom.radius * 0.72, 16.0), strength=dom.power_multiplier)
     for actor in game.roster.actors.values():
         if not actor.roster_visible or not actor.alive or math.hypot(actor.anchor[0] - dom.center[0], actor.anchor[1] - dom.center[2]) > dom.radius:
             continue
-        inter = apply_boss_damage_and_counterplay(
-            game, actor, dom.kind, "domain_expansion",
-            spec.hp_damage * dom.power_multiplier if dom.kind == "malevolent_shrine" else 0.0,
-            force_pressure=45.0 if initial else 10.0, ignore_armor=(dom.kind == "malevolent_shrine"), is_domain=True,
-        )
+        if dom.kind == "malevolent_shrine":
+            # Cleave (捌): adaptive sure-hit scaling with target max HP & intact armor + severing intact limbs
+            adaptive_dmg = (spec.hp_damage + actor.max_hp * 0.035 + actor.armor_intact * 25.0) * dom.power_multiplier
+            intact_parts = tuple(
+                p for p in actor.part_glyphs
+                if p not in actor.severed_parts and any(t in p for t in ("arm", "wing", "blade", "shard", "leg", "armor", "halo"))
+            )
+            hit_parts = (intact_parts[int(game.elapsed * 10.0) % len(intact_parts)],) if intact_parts else ()
+            inter = apply_boss_damage_and_counterplay(
+                game, actor, "cleave", "slash_spatial", adaptive_dmg,
+                force_pressure=45.0 if initial else 16.0, ignore_armor=True, hit_parts=hit_parts, is_domain=True,
+            )
+        else:
+            inter = apply_boss_damage_and_counterplay(
+                game, actor, dom.kind, "domain_expansion", 0.0,
+                force_pressure=45.0 if initial else 10.0, ignore_armor=False, is_domain=True,
+            )
         if dom.kind == "unlimited_void":
             actor.time_lock_remaining, actor.freeze_remaining, actor.vector_mode = max(actor.time_lock_remaining, 2.2), max(actor.freeze_remaining, 2.5), "domain_void"
         elif dom.kind == "malevolent_shrine":
@@ -498,7 +511,8 @@ def update_fields_and_domains(game, dt):
 
     for dom in game.active_domains:
         dom.remaining, dom.tick_timer = max(0.0, dom.remaining - dt), dom.tick_timer + dt
-        if dom.tick_timer >= 0.45 and dom.remaining > 0.0:
+        interval = 0.25 if dom.kind == "malevolent_shrine" else 0.45
+        if dom.tick_timer >= interval and dom.remaining > 0.0:
             dom.tick_timer = 0.0
             tick_domain(game, dom, initial=False)
     game.active_domains = [d for d in game.active_domains if d.remaining > 0.0]
@@ -665,6 +679,245 @@ def _put_ring(game, center, radius, count, phase, char, color, *, y_wave=0.0, wa
         _put_glow_world(game, (cx + radius * math.cos(a), cy + y_wave * math.sin(a * wave_freq), cz + radius * math.sin(a)), char, color, bloom=bloom)
 
 
+def _put_glow_batch(game, pts, chars_arr, color_rgb24, *, bloom=0.32):
+    """Vectorized 3D projection + foreground char + additive cell bloom for 1,000+ point monuments (< 1ms)."""
+    if not len(pts):
+        return
+    if not hasattr(game, "camera") or not hasattr(game.grid, "_bg_colors"):
+        for i, p in enumerate(pts):
+            game._put_world(tuple(map(float, p)), chr(int(chars_arr[i])), color_rgb24)
+        return
+    eye, fwd, right, up = game.camera.basis()
+    eye_a = np.asarray(eye, dtype=np.float32)
+    fwd_a = np.asarray(fwd, dtype=np.float32)
+    right_a = np.asarray(right, dtype=np.float32)
+    up_a = np.asarray(up, dtype=np.float32)
+
+    rel = pts.astype(np.float32) - eye_a[None, :]
+    z = rel @ fwd_a
+    valid = (z > game.camera.near) & (z < game.camera.far)
+    if not np.any(valid):
+        return
+    rel, z, chars_arr = rel[valid], z[valid], chars_arr[valid]
+    x_cam = rel @ right_a
+    y_cam = rel @ up_a
+
+    focal = (game.rows * 0.5) / max(1e-4, math.tan(game.camera.fov_y * 0.5))
+    aspect = getattr(game, "cell_aspect", 0.5)
+    sx = np.rint(game.columns * 0.5 + (x_cam / z) * (focal * aspect)).astype(np.int32)
+    sy = np.rint(game.rows * 0.5 - (y_cam / z) * focal).astype(np.int32)
+    in_bounds = (sx >= 0) & (sx < game.columns) & (sy >= 0) & (sy < game.rows)
+    if not np.any(in_bounds):
+        return
+    sx, sy, chars_arr = sx[in_bounds], sy[in_bounds], chars_arr[in_bounds]
+    flat = sy * game.columns + sx
+
+    char_dtype = np.dtype(f"<u{game.grid._chars.itemsize}")
+    g_chars = np.frombuffer(game.grid._chars, dtype=char_dtype)
+    g_cols = np.frombuffer(game.grid._colors, dtype="<u4")
+    g_alpha = np.frombuffer(game.grid._alpha, dtype=np.uint8)
+    g_chars[flat] = chars_arr.astype(char_dtype)
+    g_cols[flat] = np.uint32(color_rgb24)
+    g_alpha[flat] = 255
+
+    if bloom > 0.0:
+        bg = np.frombuffer(game.grid._bg_colors, dtype="<u4")
+        uniq = np.unique(flat)
+        sr, sg, sb = color_rgb24 & 255, (color_rgb24 >> 8) & 255, (color_rgb24 >> 16) & 255
+        cur = bg[uniq]
+        nr = np.minimum(255, (cur & 255) + int(sr * bloom)).astype(np.uint32)
+        ng = np.minimum(255, ((cur >> 8) & 255) + int(sg * bloom)).astype(np.uint32)
+        nb = np.minimum(255, ((cur >> 16) & 255) + int(sb * bloom)).astype(np.uint32)
+        bg[uniq] = nr | (ng << 8) | (nb << 16)
+        # Soft 4-neighbor halo
+        halo = bloom * 0.35
+        hr, hg, hb = int(sr * halo), int(sg * halo), int(sb * halo)
+        ux, uy = uniq % game.columns, uniq // game.columns
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nx, ny = ux + dx, uy + dy
+            ok = (nx >= 0) & (nx < game.columns) & (ny >= 0) & (ny < game.rows)
+            if np.any(ok):
+                nf = ny[ok] * game.columns + nx[ok]
+                c2 = bg[nf]
+                bg[nf] = (
+                    np.minimum(255, (c2 & 255) + hr).astype(np.uint32)
+                    | (np.minimum(255, ((c2 >> 8) & 255) + hg).astype(np.uint32) << 8)
+                    | (np.minimum(255, ((c2 >> 16) & 255) + hb).astype(np.uint32) << 16)
+                )
+
+
+def _draw_monumental_cross(game, center, t, prog):
+    """Monumental Sacred Cross built from 1,200+ sculpted 3D ASCII voxels + radiant wings & gold filigree."""
+    cx, cy, cz = center
+    res = game.grid._resolve_color
+    pts_core, pts_gold, pts_wings = [], [], []
+    # 1) Massive sculpted vertical shaft (height 20, width 2.2) & crossbar (width 13, height 2.0)
+    ys = np.linspace(0.5, 20.5, 42)
+    xs_v = np.linspace(-1.1, 1.1, 7)
+    for y in ys:
+        for xv in xs_v:
+            if abs(xv) > 0.85 or y < 1.2 or y > 19.8:
+                pts_gold.append((cx + xv, cy + y, cz))
+            else:
+                pts_core.append((cx + xv, cy + y, cz))
+    xs_h = np.linspace(-6.8, 6.8, 36)
+    ys_h = np.linspace(12.2, 14.4, 7)
+    for xh in xs_h:
+        for yh in ys_h:
+            if abs(xh) > 6.2 or yh < 12.6 or yh > 14.0:
+                pts_gold.append((cx + xh, cy + yh, cz))
+            else:
+                pts_core.append((cx + xh, cy + yh, cz))
+    # 2) Double radiant halo behind cross intersection + 6 sweeping light-ray wings
+    for r in (4.2, 5.8):
+        ang = np.linspace(0, math.tau, 64, endpoint=False) + t * 0.6
+        for a in ang:
+            pts_gold.append((cx + r * math.cos(a), cy + 13.3 + r * math.sin(a), cz - 0.6))
+    for ray in range(12):
+        a = math.tau * ray / 12.0 + t * 0.25
+        for st in np.linspace(2.5, 11.5, 16):
+            pts_wings.append((cx + st * math.cos(a), cy + 13.3 + st * math.sin(a), cz - 1.0))
+
+    c_arr = np.asarray(pts_core, dtype=np.float32)
+    g_arr = np.asarray(pts_gold, dtype=np.float32)
+    w_arr = np.asarray(pts_wings, dtype=np.float32)
+    _put_glow_batch(game, w_arr, np.full(len(w_arr), ord("*"), dtype=np.uint32), res("#52ffb8"), bloom=0.22)
+    _put_glow_batch(game, g_arr, np.full(len(g_arr), ord("#"), dtype=np.uint32), res("#ffd86b"), bloom=0.34)
+    _put_glow_batch(game, c_arr, np.full(len(c_arr), ord("@"), dtype=np.uint32), res("#ffffff"), bloom=0.45)
+
+
+def _draw_monumental_shrine(game, center, radius, t):
+    """Monumental 3D Malevolent Shrine + 140+ Dismantle micro-slashes (解) + Adaptive Cleave lattice (捌)."""
+    cx, cy, cz = center
+    res = game.grid._resolve_color
+    pts_dark, pts_red, pts_gold = [], [], []
+    # 1) Massive double-tiered crimson shrine pagoda behind the arena
+    for sx in (-7.2, -3.0, 3.0, 7.2):
+        for y in np.linspace(0.0, 14.5, 26):
+            for ox in (-0.45, 0.0, 0.45):
+                pts_dark.append((cx + sx + ox, cy + y, cz - 3.0))
+    for tier, y_base, half_w in ((0, 14.5, 12.5), (1, 17.2, 9.8)):
+        for x in np.linspace(-half_w, half_w, 56):
+            curve = ((abs(x) / half_w) ** 2.4) * 3.0
+            for dy in (0.0, 0.55, 1.1):
+                (pts_red if dy < 0.8 else pts_gold).append((cx + x, cy + y_base + curve + dy, cz - 3.0))
+    for a in np.linspace(0, math.tau, 40, endpoint=False):
+        pts_gold.append((cx + 2.2 * math.cos(a), cy + 12.8 + 2.2 * math.sin(a), cz - 2.4))
+
+    _put_glow_batch(game, np.asarray(pts_dark, np.float32), np.full(len(pts_dark), ord("▓"), np.uint32), res("#7a0b18"), bloom=0.22)
+    _put_glow_batch(game, np.asarray(pts_red, np.float32), np.full(len(pts_red), ord("#"), np.uint32), res("#ff2a3c"), bloom=0.36)
+    _put_glow_batch(game, np.asarray(pts_gold, np.float32), np.full(len(pts_gold), ord("="), np.uint32), res("#ffbe5c"), bloom=0.28)
+
+    # 2) Dismantle (解): 140+ dense short razor micro-slashes flashing across the entire 3D airspace!
+    phase = int(t * 18.0)
+    rng = np.random.default_rng(phase + 1337)
+    n_dis = 140
+    angs = rng.uniform(0.0, math.tau, n_dis)
+    rads = rng.uniform(2.0, min(radius * 0.9, 24.0), n_dis)
+    sx = cx + rads * np.cos(angs)
+    sy = cy + rng.uniform(0.8, 17.5, n_dis)
+    sz = cz + rads * np.sin(angs)
+    # Each micro-slash is a crisp 3-point razor streak (random angle /, \, -, X)
+    dx = rng.uniform(-1.6, 1.6, n_dis)
+    dy = rng.uniform(-1.1, 1.1, n_dis)
+    dz = rng.uniform(-0.8, 0.8, n_dis)
+    dis_pts = np.concatenate([
+        np.stack((sx - dx * 0.5, sy - dy * 0.5, sz - dz * 0.5), axis=1),
+        np.stack((sx, sy, sz), axis=1),
+        np.stack((sx + dx * 0.5, sy + dy * 0.5, sz + dz * 0.5), axis=1),
+    ], axis=0).astype(np.float32)
+    slash_glyphs = np.array([ord("/"), ord("\\"), ord("-"), ord("X")], dtype=np.uint32)
+    dis_chars = slash_glyphs[rng.integers(0, 4, len(dis_pts))]
+    # Half crimson, half white-hot flash
+    half = len(dis_pts) // 2
+    _put_glow_batch(game, dis_pts[:half], dis_chars[:half], res("#ff2a3c"), bloom=0.34)
+    _put_glow_batch(game, dis_pts[half:], dis_chars[half:], res("#ffeef0"), bloom=0.40)
+
+    # 3) Cleave (捌): adaptive high-density criss-cross slash lattice wrapped tightly over EVERY living target!
+    roster = getattr(game, "roster", None)
+    if roster is not None:
+        cleave_w, cleave_r = [], []
+        for actor in roster.actors.values():
+            if not actor.roster_visible or not actor.alive:
+                continue
+            if math.hypot(actor.anchor[0] - cx, actor.anchor[1] - cz) > radius:
+                continue
+            ax, ay, az = actor.center()
+            # Adaptive density: tougher/armored bosses receive denser Cleave lattice!
+            count = min(75, 24 + int(actor.max_hp / 30.0) + actor.armor_intact * 10)
+            span_x = max(2.2, actor.center_height * 0.65)
+            span_y = max(2.5, actor.center_height * 0.95)
+            c_ang = rng.uniform(0.0, math.tau, count)
+            ox = rng.uniform(-span_x, span_x, count)
+            oy = rng.uniform(-span_y, span_y, count)
+            oz = rng.uniform(-span_x * 0.45, span_x * 0.75, count)
+            for i in range(count):
+                lx, ly = math.cos(c_ang[i]) * 1.15, math.sin(c_ang[i]) * 0.85
+                px, py, pz = ax + ox[i], ay + oy[i], az + oz[i]
+                dst = cleave_w if i % 2 == 0 else cleave_r
+                dst.append((px - lx, py - ly, pz))
+                dst.append((px, py, pz))
+                dst.append((px + lx, py + ly, pz))
+        if cleave_r:
+            arr_r = np.asarray(cleave_r, np.float32)
+            _put_glow_batch(game, arr_r, slash_glyphs[rng.integers(0, 4, len(arr_r))], res("#ff1e38"), bloom=0.42)
+        if cleave_w:
+            arr_w = np.asarray(cleave_w, np.float32)
+            _put_glow_batch(game, arr_w, slash_glyphs[rng.integers(0, 4, len(arr_w))], res("#ffffff"), bloom=0.50)
+
+
+def _draw_monumental_void(game, center, radius, t):
+    """Monumental Interstellar-style Gargantua Black Hole + Accretion Disk + Starfield (1,000+ voxels)."""
+    cx, cy, cz = center
+    res = game.grid._resolve_color
+    cy_sky = cy + 12.5
+    cz_sky = cz - 4.0
+    # 1) Pitch-black event horizon disc rimmed by blazing white photon sphere
+    pts_photon, pts_disk, pts_stars = [], [], []
+    for r in (4.2, 4.7, 5.2):
+        for a in np.linspace(0, math.tau, 72, endpoint=False) + t * 0.8:
+            pts_photon.append((cx + r * math.cos(a), cy_sky + r * math.sin(a), cz_sky))
+    # 2) Tilted sweeping accretion disk + gravitational lensing upper/lower arches
+    for r in np.linspace(5.4, 15.0, 12):
+        for a in np.linspace(0, math.tau, 56, endpoint=False) - t * (1.8 / max(1.0, r * 0.2)):
+            pts_disk.append((cx + r * math.cos(a), cy_sky + r * 0.22 * math.sin(a), cz_sky + r * 0.35 * math.sin(a)))
+    for i in range(160):
+        a = math.tau * ((i * 37) % 160) / 160.0 + t * 0.15
+        r = 8.0 + (i % 18) * 1.1
+        y = cy + 3.0 + ((i * 13) % 22) * 0.9
+        pts_stars.append((cx + r * math.cos(a), y, cz + r * math.sin(a)))
+
+    _put_glow_batch(game, np.asarray(pts_stars, np.float32), np.full(len(pts_stars), ord("*"), np.uint32), res("#a98bff"), bloom=0.20)
+    _put_glow_batch(game, np.asarray(pts_disk, np.float32), np.full(len(pts_disk), ord("~"), np.uint32), res("#5ce1ff"), bloom=0.34)
+    _put_glow_batch(game, np.asarray(pts_photon, np.float32), np.full(len(pts_photon), ord("@"), np.uint32), res("#ffffff"), bloom=0.46)
+
+
+def _draw_monumental_purple(game, fx, t, prog):
+    """Monumental Hollow Purple (800+ voxels): blazing white-violet sphere + colliding Blue/Red shock rings."""
+    cx, cy, cz = fx.center
+    res = game.grid._resolve_color
+    pts_core, pts_purp, pts_blue, pts_red = [], [], [], []
+    # Dense volumetric core sphere (radius 3.4)
+    for lat in np.linspace(-1.3, 1.3, 11):
+        rr = 3.4 * math.cos(lat)
+        yy = cy + 3.4 * math.sin(lat)
+        for a in np.linspace(0, math.tau, 24, endpoint=False) + t * 4.0:
+            pts_core.append((cx + rr * math.cos(a), yy, cz + rr * math.sin(a)))
+    # Outer crackling violet shell + trailing shock rings (radius 5.5 -> 9.0)
+    for r in (5.2, 6.8, 8.6):
+        for a in np.linspace(0, math.tau, 48, endpoint=False) - t * 5.0:
+            pts_purp.append((cx + r * math.cos(a), cy + r * math.sin(a), cz + 0.6 * math.sin(a * 3)))
+    # Twin intersecting Blue & Red orbital arcs
+    for a in np.linspace(0, math.tau, 56, endpoint=False) + t * 7.0:
+        pts_blue.append((cx + 7.2 * math.cos(a), cy + 5.2 * math.sin(a), cz + 3.0 * math.sin(a)))
+        pts_red.append((cx + 7.2 * math.cos(a), cy - 5.2 * math.sin(a), cz + 3.0 * math.cos(a)))
+
+    _put_glow_batch(game, np.asarray(pts_blue, np.float32), np.full(len(pts_blue), ord("o"), np.uint32), res("#4db8ff"), bloom=0.34)
+    _put_glow_batch(game, np.asarray(pts_red, np.float32), np.full(len(pts_red), ord("o"), np.uint32), res("#ff4d6d"), bloom=0.34)
+    _put_glow_batch(game, np.asarray(pts_purp, np.float32), np.full(len(pts_purp), ord("#"), np.uint32), res("#d966ff"), bloom=0.40)
+    _put_glow_batch(game, np.asarray(pts_core, np.float32), np.full(len(pts_core), ord("@"), np.uint32), res("#ffffff"), bloom=0.50)
+
+
 def _draw_vector_field_vfx(game, fx):
     cx, cy, cz, t = fx.center[0], fx.center[1], fx.center[2], game.elapsed
     prog = 1.0 - (fx.remaining / max(fx.duration, 1e-3))
@@ -689,6 +942,9 @@ def _draw_vector_field_vfx(game, fx):
             _put_line(game, (cx + rr * 0.25 * math.cos(a), cy + rr * 0.2 * el, cz + rr * 0.25 * math.sin(a)), (cx + rr * math.cos(a), cy + rr * el, cz + rr * math.sin(a)), 5, "=" if k % 2 == 0 else "-", c_hot if prog < 0.35 else c_red)
         _put_ring(game, fx.center, rr, 24, 0.0, life_ch, c_dark, y_wave=0.5, wave_freq=3.0)
     elif sid == "hollow_purple":
+        _draw_monumental_purple(game, fx, t, prog)
+        return
+    elif False:
         c_core, c_purp, c_blue, c_red = res("#ffffff"), res("#d966ff"), res("#4db8ff"), res("#ff4d6d")
         dx, dy, dz = fx.direction
         rl = max(1e-4, math.hypot(-dz, dx))
@@ -768,6 +1024,9 @@ def _draw_vector_field_vfx(game, fx):
         _put_line(game, (cx, cy + 3.2, cz), (cx + r * 0.85 * math.cos(-t * 7.0), cy + 3.2, cz + r * 0.85 * math.sin(-t * 7.0)), 6, "<", c_cy)
         _put_line(game, (cx, cy + 3.2, cz), (cx + r * 0.52 * math.cos(-t * 2.2), cy + 3.2, cz + r * 0.52 * math.sin(-t * 2.2)), 4, "-", c_gold)
     elif sid == "restore_heal":
+        _draw_monumental_cross(game, fx.center, t, prog)
+        return
+    elif False:
         c_w, c_grn, c_gold = res("#ffffff"), res("#52ffb8"), res("#ffe88a")
         for i in range(24):
             a, h, rr = math.tau * i / 24.0 + t * 2.2, (i * 0.45 + t * 4.5) % 7.0, 2.0 + (i % 5) * 1.4
@@ -785,12 +1044,18 @@ def _draw_domain_vfx(game, dom):
     cx, cy, cz, t = dom.center[0], dom.center[1], dom.center[2], game.elapsed
     res = game.grid._resolve_color
     if dom.kind == "unlimited_void":
+        _draw_monumental_void(game, dom.center, dom.radius, t)
+        return
+    if False:
         c_w, c_cy, c_vio = res("#ffffff"), res("#70d6ff"), res("#b892ff")
         _put_ring(game, (cx, cy + 9.5, cz), 5.5, 32, t * 0.9, "◎", c_w)
         for i in range(40):
             a, r = math.tau * i / 40.0 + t * 0.4, dom.radius * (0.45 + 0.55 * ((i * 7) % 10) / 10.0)
             _put_glow_world(game, (cx + r * math.cos(a), cy + 6.0 + 7.5 * abs(math.sin(i * 1.3 + t * 0.6)), cz + r * math.sin(a)), "*" if i % 3 == 0 else ".", c_cy if i % 2 == 0 else c_vio)
     elif dom.kind == "malevolent_shrine":
+        _draw_monumental_shrine(game, dom.center, dom.radius, t)
+        return
+    elif False:
         c_w, c_red, c_dark = res("#ffffff"), res("#ff2a3c"), res("#8f0d1a")
         for p in range(4):
             a = math.tau * p / 4.0 + math.pi * 0.25

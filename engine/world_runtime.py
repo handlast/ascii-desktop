@@ -10,7 +10,6 @@ import time
 import uuid
 from pathlib import Path
 
-import semantic_plan
 import skill_composition
 
 
@@ -18,7 +17,24 @@ ROSTER_FORMAT = "world-roster/1"
 SAVE_FORMAT = "world-save/1"
 RUNTIME_FORMAT = "world-runtime/1"
 LOADOUT_FORMAT = "skill-loadout/1"
-PRESETS = ("warden", "thrall", "colossus")
+LOADOUT_SLOTS = ("left", "right", "1", "2", "3", "4", "5")
+PRESETS = (
+    "warden",
+    "thrall",
+    "colossus",
+    "mahoraga",
+    "sukuna_vessel",
+    "mirror_phantom",
+    "abyss_seraph",
+)
+_DYNAMIC_BOSS_HP: dict[str, float] = {}
+
+
+def register_boss_preset(preset: str, max_hp: float):
+    global PRESETS
+    if preset not in PRESETS:
+        PRESETS = (*PRESETS, preset)
+    _DYNAMIC_BOSS_HP[preset] = float(max_hp)
 
 
 def default_runtime_dir():
@@ -90,7 +106,7 @@ def validate_roster(document, *, seed=None):
             raise ValueError(f"duplicate spawn id: {identifier}")
         identifiers.add(identifier)
         preset = spawn.get("preset", "custom")
-        if preset not in (*PRESETS, "custom"):
+        if preset not in (*PRESETS, "custom", "mesh"):
             raise ValueError(f"unknown spawn preset: {preset!r}")
         anchor = spawn.get("anchor")
         if (
@@ -108,7 +124,13 @@ def validate_roster(document, *, seed=None):
         if preset == "custom":
             if not isinstance(plan, dict):
                 raise ValueError("custom spawns require a semantic model plan")
+            import semantic_plan
+
             semantic_plan.validate_plan(plan)
+        elif preset == "mesh":
+            mesh_path = spawn.get("mesh_path")
+            if not isinstance(mesh_path, str) or not mesh_path.strip():
+                raise ValueError("mesh spawns require a non-empty mesh_path")
     command = document.get("command")
     if command is not None:
         if not isinstance(command, dict):
@@ -161,7 +183,16 @@ def basic_spawn(
 ):
     if preset not in PRESETS:
         raise ValueError(f"unknown preset: {preset!r}")
-    default_hp = {"warden": 180.0, "thrall": 24.0, "colossus": 750.0}[preset]
+    default_hp = {
+        "warden": 180.0,
+        "thrall": 24.0,
+        "colossus": 750.0,
+        "mahoraga": 1200.0,
+        "sukuna_vessel": 980.0,
+        "mirror_phantom": 640.0,
+        "abyss_seraph": 1600.0,
+        **_DYNAMIC_BOSS_HP,
+    }[preset]
     return {
         "id": identifier or f"{preset}-{uuid.uuid4().hex[:12]}",
         "preset": preset,
@@ -173,7 +204,38 @@ def basic_spawn(
     }
 
 
+def mesh_spawn(
+    mesh_path,
+    *,
+    anchor,
+    hp=1400.0,
+    speed=1.0,
+    size=1.0,
+    sample_count=8000,
+    target_height=18.0,
+    identifier=None,
+):
+    path_str = str(mesh_path).strip()
+    if not path_str:
+        raise ValueError("mesh_path must be a non-empty path")
+    stem = Path(path_str).stem or "model"
+    return {
+        "id": identifier or f"mesh-{stem}-{uuid.uuid4().hex[:10]}",
+        "preset": "mesh",
+        "mesh_path": path_str,
+        "sample_count": int(sample_count),
+        "target_height": float(target_height),
+        "anchor": [round(float(anchor[0]), 3), round(float(anchor[1]), 3)],
+        "hp": float(hp),
+        "speed": float(speed),
+        "size": float(size),
+        "builtin": False,
+    }
+
+
 def custom_spawn(plan, *, anchor, hp=100.0, speed=1.0, size=1.0):
+    import semantic_plan
+
     semantic_plan.validate_plan(plan)
     return {
         "id": f"custom-{plan['entity']['id']}-{uuid.uuid4().hex[:10]}",
@@ -227,7 +289,18 @@ def default_loadout():
         "format": LOADOUT_FORMAT,
         "revision": 1,
         "left": ["spatial_slash"],
-        "right": ["golden_chain"],
+        "right": ["golden_chain", "restore_heal"],
+        "1": [
+            "spatial_slash",
+            "black_hole",
+            "arcane_impact",
+            "arcane_domain",
+            "power_buff",
+        ],
+        "2": ["lapse_blue", "reversal_red", "hollow_purple"],
+        "3": ["unlimited_void", "limitless_infinity", "time_rewind"],
+        "4": ["cleave", "dismantle", "world_cutting_slash"],
+        "5": ["malevolent_shrine", "fuga_flame", "power_buff"],
     }
 
 
@@ -236,14 +309,14 @@ def validate_loadout(document):
         raise ValueError("unsupported skill loadout format")
     if not isinstance(document.get("revision"), int):
         raise ValueError("skill loadout revision must be an integer")
-    for slot in ("left", "right"):
-        components = document.get(slot)
-        if not isinstance(components, list) or not 1 <= len(components) <= 2:
-            raise ValueError(f"{slot} must contain one or two components")
-        if any(
-            component not in skill_composition.COMPONENTS
-            for component in components
-        ):
+    max_comp = skill_composition.MAX_SLOT_COMPONENTS
+    for slot in LOADOUT_SLOTS:
+        if slot not in ("left", "right") and slot not in document:
+            continue
+        comps = document.get(slot)
+        if not isinstance(comps, list) or not 1 <= len(comps) <= max_comp:
+            raise ValueError(f"{slot} must contain 1 to {max_comp} components")
+        if any(c not in skill_composition.COMPONENTS for c in comps):
             raise ValueError(f"{slot} contains an unknown skill component")
     return document
 
@@ -252,9 +325,14 @@ def load_loadout(path):
     default = default_loadout()
     document = load_json(path, default)
     try:
-        return validate_loadout(document)
+        validated = validate_loadout(document)
     except (TypeError, ValueError):
         return default
+    # Backfill numeric hotkeys 1-5 for older 2-slot loadout files.
+    merged = dict(validated)
+    for slot in ("1", "2", "3", "4", "5"):
+        merged.setdefault(slot, list(default[slot]))
+    return merged
 
 
 def load_runtime(path):
