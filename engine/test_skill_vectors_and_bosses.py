@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 import sys
 import tempfile
 import unittest
@@ -124,6 +125,79 @@ class SkillCatalogAndCompositionTest(unittest.TestCase):
             for d in (skill_composition.SKILL_BLUEPRINTS, skill_composition.COMPONENTS, skill_composition.COMPONENT_GROUPS, skill_composition.COMPONENT_LABELS, skill_composition.COMPONENT_ACTIONS, skill_composition.COMPONENT_STAGES, skill_composition.COMPONENT_SIGILS, skill_composition.COMPONENT_ACCENTS):
                 d.pop("solar_lance_demo", None)
             skill_composition.SKILL_TYPE_GROUPS["magic_arcane"]["skills"] = tuple(s for s in skill_composition.SKILL_TYPE_GROUPS["magic_arcane"]["skills"] if s != "solar_lance_demo")
+
+    def test_every_vector_and_domain_vfx_branch_draws_finite_points(self):
+        import skill_runtime
+
+        class Grid:
+            @staticmethod
+            def _resolve_color(color):
+                return int(str(color).replace("#", "")[:6] or "ffffff", 16)
+
+        class Game:
+            def __init__(self):
+                self.elapsed = 0.8
+                self.grid = Grid()
+                self.points = []
+
+            def _put_world(self, point, char, color):
+                self.points.append((point, char, color))
+
+        field_skills = (
+            "lapse_blue",
+            "reversal_red",
+            "hollow_purple",
+            "limitless_infinity",
+            "fuga_flame",
+            "gravity_crush",
+            "vortex_lift",
+            "frost_nova",
+            "lightning_chain",
+            "starfall_meteor",
+            "arcane_impact",
+            "time_rewind",
+            "restore_heal",
+            "custom_json_skill",
+        )
+        for skill_id in field_skills:
+            with self.subTest(skill_id=skill_id):
+                game = Game()
+                field = skill_runtime.VectorImpulseField(
+                    skill_id,
+                    skill_id,
+                    (0.0, 0.0, 0.0),
+                    remaining=0.5,
+                    duration=1.0,
+                    radius=8.0,
+                )
+                skill_runtime._draw_vector_field_vfx(game, field)
+                self.assertTrue(game.points)
+                self.assertTrue(
+                    all(
+                        math.isfinite(value)
+                        for point, _char, _color in game.points
+                        for value in point
+                    )
+                )
+
+        for kind in ("unlimited_void", "malevolent_shrine", "arcane_domain"):
+            with self.subTest(domain=kind):
+                game = Game()
+                domain = skill_runtime.DomainExpansionField(
+                    kind,
+                    (0.0, 0.0, 0.0),
+                    remaining=2.0,
+                    duration=4.0,
+                )
+                skill_runtime._draw_domain_vfx(game, domain)
+                self.assertTrue(game.points)
+                self.assertTrue(
+                    all(
+                        math.isfinite(value)
+                        for point, _char, _color in game.points
+                        for value in point
+                    )
+                )
 
 
 class BossInteractionMatrixTest(unittest.TestCase):

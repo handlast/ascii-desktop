@@ -331,7 +331,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `248 passed, 19 skipped, 81 subtests passed`; GPU vector 10/10; GPU
+Results: `249 passed, 19 skipped, 98 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed. Both the Numba-free GPU environment and the combined
 Numba+OpenGL environment passed the GPU suites; the live adaptive 50,000-glyph
 path promoted and rendered without a GPU error.
