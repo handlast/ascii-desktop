@@ -579,6 +579,88 @@ def audit_entities(entities) -> dict:
     return _audit_counts(counts)
 
 
+def frame_metrics(background_colors, glyphs, alpha, chars, columns, rows):
+    """Return deterministic composition signals for an already packed frame."""
+    size = int(columns) * int(rows)
+    if any(len(values) != size for values in (
+        background_colors,
+        glyphs,
+        alpha,
+        chars,
+    )):
+        raise ValueError("frame buffers must match the declared canvas")
+    background = np.asarray(background_colors, dtype=np.uint32)
+    glyph_values = np.asarray(glyphs, dtype=np.uint32)
+    coverage = np.asarray(alpha, dtype=np.float32) / 255.0
+    try:
+        char_values = np.asarray(chars)
+    except (TypeError, ValueError):
+        char_values = np.fromiter(
+            (ord(value) if isinstance(value, str) else int(value) for value in chars),
+            dtype=np.uint32,
+            count=size,
+        )
+    background_rgb = np.stack(
+        (
+            background & 255,
+            (background >> 8) & 255,
+            (background >> 16) & 255,
+        ),
+        axis=1,
+    ).astype(np.float32)
+    glyph_rgb = np.stack(
+        (
+            glyph_values & 255,
+            (glyph_values >> 8) & 255,
+            (glyph_values >> 16) & 255,
+        ),
+        axis=1,
+    ).astype(np.float32)
+    mixed = (
+        background_rgb * (1.0 - coverage[:, None])
+        + glyph_rgb * coverage[:, None]
+    )
+    luminance = (
+        mixed[:, 0] * 0.2126
+        + mixed[:, 1] * 0.7152
+        + mixed[:, 2] * 0.0722
+    )
+    luminance_grid = luminance.reshape(int(rows), int(columns))
+    horizontal = np.abs(np.diff(luminance_grid, axis=1))
+    vertical = np.abs(np.diff(luminance_grid, axis=0))
+    edges = np.concatenate((horizontal.ravel(), vertical.ravel()))
+    chroma = mixed.max(axis=1) - mixed.min(axis=1)
+    visible_ratio = float(np.count_nonzero(char_values != 32) / max(1, size))
+    bands = len(np.unique(np.clip(luminance // 16, 0, 15).astype(np.uint8)))
+    high_frequency = float(np.count_nonzero(edges >= 18.0) / max(1, len(edges)))
+    accent_ratio = float(
+        np.count_nonzero((luminance >= 128.0) & (chroma >= 40.0)) / max(1, size)
+    )
+    standard_deviation = float(np.std(luminance))
+    range_value = float(np.max(luminance) - np.min(luminance))
+    warnings = []
+    if visible_ratio <= 0.0:
+        warnings.append("empty frame")
+    if standard_deviation < 6.0:
+        warnings.append("flat composition")
+    if bands < 3:
+        warnings.append("few luminance bands")
+    if high_frequency > 0.42:
+        warnings.append("high-frequency noise")
+    if accent_ratio < 0.0005:
+        warnings.append("no bright accent")
+    return {
+        "visible_ratio": round(visible_ratio, 5),
+        "luminance_mean": round(float(np.mean(luminance)), 3),
+        "luminance_std": round(standard_deviation, 3),
+        "luminance_range": round(range_value, 3),
+        "luminance_bands": bands,
+        "high_frequency_density": round(high_frequency, 5),
+        "bright_accent_ratio": round(accent_ratio, 5),
+        "warnings": warnings,
+    }
+
+
 def _apply_postprocess_kernel(
     background,
     glyphs,

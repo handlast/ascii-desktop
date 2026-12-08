@@ -70,6 +70,10 @@ default import path.
   Black holes uproot eligible authored props through the existing spatial hash;
   erasure, blast and shred modes share capped debris physics and reset restored
   active masks and offsets. Terrain, water and character vectors are excluded.
+- Added deterministic frame composition signals to `visual_director` and ASCAI
+  exports: visible ratio, luminance mean/std/range, tonal bands, high-frequency
+  density and bright-accent ratio. They are review evidence rather than an
+  aesthetic score.
 - Added P95 timing to both the offscreen benchmark and hidden-window report.
 
 ## Cleanup accounting
@@ -189,7 +193,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `215 passed, 19 skipped, 66 subtests passed`; GPU vector 10/10; GPU
+Results: `216 passed, 19 skipped, 66 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
 The Numba-free GPU environment also runs the visual-director fallback tests.
 A detached worktree containing only the committed tree, without the local

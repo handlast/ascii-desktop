@@ -110,6 +110,11 @@ frame. Record the unknown-material count, render median/P95, whole-frame
 median/P95 and whether the frame was physically visible. Headless or hidden
 window timings must not be described as monitor-presented FPS.
 
+`visual_director.frame_metrics()` reports visible coverage, luminance mean,
+standard deviation, range, tonal bands, high-frequency density and bright-accent
+ratio. ASCAI exports include those signals for every deterministic key frame.
+They are objective review evidence, not an aesthetic pass/fail score.
+
 New generic rules belong in `visual_director.py`. Scene-specific palette
 overrides may remain beside the scene, but they must preserve the material
 categories, occlusion behavior and silhouette defaults.

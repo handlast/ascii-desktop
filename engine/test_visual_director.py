@@ -189,6 +189,45 @@ class VisualDirectorTest(unittest.TestCase):
         self.assertEqual(int(background_alpha[5]), 255)
         self.assertEqual(int(chars[5]), ord("#"))
 
+    def test_frame_metrics_report_flat_and_structured_compositions(self):
+        columns, rows = 6, 4
+        size = columns * rows
+        chars = np.full(size, ord("#"), dtype=np.uint16)
+        alpha = np.full(size, 255, dtype=np.uint8)
+
+        flat = visual_director.frame_metrics(
+            np.zeros(size, dtype=np.uint32),
+            np.zeros(size, dtype=np.uint32),
+            alpha,
+            chars,
+            columns,
+            rows,
+        )
+        self.assertIn("flat composition", flat["warnings"])
+
+        backgrounds = np.asarray(
+            [
+                0x00102030 + (index % columns) * 20 + (index // columns) * 12
+                for index in range(size)
+            ],
+            dtype=np.uint32,
+        )
+        colored = np.tile(
+            np.asarray((0x0040E0FF, 0x00FFB030, 0x009050FF), dtype=np.uint32),
+            size // 3 + 1,
+        )[:size]
+        structured = visual_director.frame_metrics(
+            backgrounds,
+            colored,
+            alpha,
+            chars,
+            columns,
+            rows,
+        )
+        self.assertGreater(structured["luminance_std"], flat["luminance_std"])
+        self.assertGreater(structured["luminance_bands"], flat["luminance_bands"])
+        self.assertGreater(structured["bright_accent_ratio"], 0.0)
+
     def test_numpy_postprocess_matches_compiled_kernel(self):
         columns, rows = 9, 6
         size = columns * rows
