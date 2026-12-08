@@ -35,7 +35,9 @@ import visual_director  # noqa: E402
 import world_boss  # noqa: E402
 import world_runtime  # noqa: E402
 import merlin_boss  # noqa: E402
+import chunk_culling  # noqa: E402
 import mesh_sculptor  # noqa: E402
+import scene_blueprint  # noqa: E402
 from compact_grid import CompactGrid  # noqa: E402
 
 merlin_boss.register_merlin()
@@ -682,8 +684,9 @@ class WorldData:
 
 
 class WorldCollision:
-    def __init__(self, colliders):
+    def __init__(self, colliders, *, flat_ground=False):
         self.colliders = tuple(colliders)
+        self.flat_ground = bool(flat_ground)
         self.holes = {}
         self.rubble_surfaces = []      # (min_x, max_x, min_z, max_z, top_y)
         self.terrain_craters = []      # (cx, cz, radius, depth, rim_h)
@@ -740,7 +743,7 @@ class WorldCollision:
         self.holes.pop(identifier, None)
 
     def ground_height(self, x, z):
-        height = ground_height(x, z)
+        height = 0.0 if self.flat_ground else ground_height(x, z)
         for hole in self.holes.values():
             if hole.kind not in ("terrain", "bridge"):
                 continue
@@ -780,7 +783,8 @@ class WorldCollision:
         terrain_hole = self._pass_hole(x, z, "terrain")
         bridge_hole = self._pass_hole(x, z, "bridge")
         if (
-            not on_bridge(x, z)
+            not self.flat_ground
+            and not on_bridge(x, z)
             and land_height(x, z) < WATER_Y - 0.55
             and not terrain_hole
             and not bridge_hole
@@ -3519,14 +3523,30 @@ class WorldGame:
         backend="auto",
         cell_aspect=2.0,
         runtime_dir=None,
+        scene_id=None,
+        scene_path=None,
     ):
         if columns < 32 or rows < 18:
             raise ValueError("游戏窗口至少需要 32 x 18 字符格")
         self.columns = columns
         self.rows = rows
         self.cell_aspect = float(cell_aspect)
-        self.world = build_world()
-        self.collision = WorldCollision(self.world.colliders)
+        self.atmosphere = None
+        self.chunk_index = None
+        if scene_path is not None or scene_id is not None:
+            if scene_path is not None:
+                bp = scene_blueprint.load_scene_blueprint(scene_path)
+            else:
+                scenes = scene_blueprint.discover_scenes(HERE / "data" / "scenes")
+                if scene_id not in scenes:
+                    raise ValueError(f"Unknown scene_id {scene_id!r}; available: {sorted(scenes)}")
+                bp = scene_blueprint.load_scene_blueprint(scenes[scene_id])
+            self.world, self.atmosphere, self.chunk_index = scene_blueprint.build_scene_world(bp)
+            self.collision = WorldCollision(self.world.colliders, flat_ground=(bp.terrain == "flat_city"))
+            self.ground_height = self.collision.ground_height
+        else:
+            self.world = build_world()
+            self.collision = WorldCollision(self.world.colliders)
         self.runtime_dir = Path(runtime_dir or world_runtime.default_runtime_dir())
         self.roster_path = self.runtime_dir / "world-roster.json"
         self.save_path = self.runtime_dir / "world-save.json"
@@ -5457,6 +5477,9 @@ class WorldGame:
         self._draw_battle_bindings()
         self._draw_vector_control_fields()
         self._apply_cinematic_postprocess()
+        if self.atmosphere is not None:
+            depth_buf = getattr(self.rasterizer, "depth", None) if self.rasterizer is not None else None
+            chunk_culling.apply_atmosphere_and_weather(self.grid, depth_buf, self.atmosphere, self.elapsed, columns=self.columns, rows=self.rows)
         self.last_fps = fps
         self._draw_hud(fps)
         return self.grid

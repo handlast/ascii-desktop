@@ -41,10 +41,10 @@ PROFILES = {
     ),
     "architecture": MaterialProfile(
         "architecture",
-        0.64,
-        0.54,
-        0.55,
-        rim_rgb=(1.10, 1.09, 1.06),
+        0.66,
+        0.62,
+        0.94,
+        rim_rgb=(1.12, 1.12, 1.10),
     ),
     "structure": MaterialProfile(
         "structure",

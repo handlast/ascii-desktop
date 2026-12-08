@@ -1,0 +1,78 @@
+{
+  "scene_id": "shibuya_crossing",
+  "name": "涩谷十字路口 · 深夜战场",
+  "terrain": "flat_city",
+  "extent": 68.0,
+  "start": [0.0, 27.0],
+  "arena_center": [0.0, -4.0],
+  "boss_preset": "mahoraga",
+  "atmosphere": {
+    "sky_top": [6, 9, 22],
+    "sky_horizon": [24, 22, 48],
+    "fog_color": [15, 19, 38],
+    "fog_density": 0.017,
+    "fog_start": 20.0,
+    "weather": "rain",
+    "weather_intensity": 0.7
+  },
+  "lights": [
+    {"pos": [-16.0, 12.0, -8.0], "color": [0, 238, 255], "radius": 24.0, "intensity": 0.9},
+    {"pos": [16.0, 12.0, -8.0], "color": [255, 68, 178], "radius": 24.0, "intensity": 0.9},
+    {"pos": [0.0, 15.0, -24.0], "color": [255, 195, 75], "radius": 26.0, "intensity": 0.85}
+  ],
+  "crosswalks": [
+    {"x": 0.0, "z": 11.0, "width": 20.0, "depth": 4.8, "axis": "x"},
+    {"x": 0.0, "z": -15.0, "width": 20.0, "depth": 4.8, "axis": "x"},
+    {"x": -12.0, "z": -2.0, "width": 4.8, "depth": 20.0, "axis": "z"},
+    {"x": 12.0, "z": -2.0, "width": 4.8, "depth": 20.0, "axis": "z"}
+  ],
+  "props": [
+    {
+      "kind": "skyscraper",
+      "x": -22.0, "z": -22.0, "width": 13.0, "depth": 12.0, "height": 34.0,
+      "wall_color": "#343e54", "glass_color": "#264d75",
+      "neon": {"face": "+z", "color": "#00f0ff", "y": 14.0, "width": 9.0, "height": 4.2}
+    },
+    {
+      "kind": "skyscraper",
+      "x": 22.0, "z": -22.0, "width": 13.0, "depth": 12.0, "height": 38.0,
+      "wall_color": "#3a3852", "glass_color": "#32446e",
+      "neon": {"face": "+z", "color": "#ff44b8", "y": 16.0, "width": 9.5, "height": 4.5}
+    },
+    {
+      "kind": "skyscraper",
+      "x": 0.0, "z": -34.0, "width": 16.0, "depth": 11.0, "height": 42.0,
+      "wall_color": "#2f394e", "glass_color": "#20466b",
+      "neon": {"face": "+z", "color": "#ffc64a", "y": 18.0, "width": 11.0, "height": 4.8}
+    },
+    {
+      "kind": "skyscraper",
+      "x": -24.0, "z": 4.0, "width": 11.0, "depth": 14.0, "height": 28.0,
+      "wall_color": "#384256", "glass_color": "#294c70",
+      "neon": {"face": "+x", "color": "#44ffbe", "y": 11.0, "width": 8.0, "height": 3.4}
+    },
+    {
+      "kind": "skyscraper",
+      "x": 24.0, "z": 4.0, "width": 11.0, "depth": 14.0, "height": 30.0,
+      "wall_color": "#3c3b54", "glass_color": "#2e466c",
+      "neon": {"face": "-x", "color": "#ff6a44", "y": 12.0, "width": 8.0, "height": 3.4}
+    },
+    {
+      "kind": "skyscraper",
+      "x": -38.0, "z": -16.0, "width": 12.0, "depth": 12.0, "height": 36.0
+    },
+    {
+      "kind": "skyscraper",
+      "x": 38.0, "z": -16.0, "width": 12.0, "depth": 12.0, "height": 32.0
+    },
+    {
+      "kind": "train_car",
+      "x": -22.0, "z": -10.5, "y": 0.3, "length": 15.0, "width": 3.4, "height": 3.8,
+      "color": "#c0cedc", "stripe_color": "#6ee838"
+    },
+    {"kind": "streetlamp", "x": -13.5, "z": 13.0, "height": 7.5, "color": "#ffe29a"},
+    {"kind": "streetlamp", "x": 13.5, "z": 13.0, "height": 7.5, "color": "#ffe29a"},
+    {"kind": "streetlamp", "x": -13.5, "z": -14.0, "height": 7.5, "color": "#8ce8ff"},
+    {"kind": "streetlamp", "x": 13.5, "z": -14.0, "height": 7.5, "color": "#ff9ad8"}
+  ]
+}

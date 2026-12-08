@@ -31,6 +31,28 @@ FLUID_PARTS = frozenset({"water", "river"})
 TERRAIN_PARTS = frozenset({"ground", "road", "path", "arena-floor"})
 PROTECTED_PARTS = FLUID_PARTS | TERRAIN_PARTS
 
+# Universal material durability & fracture profiles (classified from glyph.part prefixes/tokens)
+MATERIAL_PROFILES = {
+    "glass":    {"min_strength": 0.20, "radius_scale": 1.38, "block_size": 1.15},
+    "neon":     {"min_strength": 0.35, "radius_scale": 1.18, "block_size": 1.40},
+    "wood":     {"min_strength": 0.45, "radius_scale": 1.05, "block_size": 1.85},
+    "concrete": {"min_strength": 0.65, "radius_scale": 1.00, "block_size": 2.20},
+    "steel":    {"min_strength": 1.25, "radius_scale": 0.85, "block_size": 2.60},
+}
+
+
+def classify_material(part: str) -> str:
+    low = str(part or "").lower()
+    if "glass" in low or "window" in low:
+        return "glass"
+    if "neon" in low or "sign" in low or "lamp" in low:
+        return "neon"
+    if "steel" in low or "girder" in low or "rail" in low or "iron" in low:
+        return "steel"
+    if "wood" in low or "tree" in low or "roof" in low or "fence" in low:
+        return "wood"
+    return "concrete"
+
 # Performance budgets (calibrated for 60 FPS even on 100,000+ voxel urban maps)
 MAX_ACTIVE_CHUNKS = 18
 MAX_ACTIVE_BLOCKS = 112
@@ -126,8 +148,17 @@ def _ensure_state(game):
             if len(indexes):
                 struct_mask[indexes] = False
                 terrain_mask[indexes] = False
+        mat_min_strength = np.full(base_n, 0.65, dtype=np.float32)
+        mat_radius_scale = np.ones(base_n, dtype=np.float32)
+        for index, glyph in enumerate(glyphs):
+            if struct_mask[index]:
+                prof = MATERIAL_PROFILES[classify_material(glyph.part)]
+                mat_min_strength[index] = prof["min_strength"]
+                mat_radius_scale[index] = prof["radius_scale"]
         game._destructible_env_mask = struct_mask
         game._terrain_env_mask = terrain_mask
+        game._material_min_strength = mat_min_strength
+        game._material_radius_scale = mat_radius_scale
 
 
 def _ground_height_fn(game):
@@ -168,9 +199,19 @@ def _query_cells(game, center, radius, *, extra_up: float = 0.0):
     return np.unique(np.asarray(candidates, dtype=np.intp))
 
 
-def _query(game, center, radius, *, inner_radius: float = 0.0, max_count: int = MAX_INDICES_PER_CAST):
+def _query(
+    game,
+    center,
+    radius,
+    *,
+    inner_radius: float = 0.0,
+    max_count: int = MAX_INDICES_PER_CAST,
+    mode: str = "blast",
+    strength: float = 1.0,
+):
     _ensure_state(game)
-    indexes = _query_cells(game, center, radius)
+    # Query slightly wider to catch fragile glass curtain walls shattered by outer shockwave
+    indexes = _query_cells(game, center, float(radius) * 1.38)
     if not len(indexes):
         return indexes
     mask = game._destructible_env_mask
@@ -185,7 +226,14 @@ def _query(game, center, radius, *, inner_radius: float = 0.0, max_count: int = 
         return indexes
     positions = game.rasterizer.positions[indexes] + game.rasterizer.offsets[indexes]
     distances = np.linalg.norm(positions - np.asarray(center, dtype=np.float32), axis=1)
-    keep = distances <= float(radius)
+    r_scale = getattr(game, "_material_radius_scale", None)
+    min_str = getattr(game, "_material_min_strength", None)
+    eff_r = float(radius) * (r_scale[indexes] if r_scale is not None else 1.0)
+    keep = distances <= eff_r
+    if min_str is not None and mode not in ("erase",):
+        # High-durability materials (e.g. steel girders) resist weak impacts unless strength >= min_strength
+        eff_str = float(strength) * (1.25 if mode == "shred" else 1.0)
+        keep &= eff_str >= min_str[indexes]
     if inner_radius > 0.0:
         keep &= distances >= float(inner_radius)
     indexes = indexes[keep]
@@ -598,7 +646,7 @@ def destroy(
             game, mode, center, radius, strength=strength, slash_normal=slash_normal
         )
 
-    hits = _query(game, center, radius, inner_radius=inner_radius)
+    hits = _query(game, center, radius, inner_radius=inner_radius, mode=mode, strength=strength)
     if not len(hits):
         return terrain_hits
 
