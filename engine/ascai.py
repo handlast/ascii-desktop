@@ -10,6 +10,7 @@ import runpy
 from pathlib import Path
 
 import aquarium_scene
+import visual_director
 from ascii_model import colorhex
 
 
@@ -74,14 +75,6 @@ def _entity_id(item, next_id):
     return item["_ascai_id"]
 
 
-def _entity_dimensions(item):
-    if item.get("authored"):
-        width = round(item["authored"]["width"] * item["scale"])
-        height = round(item["authored"]["height"] * item["scale"])
-        return max(1, width), max(1, height)
-    width = max(1, round(max(map(len, item["pattern"])) * item["scale"]))
-    height = max(1, round(len(item["pattern"]) * item["scale"]))
-    return width, height
 
 
 def _screen_position(scene, item, timestamp):
@@ -183,12 +176,21 @@ def _frame(scene, grid, timestamp, cols, rows, next_id, full_style, cast_by_id):
     positions.sort(key=lambda row: row["id"])
     active_ids = {item["id"] for item in positions}
     ascii_rows = grid.out()[0]
+    quality = visual_director.frame_metrics(
+        grid._bg_colors,
+        grid._colors,
+        grid._alpha,
+        grid._chars,
+        cols,
+        rows,
+    )
     return {
         "timestamp_seconds": round(timestamp, 3),
         "visible_cells": sum(char != " " for row in ascii_rows for char in row),
         "stacked_cells": len(grid._multi),
         "max_stack_depth": max((len(stack) for stack in grid._multi.values()), default=1),
         "palette": _palette(grid),
+        "quality": quality,
         "ascii": ascii_rows,
         "style_runs": _style_runs(grid) if full_style else [],
         "entities": positions,
@@ -263,6 +265,7 @@ def capture_scene(
             "Style runs use inclusive x ranges and map color, alpha and depth onto the exact canvas row.",
             "Frames are deterministic key samples; the format does not claim interpolation between them.",
             "A cast ID absent from active Entity state rows is listed under inactive cast, meaning not yet spawned or already faded.",
+            "Quality signals measure composition and contrast; they are not an aesthetic pass/fail score.",
         ],
     }
 
@@ -326,6 +329,20 @@ def render_markdown(document):
             f"Occupied cells: {frame['visible_cells']}; "
             f"stacked cells: {frame['stacked_cells']}; "
             f"max stack depth: {frame['max_stack_depth']}.",
+            "",
+            "Quality signals: "
+            f"luminance std {frame['quality']['luminance_std']}, "
+            f"range {frame['quality']['luminance_range']}, "
+            f"bands {frame['quality']['luminance_bands']}, "
+            f"high-frequency {frame['quality']['high_frequency_density']}, "
+            f"bright accent {frame['quality']['bright_accent_ratio']}.",
+            "Warnings: "
+            + (
+                ", ".join(frame["quality"]["warnings"])
+                if frame["quality"]["warnings"]
+                else "none"
+            )
+            + ".",
             "",
             "### Entity state",
             "",

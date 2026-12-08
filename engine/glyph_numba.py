@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from functools import lru_cache
+from collections import OrderedDict
 
 import numpy as np
 
@@ -13,9 +13,16 @@ except ImportError:  # pragma: no cover - environment-dependent
     njit = None
 
 import glyph_vectors
+import visual_director
 
 
-@njit(cache=True)
+def _jit(function):
+    if njit is None:
+        return function
+    return njit(cache=True)(function)
+
+
+@_jit
 def _render_kernel(
     positions,
     normals,
@@ -33,6 +40,9 @@ def _render_kernel(
     entity_scales,
     entity_rotations,
     entity_radii,
+    entity_skinning,
+    entity_uniform_scale,
+    entity_identity_rotation,
     eye,
     forward,
     right,
@@ -69,9 +79,11 @@ def _render_kernel(
         normal_x = normals[glyph_index, 0]
         normal_y = normals[glyph_index, 1]
         normal_z = normals[glyph_index, 2]
+        entity_index = source_entities[glyph_index]
         weight_sum = 0.0
-        for weight_index in range(weights.shape[1]):
-            weight_sum += weights[glyph_index, weight_index]
+        if entity_skinning[entity_index]:
+            for weight_index in range(weights.shape[1]):
+                weight_sum += weights[glyph_index, weight_index]
         if weight_sum > 0.0:
             skinned_x = 0.0
             skinned_y = 0.0
@@ -134,62 +146,77 @@ def _render_kernel(
             normal_y = skinned_ny / normal_length
             normal_z = skinned_nz / normal_length
 
-        entity_index = source_entities[glyph_index]
         scale_x = entity_scales[entity_index, 0]
         scale_y = entity_scales[entity_index, 1]
         scale_z = entity_scales[entity_index, 2]
         local_x = position_x * scale_x
         local_y = position_y * scale_y
         local_z = position_z * scale_z
+        anchor_x = entity_anchors[entity_index, 0]
+        anchor_y = entity_anchors[entity_index, 1]
+        anchor_z = entity_anchors[entity_index, 2]
         rotation = entity_rotations[entity_index]
-        world_x = (
-            entity_anchors[entity_index, 0]
-            + rotation[0, 0] * local_x
-            + rotation[0, 1] * local_y
-            + rotation[0, 2] * local_z
-        )
-        world_y = (
-            entity_anchors[entity_index, 1]
-            + rotation[1, 0] * local_x
-            + rotation[1, 1] * local_y
-            + rotation[1, 2] * local_z
-        )
-        world_z = (
-            entity_anchors[entity_index, 2]
-            + rotation[2, 0] * local_x
-            + rotation[2, 1] * local_y
-            + rotation[2, 2] * local_z
-        )
-        inverse_x = max(scale_x, 1e-9)
-        inverse_y = max(scale_y, 1e-9)
-        inverse_z = max(scale_z, 1e-9)
-        normalized_x = normal_x / inverse_x
-        normalized_y = normal_y / inverse_y
-        normalized_z = normal_z / inverse_z
-        world_nx = (
-            rotation[0, 0] * normalized_x
-            + rotation[0, 1] * normalized_y
-            + rotation[0, 2] * normalized_z
-        )
-        world_ny = (
-            rotation[1, 0] * normalized_x
-            + rotation[1, 1] * normalized_y
-            + rotation[1, 2] * normalized_z
-        )
-        world_nz = (
-            rotation[2, 0] * normalized_x
-            + rotation[2, 1] * normalized_y
-            + rotation[2, 2] * normalized_z
-        )
-        world_length = math.sqrt(
-            world_nx * world_nx
-            + world_ny * world_ny
-            + world_nz * world_nz
-        )
-        world_length = max(world_length, 1e-12)
-        world_nx /= world_length
-        world_ny /= world_length
-        world_nz /= world_length
+        if entity_identity_rotation[entity_index]:
+            world_x = anchor_x + local_x
+            world_y = anchor_y + local_y
+            world_z = anchor_z + local_z
+        else:
+            world_x = (
+                anchor_x
+                + rotation[0, 0] * local_x
+                + rotation[0, 1] * local_y
+                + rotation[0, 2] * local_z
+            )
+            world_y = (
+                anchor_y
+                + rotation[1, 0] * local_x
+                + rotation[1, 1] * local_y
+                + rotation[1, 2] * local_z
+            )
+            world_z = (
+                anchor_z
+                + rotation[2, 0] * local_x
+                + rotation[2, 1] * local_y
+                + rotation[2, 2] * local_z
+            )
+        if entity_uniform_scale[entity_index]:
+            normalized_x = normal_x
+            normalized_y = normal_y
+            normalized_z = normal_z
+        else:
+            normalized_x = normal_x / max(scale_x, 1e-9)
+            normalized_y = normal_y / max(scale_y, 1e-9)
+            normalized_z = normal_z / max(scale_z, 1e-9)
+        if entity_identity_rotation[entity_index]:
+            world_nx = normalized_x
+            world_ny = normalized_y
+            world_nz = normalized_z
+        else:
+            world_nx = (
+                rotation[0, 0] * normalized_x
+                + rotation[0, 1] * normalized_y
+                + rotation[0, 2] * normalized_z
+            )
+            world_ny = (
+                rotation[1, 0] * normalized_x
+                + rotation[1, 1] * normalized_y
+                + rotation[1, 2] * normalized_z
+            )
+            world_nz = (
+                rotation[2, 0] * normalized_x
+                + rotation[2, 1] * normalized_y
+                + rotation[2, 2] * normalized_z
+            )
+        if not entity_uniform_scale[entity_index]:
+            world_length = math.sqrt(
+                world_nx * world_nx
+                + world_ny * world_ny
+                + world_nz * world_nz
+            )
+            world_length = max(world_length, 1e-12)
+            world_nx /= world_length
+            world_ny /= world_length
+            world_nz /= world_length
 
         if camera_enabled:
             relative_x = world_x - eye[0]
@@ -279,8 +306,7 @@ def _render_kernel(
     )
 
 
-@lru_cache(maxsize=64)
-def _prepare_scene(entities):
+def _build_scene_arrays(entities):
     glyph_count = sum(len(entity.glyphs) for entity in entities)
     positions = np.empty((glyph_count, 3), dtype="f8")
     normals = np.empty((glyph_count, 3), dtype="f8")
@@ -300,6 +326,7 @@ def _prepare_scene(entities):
     bone_rests = []
     next_glyph = 0
     for entity_index, entity in enumerate(entities):
+        material_context = visual_director.entity_context(entity)
         bone_offset = len(bone_rests)
         bone_index = {
             bone.identifier: bone_offset + index
@@ -310,7 +337,10 @@ def _prepare_scene(entities):
             index = next_glyph + glyph_index
             positions[index] = glyph.position
             normals[index] = glyph.normal
-            colors[index] = glyph_vectors._hex_rgb(glyph.color)
+            colors[index] = np.rint(
+                np.asarray(glyph_vectors._hex_rgb(glyph.color), dtype="f8")
+                * visual_director.glyph_shade(glyph.part, material_context)
+            ).clip(0, 255)
             alpha[index] = glyph.alpha
             source_entities[index] = entity_index
             source_glyphs[index] = glyph_index
@@ -338,6 +368,24 @@ def _prepare_scene(entities):
         tuple(chars),
         np.asarray([entity.splat_radius for entity in entities], dtype="i4"),
     )
+
+
+_PREPARED_SCENES = OrderedDict()
+
+
+def _prepare_scene(entities):
+    """Cache immutable scene arrays without hashing every glyph each frame."""
+    entities = tuple(entities)
+    key = tuple(id(entity) for entity in entities)
+    cached = _PREPARED_SCENES.get(key)
+    if cached is not None:
+        _PREPARED_SCENES.move_to_end(key)
+        return cached[1]
+    prepared = _build_scene_arrays(entities)
+    _PREPARED_SCENES[key] = (entities, prepared)
+    if len(_PREPARED_SCENES) > 64:
+        _PREPARED_SCENES.popitem(last=False)
+    return prepared
 
 
 def render_cells(
@@ -370,7 +418,7 @@ def render_cells(
         chars,
         radii,
     ) = _prepare_scene(entities)
-    bone_joints = np.zeros_like(bone_rests)
+    bone_joints = np.array(bone_rests, copy=True)
     bone_rotations = np.repeat(
         np.eye(3, dtype="f8")[None, :, :],
         len(bone_rests),
@@ -379,6 +427,9 @@ def render_cells(
     anchors = np.empty((len(entities), 3), dtype="f8")
     scales = np.empty((len(entities), 3), dtype="f8")
     rotations = np.empty((len(entities), 3, 3), dtype="f8")
+    entity_skinning = np.zeros(len(entities), dtype=np.bool_)
+    entity_uniform_scale = np.zeros(len(entities), dtype=np.bool_)
+    entity_identity_rotation = np.zeros(len(entities), dtype=np.bool_)
     bone_offset = 0
     for entity_index, entity in enumerate(entities):
         pose = poses[entity.identifier]
@@ -386,18 +437,35 @@ def render_cells(
             "anchor",
             (columns / 2, rows / 2, 0.0),
         )
-        scales[entity_index] = pose.get("scale", (1.0, 1.0, 1.0))
+        scale_values = tuple(float(value) for value in pose.get(
+            "scale",
+            (1.0, 1.0, 1.0),
+        ))
+        scales[entity_index] = scale_values
+        entity_uniform_scale[entity_index] = (
+            max(scale_values) - min(scale_values) <= 1e-12
+        )
+        rotation_values = tuple(float(value) for value in pose.get(
+            "rotation",
+            (0.0, 0.0, 0.0),
+        ))
         rotations[entity_index] = glyph_vectors.rotation_matrix(
-            pose.get("rotation", (0.0, 0.0, 0.0))
+            rotation_values
         )
-        bone_poses, _rest_joints = glyph_vectors._prepare_bones(
-            entity.bones,
-            pose.get("bones", {}),
+        entity_identity_rotation[entity_index] = all(
+            abs(value) <= 1e-15 for value in rotation_values
         )
-        for bone_index, bone in enumerate(entity.bones):
-            joint, rotation = bone_poses[bone.identifier]
-            bone_joints[bone_offset + bone_index] = joint
-            bone_rotations[bone_offset + bone_index] = rotation
+        posed_bones = pose.get("bones", {})
+        entity_skinning[entity_index] = bool(posed_bones)
+        if posed_bones:
+            bone_poses, _rest_joints = glyph_vectors._prepare_bones(
+                entity.bones,
+                posed_bones,
+            )
+            for bone_index, bone in enumerate(entity.bones):
+                joint, rotation = bone_poses[bone.identifier]
+                bone_joints[bone_offset + bone_index] = joint
+                bone_rotations[bone_offset + bone_index] = rotation
         bone_offset += len(entity.bones)
 
     if camera is None:
@@ -449,6 +517,9 @@ def render_cells(
         scales,
         rotations,
         radii,
+        entity_skinning,
+        entity_uniform_scale,
+        entity_identity_rotation,
         eye,
         forward,
         right,

@@ -51,6 +51,7 @@ class AscaiTest(unittest.TestCase):
             self.assertGreater(frame["visible_cells"], 0)
             self.assertTrue(frame["style_runs"])
             self.assertTrue(frame["palette"])
+            self.assertEqual(frame["quality"]["warnings"], [])
             self.assertEqual(
                 {item["id"] for item in frame["entities"]} | set(frame["inactive_ids"]),
                 cast_ids,
@@ -60,6 +61,8 @@ class AscaiTest(unittest.TestCase):
         self.assertIn("do not substitute screenshot OCR", markdown)
         self.assertIn("after turns and food-chasing", markdown)
         self.assertIn("inclusive x ranges", markdown)
+        self.assertIn("Quality signals:", markdown)
+        self.assertIn("not an aesthetic pass/fail score", markdown)
         self.assertIn("Inactive cast:", markdown)
         self.assertIn(document["frames"][0]["ascii"][0], markdown)
         self.assertNotIn("data:image", markdown)

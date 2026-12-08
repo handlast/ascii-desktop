@@ -16,6 +16,15 @@ class SemanticPlanTest(unittest.TestCase):
         self.assertEqual(schema["format"], semantic_plan.PLAN_FORMAT)
         self.assertIn("boiler", schema["primitives"]["cylinder"]["affordances"])
         self.assertIn("seal", schema["primitives"]["disc"]["affordances"])
+        self.assertTrue(schema["visual_contract"]["required"])
+
+    def test_all_example_plans_satisfy_the_shared_visual_contract(self):
+        paths = sorted((HERE / "examples" / "semantic-plan").glob("*.json"))
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(plan=path.name):
+                plan = json.loads(path.read_text(encoding="utf-8"))
+                self.assertIs(semantic_plan.validate_plan(plan), plan)
 
     def test_compact_plan_compiles_to_queryable_glyph_geometry(self):
         path = (
@@ -56,6 +65,34 @@ class SemanticPlanTest(unittest.TestCase):
                 },
                 "primitives": [{"op": "arbitrary-python"}],
             })
+
+    def test_unknown_visual_part_is_rejected_with_actionable_message(self):
+        plan = {
+            "format": semantic_plan.PLAN_FORMAT,
+            "entity": {
+                "id": "unstyled",
+                "name": "Unstyled",
+                "kind": "generated",
+                "material": "none",
+                "description": "No semantic visual metadata.",
+            },
+            "composition": {
+                "category": "prop",
+                "behavior": "static",
+                "collision": "box",
+            },
+            "primitives": [{
+                "op": "box",
+                "center": [0, 0, 0],
+                "size": [2, 2, 2],
+                "part": "mystery-object",
+            }],
+        }
+        with self.assertRaisesRegex(
+            ValueError,
+            "unknown visual material parts: mystery-object",
+        ):
+            semantic_plan.validate_plan(plan)
 
 
 if __name__ == "__main__":

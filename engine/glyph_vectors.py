@@ -10,6 +10,8 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 
+import visual_director
+
 
 FORMAT = "ASCAI"
 VERSION = 1
@@ -71,9 +73,9 @@ def _matrix_multiply(left, right):
     )
 
 
-def rotation_matrix(angles):
-    """Return an XYZ Euler rotation matrix."""
-    x, y, z = (float(value) for value in angles)
+@lru_cache(maxsize=4096)
+def _rotation_matrix(angles):
+    x, y, z = angles
     cx, sx = math.cos(x), math.sin(x)
     cy, sy = math.cos(y), math.sin(y)
     cz, sz = math.cos(z), math.sin(z)
@@ -81,6 +83,11 @@ def rotation_matrix(angles):
     ry = ((cy, 0, sy), (0, 1, 0), (-sy, 0, cy))
     rz = ((cz, -sz, 0), (sz, cz, 0), (0, 0, 1))
     return _matrix_multiply(rz, _matrix_multiply(ry, rx))
+
+
+def rotation_matrix(angles):
+    """Return a cached XYZ Euler rotation matrix."""
+    return _rotation_matrix(tuple(float(value) for value in angles))
 
 
 @lru_cache(maxsize=1024)
@@ -568,6 +575,7 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
 
     for entity in entities:
         identifier = entity.identifier
+        material_context = visual_director.entity_context(entity)
         pose = poses[identifier]
         ax, ay, az = _vector(pose.get("anchor", (columns / 2, rows / 2, 0.0)))
         rotation = rotation_matrix(pose.get("rotation", (0.0, 0.0, 0.0)))
@@ -674,7 +682,15 @@ def render_frame(entities, poses, columns, rows, cell_aspect=2.1,
             nx, ny, nz = normal
             world_normal = _normalize(_matrix_vector(rotation, (nx / sx, ny / sy, nz / sz)))
             lambert = max(0.0, _dot(world_normal, light))
-            shaded = owner[4] = _shade(glyph.color, ambient + diffuse * lambert)
+            brightness = ambient + diffuse * lambert
+            shaded = owner[4] = _shade(
+                visual_director.shaded_glyph_color(
+                    glyph.color,
+                    glyph.part,
+                    material_context,
+                ),
+                brightness,
+            )
         y, x = divmod(index, columns)
         if detail_coverage:
             cell_components[(x, y)] = (

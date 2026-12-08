@@ -43,8 +43,9 @@ scenes.SCENES["constructs"] = vector_scene.SemanticConstructsAquarium
 scenes.SCENE_LABELS["constructs"] = "Semantic Constructs"
 scenes.SCENES["magic"] = vector_scene.MagicSealAquarium
 scenes.SCENE_LABELS["magic"] = "Ancient Seal"
-scenes.SCENES["abyss-machine"] = vector_scene.AbyssMachineAquarium
-scenes.SCENE_LABELS["abyss-machine"] = "Doctor Doom in the Abyss"
+if vector_scene.doctor_doom is not None:
+    scenes.SCENES["abyss-machine"] = vector_scene.AbyssMachineAquarium
+    scenes.SCENE_LABELS["abyss-machine"] = "Doctor Doom in the Abyss"
 scenes.SCENES["magic-caster"] = vector_scene.SemanticMagicCasterAquarium
 scenes.SCENE_LABELS["magic-caster"] = "Elf Magic Caster"
 scenes.SCENES["interaction-lab"] = vector_scene.InteractiveGardenAquarium

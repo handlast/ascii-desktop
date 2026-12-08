@@ -13,11 +13,15 @@ from functools import lru_cache
 import numpy as np
 
 import glyph_vectors
+import visual_director
 
 try:
     import glyph_numba
 except ImportError:  # pragma: no cover - environment-dependent
     glyph_numba = None
+else:
+    if glyph_numba.njit is None:
+        glyph_numba = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,7 @@ class GlyphCellBatch:
 @lru_cache(maxsize=128)
 def _prepare_entity(entity):
     glyphs = entity.glyphs
+    material_context = visual_director.entity_context(entity)
     positions = np.asarray(
         [glyph.position for glyph in glyphs],
         dtype="f8",
@@ -48,6 +53,16 @@ def _prepare_entity(entity):
         [glyph_vectors._hex_rgb(glyph.color) for glyph in glyphs],
         dtype="f8",
     )
+    colors = np.rint(
+        colors
+        * np.asarray(
+            [
+                visual_director.glyph_shade(glyph.part, material_context)
+                for glyph in glyphs
+            ],
+            dtype="f8",
+        )[:, None]
+    ).clip(0, 255)
     alpha = np.asarray(
         [glyph.alpha for glyph in glyphs],
         dtype="i2",

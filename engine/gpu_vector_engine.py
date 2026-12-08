@@ -18,6 +18,7 @@ from time import perf_counter
 from PIL import Image, ImageDraw, ImageFont
 
 import glyph_vectors
+import visual_director
 
 try:
     import moderngl
@@ -788,6 +789,7 @@ class GpuVectorEngine:
         source_glyphs = 0
         next_component = 1.0
         for entity_index, entity in enumerate(entities):
+            material_context = visual_director.entity_context(entity)
             radius = 0 if self.coverage == "detail" else entity.splat_radius
             splats = tuple(
                 (x, y, 0.01 * (abs(x) + abs(y)))
@@ -802,10 +804,18 @@ class GpuVectorEngine:
             glyph_inkable = np.empty(len(entity.glyphs), dtype="f4")
             for index, glyph in enumerate(entity.glyphs):
                 red, green, blue = _rgb(glyph.color)
+                shade = visual_director.glyph_shade(
+                    glyph.part,
+                    material_context,
+                )
                 base[index, 0:3] = glyph.position
                 base[index, 3:6] = glyph.normal
                 base[index, 6] = indexes.get(glyph.char, indexes["▒"])
-                base[index, 7:10] = red, green, blue
+                base[index, 7:10] = (
+                    max(0, min(255, round(red * 255 * shade))) / 255,
+                    max(0, min(255, round(green * 255 * shade))) / 255,
+                    max(0, min(255, round(blue * 255 * shade))) / 255,
+                )
                 base[index, 10] = glyph.alpha / 255
                 for weight_index, (identifier, weight) in enumerate(glyph.weights[:2]):
                     base[index, 11 + weight_index] = bone_ids[identifier]

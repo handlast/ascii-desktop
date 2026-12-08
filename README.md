@@ -12,27 +12,41 @@ Sunfall Colossus, and claim its Stone Heart.
 ```
 
 - `WASD` move, mouse turns the camera, `Space` jumps, `Shift` runs.
+- `F` fractures the nearby cyan data stone.
 - Hold and drag the left mouse button to draw a spatial slash. Its world length
   grows from 10 to 32 units, and a bright curved wave travels down that path.
 - The left and right buttons use the loadout configured in the game console.
-  Each slot accepts one or two skill cores; for example, spatial slash + golden
-  chain becomes a delayed Time Slash.
+  Each slot accepts up to five skill cores; keys `1` through `5` cast the
+  additional configured slots. For example, spatial slash + golden chain means
+  a delayed Time Slash.
+- Twenty-six skills include spatial cutting, gravity, arcane elements, three
+  domain expansions, Noita-style wand modifiers, time rewind, and regeneration.
 - `M` opens the monster and skill console, `E` calls the colossus from the arena monument,
   and `R` resets the run.
+- The roster console can spawn six built-in bosses: the Sunfall Colossus,
+  Mahoraga, Sukuna's vessel, the mirror phantom, the abyss seraph, and Merlin.
+  JSON files under `engine/data/bosses/` can register additional bosses.
 
 For headless verification:
 
 ```powershell
 python .\engine\world_game.py --headless --backend raster
-python -m pytest -q .\engine\test_world_game.py .\engine\test_world_boss.py
+python -m pytest -q .\engine
 python .\engine\world_game.py --preview-dir .\tmp\world-boss-previews
-python .\engine\world_game.py --benchmark-frames 120
+python .\engine\world_game.py --benchmark-frames 240
 ```
 
 The playable game, boss, skills and roster runtime are new work. The pre-existing
 ASCAI glyph-vector renderer, desktop surface and semantic model compiler are reused
 as the rendering and character-authoring engine. Architecture and file formats are
 documented in [engine/WORLD_GAME.md](engine/WORLD_GAME.md).
+
+The live window runs uncapped by default. Use `--fps-limit 60` when a fixed cadence
+is preferable for power or temperature. `--backend gpu` selects the optional
+OpenGL coverage rasterizer after installing `requirements-gpu.txt`; automatic
+startup keeps the faster Numba raster path for the current scene and promotes
+large scenes of at least 50,000 source glyphs to OpenGL. GPU-only installations
+select OpenGL immediately.
 
 ## Run the hackathon demo
 
@@ -95,6 +109,11 @@ python .\比赛交付\verify_submission.py
 python -m pytest -q .\engine
 ```
 
+Agent-generated scenes must follow [engine/SCENE_QUALITY.md](engine/SCENE_QUALITY.md).
+The shared material/quality pipeline, scene-destruction API, benchmark boundaries
+and remaining physical-display acceptance limits are recorded in
+[ENGINE_CORE_REFORM_2026-12-07.md](ENGINE_CORE_REFORM_2026-12-07.md).
+
 See [比赛交付/verification.json](比赛交付/verification.json) for artifact hashes,
 frame health and the current verification result.
 
@@ -103,4 +122,3 @@ frame health and the current verification result.
 The local engine is MIT licensed. See [比赛交付/THIRD_PARTY.md](比赛交付/THIRD_PARTY.md)
 and [比赛交付/AI_DISCLOSURE.md](比赛交付/AI_DISCLOSURE.md) for research-input,
 prior-work and AI-use boundaries.
-

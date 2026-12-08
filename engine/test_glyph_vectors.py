@@ -147,6 +147,13 @@ class GlyphVectorTest(unittest.TestCase):
             0.2,
         )
 
+    def test_rotation_matrix_reuses_immutable_results_for_equal_angles(self):
+        first = glyph_vectors.rotation_matrix([0.1, 0.2, 0.3])
+        second = glyph_vectors.rotation_matrix((0.1, 0.2, 0.3))
+        other = glyph_vectors.rotation_matrix((0.1, 0.2, 0.31))
+        self.assertIs(first, second)
+        self.assertIsNot(first, other)
+
     def test_depth_buffer_keeps_the_nearer_character(self):
         far = glyph_vectors.VectorEntity(
             identifier="far",

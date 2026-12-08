@@ -3,7 +3,6 @@ import os
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -75,6 +74,50 @@ class GpuVectorEngineTest(unittest.TestCase):
             {(cell[0], cell[1]) for cell in cpu["trace"]},
         )
         self.assertTrue(all(cell.glyph_index == 0 for cell in frame.cells))
+
+    def test_semantic_material_shade_changes_gpu_color(self):
+        entity = glyph_vectors.VectorEntity(
+            identifier="material",
+            name="material",
+            kind="test",
+            material="test",
+            glyphs=(glyph_vectors.GlyphVector(
+                (0.0, 0.0, 0.0),
+                (0.0, 0.0, 1.0),
+                "#",
+                "#808080",
+                part="dragon-armor-left",
+            ),),
+        )
+        pose = {"anchor": [20.0, 12.0, 0.0], "scale": [1, 1, 1]}
+        self.engine.prepare((entity,))
+        styled = self.engine.render({"material": pose}, cells=True).cells[0]
+        plain_engine = gpu_vector_engine.GpuVectorEngine(40, 24)
+        try:
+            plain_engine.prepare((
+                glyph_vectors.VectorEntity(
+                    identifier="material",
+                    name="material",
+                    kind="test",
+                    material="test",
+                    glyphs=(glyph_vectors.GlyphVector(
+                        (0.0, 0.0, 0.0),
+                        (0.0, 0.0, 1.0),
+                        "#",
+                        "#808080",
+                    ),),
+                ),
+            ))
+            plain = plain_engine.render(
+                {"material": pose},
+                cells=True,
+            ).cells[0]
+        finally:
+            plain_engine.close()
+        self.assertNotEqual(
+            styled.color,
+            plain.color,
+        )
 
     def test_far_surface_depth_does_not_collapse_at_depth_clamp(self):
         front = glyph_vectors.GlyphVector(
