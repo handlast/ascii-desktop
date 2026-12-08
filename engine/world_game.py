@@ -3563,6 +3563,8 @@ class WorldGame:
                 if scene_id not in scenes:
                     raise ValueError(f"Unknown scene_id {scene_id!r}; available: {sorted(scenes)}")
                 bp = scene_blueprint.load_scene_blueprint(scenes[scene_id])
+            self.scene_id = bp.scene_id
+            self.scene_blueprint = bp
             self.world, self.atmosphere, self.chunk_index = scene_blueprint.build_scene_world(bp)
             self.collision = WorldCollision(self.world.colliders, flat_ground=(bp.terrain == "flat_city"))
             self.ground_height = self.collision.ground_height
@@ -3871,7 +3873,10 @@ class WorldGame:
         self.camera.orbit(delta_yaw, delta_pitch)
 
     def _set_message(self, text, seconds=4.0):
-        self.message = str(text)
+        raw = str(text)
+        clean = "".join(ch if 32 <= ord(ch) < 127 or ch in "·—×°" else " " for ch in raw)
+        clean = " ".join(clean.split())
+        self.message = clean or "ACTION COMPLETE"
         self.message_until = self.elapsed + seconds
 
     def _save_state(self):
@@ -4504,16 +4509,22 @@ class WorldGame:
     def spawn_duel_preset(self, preset: str):
         if str(preset or "").lower() != "shinjuku":
             return
+        for _aid, _act in list(self.roster.actors.items()):
+            if _act.preset not in (shinjuku_duel.GOJO_PRESET, shinjuku_duel.SUKUNA_PRESET):
+                _act.roster_visible = False
+                _act.dead = True
+                _act.hp = 0.0
         if self.world.boss is not None:
             self.world.boss.roster_visible = False
             self.world.boss.dead = True
-            self.roster._sync_visibility()
+            self.world.boss.hp = 0.0
+        self.roster._sync_visibility()
         ax, az = self.world.shrine
         sp_g = world_runtime.basic_spawn(
-            shinjuku_duel.GOJO_PRESET, anchor=(ax - 12.0, az), hp=1800.0, faction="team_a"
+            shinjuku_duel.GOJO_PRESET, anchor=(ax - 7.0, az), hp=1800.0, faction="team_a"
         )
         sp_s = world_runtime.basic_spawn(
-            shinjuku_duel.SUKUNA_PRESET, anchor=(ax + 12.0, az), hp=1850.0, faction="team_b"
+            shinjuku_duel.SUKUNA_PRESET, anchor=(ax + 7.0, az), hp=1850.0, faction="team_b"
         )
         for sp in (sp_g, sp_s):
             actor = self.roster._create_dynamic_actor(sp)
@@ -4701,24 +4712,34 @@ class WorldGame:
             0.0,
             1.0,
         )
-        top = np.asarray((4, 14, 31), dtype=np.float32)
-        middle = np.asarray((22, 54, 78), dtype=np.float32)
-        warm = np.asarray((129, 82, 72), dtype=np.float32)
-        upper = np.clip(vertical / 0.58, 0.0, 1.0)
-        lower = np.clip((vertical - 0.58) / 0.42, 0.0, 1.0)
-        sky_rgb = (
-            top[None, :] * (1.0 - upper)
-            + middle[None, :] * upper
-        ) * (1.0 - lower)
-        sky_rgb += warm[None, :] * lower
-        glow = np.exp(
-            -0.5 * ((rows + 0.5 - horizon) / max(4.0, self.rows * 0.11)) ** 2
-        )
-        sky_rgb = np.clip(
-            sky_rgb + glow * np.asarray((48, 20, 5), dtype=np.float32),
-            0,
-            255,
-        ).astype(np.uint32)
+        atmo = getattr(self, "atmosphere", None)
+        if atmo is not None:
+            top = np.asarray(atmo.sky_top, dtype=np.float32)
+            middle = np.asarray(atmo.sky_horizon, dtype=np.float32)
+            ground_bg = np.asarray((8, 11, 19), dtype=np.float32)
+            above = (rows + 0.5) <= horizon
+            sky_rgb = top[None, :] * (1.0 - vertical) + middle[None, :] * vertical
+            sky_rgb = np.where(above, sky_rgb, ground_bg[None, :])
+            sky_rgb = np.clip(sky_rgb, 0, 255).astype(np.uint32)
+        else:
+            top = np.asarray((4, 14, 31), dtype=np.float32)
+            middle = np.asarray((22, 54, 78), dtype=np.float32)
+            warm = np.asarray((129, 82, 72), dtype=np.float32)
+            upper = np.clip(vertical / 0.58, 0.0, 1.0)
+            lower = np.clip((vertical - 0.58) / 0.42, 0.0, 1.0)
+            sky_rgb = (
+                top[None, :] * (1.0 - upper)
+                + middle[None, :] * upper
+            ) * (1.0 - lower)
+            sky_rgb += warm[None, :] * lower
+            glow = np.exp(
+                -0.5 * ((rows + 0.5 - horizon) / max(4.0, self.rows * 0.11)) ** 2
+            )
+            sky_rgb = np.clip(
+                sky_rgb + glow * np.asarray((48, 20, 5), dtype=np.float32),
+                0,
+                255,
+            ).astype(np.uint32)
         packed = (
             sky_rgb[:, 0]
             | (sky_rgb[:, 1] << 8)
@@ -4932,6 +4953,7 @@ class WorldGame:
         finally:
             if saved_active is not None:
                 self.rasterizer.active[:n_cull] = saved_active
+        self._last_depth = depth
         self.last_visible_cells = visual_director.compose_coverage(
             np.frombuffer(self.grid._bg_colors, dtype="<u4"),
             np.frombuffer(self.grid._bg_alpha, dtype=np.uint8),
@@ -5320,10 +5342,119 @@ class WorldGame:
             self.columns,
             self.rows,
         )
+        self._apply_depth_of_field(background, glyphs, chars)
+
+    def _apply_depth_of_field(self, background, glyphs, chars):
+        """True Z-buffer Depth-of-Field (auto-focused on combatants) + 3D Depth-Jump Silhouette Separation (< 0.25ms)."""
+        depth = getattr(self, "_last_depth", None)
+        if depth is None or len(depth) != self.rows * self.columns:
+            return
+        rows, cols = self.rows, self.columns
+        d2d = depth.reshape(rows, cols)
+        valid = d2d > -1.0e29
+        if not np.any(valid):
+            return
+
+        # 1) Auto-focus on active duelists' midpoint (or default 24m)
+        cam_pos = self.camera.position
+        focus_dist = 24.0
+        alive_b = [
+            a for a in self.roster.actors.values()
+            if a.alive and getattr(a, "roster_visible", True) and getattr(a, "max_hp", 0.0) >= 300.0
+        ]
+        if alive_b:
+            dists = [
+                math.hypot(a.anchor[0] - cam_pos[0], a.anchor[1] - cam_pos[2])
+                for a in alive_b
+            ]
+            focus_dist = float(np.clip(min(dists) + 3.0, 10.0, 42.0))
+
+        # Exact camera distance in meters (sky = 999m)
+        dist_m = np.where(valid, -d2d, 999.0).astype(np.float32)
+
+        bg2d = background.reshape(rows, cols)
+        fg2d = glyphs.reshape(rows, cols)
+        ch2d = chars.reshape(rows, cols)
+
+        # 2) Circle-of-Confusion for far out-of-focus background buildings (> focus_dist + 11m)
+        coc = np.clip((dist_m - (focus_dist + 11.0)) / 30.0, 0.0, 1.0)
+        far_mask = valid & (coc > 0.08)
+
+        # Extract RGB channels for vectorized DoF attenuation + horizontal bokeh blur
+        br = (bg2d & 255).astype(np.float32)
+        bg = ((bg2d >> 8) & 255).astype(np.float32)
+        bb = ((bg2d >> 16) & 255).astype(np.float32)
+        fr = (fg2d & 255).astype(np.float32)
+        fg = ((fg2d >> 8) & 255).astype(np.float32)
+        fb = ((fg2d >> 16) & 255).astype(np.float32)
+
+        # Atmospheric night bokeh target (deep midnight slate)
+        fog_r, fog_g, fog_b = (6.0, 9.0, 17.0) if getattr(self, "atmosphere", None) is not None else (12.0, 20.0, 30.0)
+
+        if np.any(far_mask):
+            # 3-tap horizontal bokeh blur on far out-of-focus background cells
+            blur_r = br.copy()
+            blur_g = bg.copy()
+            blur_b = bb.copy()
+            blur_r[:, 1:-1] = (br[:, :-2] + br[:, 1:-1] * 2.0 + br[:, 2:]) * 0.25
+            blur_g[:, 1:-1] = (bg[:, :-2] + bg[:, 1:-1] * 2.0 + bg[:, 2:]) * 0.25
+            blur_b[:, 1:-1] = (bb[:, :-2] + bb[:, 1:-1] * 2.0 + bb[:, 2:]) * 0.25
+
+            fade = coc * 0.72
+            br = np.where(far_mask, blur_r * (1.0 - fade) + fog_r * fade, br)
+            bg = np.where(far_mask, blur_g * (1.0 - fade) + fog_g * fade, bg)
+            bb = np.where(far_mask, blur_b * (1.0 - fade) + fog_b * fade, bb)
+
+            fg_fade = coc * 0.78
+            fr = np.where(far_mask, fr * (1.0 - fg_fade) + fog_r * fg_fade, fr)
+            fg = np.where(far_mask, fg * (1.0 - fg_fade) + fog_g * fg_fade, fg)
+            fb = np.where(far_mask, fb * (1.0 - fg_fade) + fog_b * fg_fade, fb)
+
+            # Optical ASCII bokeh: soften sharp glyphs in deep out-of-focus background
+            deep_far = valid & (coc > 0.42) & (ch2d != 32)
+            very_far = valid & (coc > 0.72) & (ch2d != 32)
+            ch2d[deep_far] = ord(".")
+            ch2d[very_far] = 32
+
+        # 3) Focal-Plane Micro-Contrast Boost (in-focus characters & foreground stand out sharply!)
+        in_focus = valid & (np.abs(dist_m - focus_dist) <= 12.0)
+        if np.any(in_focus):
+            fr = np.where(in_focus, np.minimum(255.0, fr * 1.15 + 6.0), fr)
+            fg = np.where(in_focus, np.minimum(255.0, fg * 1.15 + 6.0), fg)
+            fb = np.where(in_focus, np.minimum(255.0, fb * 1.15 + 6.0), fb)
+
+        # 4) 3D Depth-Jump Silhouette Outline (dark rim on the far side of any >7m depth discontinuity!)
+        near_obj = valid & (dist_m < focus_dist + 13.0)
+        rim = np.zeros((rows, cols), dtype=bool)
+        rim[:, 1:] |= near_obj[:, :-1] & ((dist_m[:, 1:] - dist_m[:, :-1]) > 7.0)
+        rim[:, :-1] |= near_obj[:, 1:] & ((dist_m[:, :-1] - dist_m[:, 1:]) > 7.0)
+        rim[1:, :] |= near_obj[:-1, :] & ((dist_m[1:, :] - dist_m[:-1, :]) > 7.0)
+        rim[:-1, :] |= near_obj[1:, :] & ((dist_m[:-1, :] - dist_m[1:, :]) > 7.0)
+        if np.any(rim):
+            br = np.where(rim, 4.0, br)
+            bg = np.where(rim, 7.0, bg)
+            bb = np.where(rim, 14.0, bb)
+            ch2d[rim] = 32
+
+        bg2d[:] = (
+            np.clip(br, 0, 255).astype(np.uint32)
+            | (np.clip(bg, 0, 255).astype(np.uint32) << 8)
+            | (np.clip(bb, 0, 255).astype(np.uint32) << 16)
+        )
+        fg2d[:] = (
+            np.clip(fr, 0, 255).astype(np.uint32)
+            | (np.clip(fg, 0, 255).astype(np.uint32) << 8)
+            | (np.clip(fb, 0, 255).astype(np.uint32) << 16)
+        )
 
 
     def _draw_hud(self, fps):
         hud_rows = self.rows - 5
+        _hud_chars = np.frombuffer(
+            self.grid._chars,
+            dtype=np.dtype(f"<u{self.grid._chars.itemsize}"),
+        ).reshape(self.rows, self.columns)
+        _hud_chars[hud_rows:, :] = 32
         background = np.frombuffer(
             self.grid._bg_colors,
             dtype="<u4",
@@ -5345,13 +5476,15 @@ class WorldGame:
             else:
                 objective = "DEFEAT THE SUNFALL COLOSSUS"
         elif len(self.collected) == len(self.world.shards):
-            objective = "RETURN TO THE SHRINE"
+            objective = "SHINJUKU DUEL · [T] SLOW-MO" if getattr(self, "duel_preset", None) else "RETURN TO THE SHRINE"
         else:
             objective = (
                 f"LIGHT THE FIRES {len(self.collected)}/{len(self.world.shards)}"
             )
-        self.grid.text(2, 1, "SUNFALL VALE", "#ffe49a")
-        self.grid.text(2, 2, objective, "#f0c987")
+        _raw_sid = getattr(self, "scene_id", None) or (self.scene_blueprint.get("scene_id") if isinstance(getattr(self, "scene_blueprint", None), dict) else None) or "SUNFALL VALE"
+        _scene_title = str(_raw_sid).replace("_", " ").upper()
+        self.grid.text(2, 1, _scene_title, "#ffe49a")
+        self.grid.text(2, 2, objective[: max(12, min(len(objective), 20 if self.columns < 135 else 32))], "#f0c987")
         if self.world.monster.frozen:
             seal = (
                 f"MIST WARDEN SEALED "
@@ -5414,13 +5547,14 @@ class WorldGame:
                 time_text,
                 "#78efff",
             )
+        status = f"MP {self.player_mana:3.0f}/{self.player_max_mana:.0f}  {self.backend.upper()} {self.last_engine_ms:5.1f}ms  {fps:4.1f}fps"
+        max_ctrl = max(0, self.columns - len(status) - 6)
         self.grid.text(
             2,
             self.rows - 2,
-            controls[: max(0, self.columns - 4)],
+            controls[:max_ctrl],
             "#9ab4ae",
         )
-        status = f"MP {self.player_mana:3.0f}/{self.player_max_mana:.0f}  {self.backend.upper()} {self.last_engine_ms:5.1f}ms  {fps:4.1f}fps"
         self.grid.text(
             max(2, self.columns - len(status) - 2),
             self.rows - 2,

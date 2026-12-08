@@ -13,8 +13,36 @@ from dataclasses import dataclass, field
 import numpy as np
 
 import scene_destruction
-from skill_runtime import _CONTRAST_ACCENTS, _CONTRAST_BACKINGS, _paint_backing
+import skeleton_rig
 import sound_fx
+
+
+@dataclass
+class SlashArc:
+    origin: tuple[float, float, float]
+    target: tuple[float, float, float]
+    color: str
+    combo_step: int
+    remaining: float
+    duration: float
+
+
+@dataclass
+class ShockRing:
+    center: tuple[float, float, float]
+    max_radius: float
+    color: str
+    remaining: float
+    duration: float
+
+
+@dataclass
+class Afterimage:
+    position: tuple[float, float, float]
+    height: float
+    color: str
+    remaining: float
+    duration: float
 
 
 @dataclass
@@ -25,15 +53,6 @@ class FloatingText:
     remaining: float
     duration: float
     rise_speed: float = 3.2
-
-
-@dataclass
-class Afterimage:
-    position: list[float]
-    height: float
-    color: str
-    remaining: float = 0.24
-    duration: float = 0.24
 
 
 @dataclass
@@ -81,8 +100,10 @@ class CombatFeelEngine:
         self.shake_remaining: float = 0.0
         self.shake_phase: float = 0.0
         self.floating_texts: list[FloatingText] = []
-        self.afterimages: list[Afterimage] = []
         self.projectiles: list[CombatProjectile] = []
+        self.afterimages: list[Afterimage] = []
+        self.slash_arcs: list[SlashArc] = []
+        self.shock_rings: list[ShockRing] = []
         self._seq: int = 0
         self.clash_events: list[str] = []
 
@@ -91,8 +112,8 @@ class CombatFeelEngine:
         self.shake_intensity = 0.0
         self.shake_remaining = 0.0
         self.floating_texts.clear()
-        self.afterimages.clear()
         self.projectiles.clear()
+        self.afterimages.clear()
         self.clash_events.clear()
 
     # ------------------------------------------------------------------
@@ -112,30 +133,70 @@ class CombatFeelEngine:
             self.shake_intensity = min(1.6, max(self.shake_intensity, eff))
             self.shake_remaining = max(self.shake_remaining, float(duration))
 
-    def spawn_text(self, position, text: str, color: str = "#ffe896", duration: float = 1.15, rise_speed: float = 3.2):
-        if len(self.floating_texts) >= 36:
+    def spawn_afterimage(self, position, height: float = 12.0, color: str = "#75e8ff", duration: float = 0.42):
+        if len(self.afterimages) >= 24:
+            self.afterimages.pop(0)
+        self.afterimages.append(
+            Afterimage(
+                position=(float(position[0]), float(position[1]), float(position[2])),
+                height=float(height),
+                color=str(color),
+                remaining=float(duration),
+                duration=float(duration),
+            )
+        )
+
+    def spawn_slash_arc(self, origin, target, color: str = "#00f5ff", combo_step: int = 0, duration: float = 0.14):
+        if len(self.slash_arcs) >= 2:
+            self.slash_arcs.pop(0)
+        self.slash_arcs.append(
+            SlashArc(
+                origin=(float(origin[0]), float(origin[1]), float(origin[2])),
+                target=(float(target[0]), float(target[1]), float(target[2])),
+                color=str(color),
+                combo_step=int(combo_step) % 3,
+                remaining=float(duration),
+                duration=float(duration),
+            )
+        )
+
+    def spawn_shock_ring(self, center, max_radius: float = 14.0, color: str = "#ffe082", duration: float = 0.55):
+        if len(self.shock_rings) >= 6:
+            self.shock_rings.pop(0)
+        self.shock_rings.append(
+            ShockRing(
+                center=(float(center[0]), float(center[1]), float(center[2])),
+                max_radius=float(max_radius),
+                color=str(color),
+                remaining=float(duration),
+                duration=float(duration),
+            )
+        )
+
+    def spawn_text(self, position, text: str, color: str = "#ffe896", duration: float = 0.95, rise_speed: float = 3.6):
+        label = str(text).strip()
+        if not label:
+            return
+        if label.startswith("-") and label[1:].isdigit() and int(label[1:]) < 30:
+            return
+        if "_" in label and len(label) > 16:
+            parts = label.split()
+            if len(parts) >= 2 and parts[-1].startswith("-") and parts[-1][1:].isdigit() and int(parts[-1][1:]) < 45:
+                return
+            label = label.replace("_", " ")[:18]
+        for existing in self.floating_texts:
+            if existing.text == label and existing.remaining > 0.35:
+                return
+        if len(self.floating_texts) >= 4:
             self.floating_texts.pop(0)
         self.floating_texts.append(
             FloatingText(
                 position=[float(position[0]), float(position[1]), float(position[2])],
-                text=str(text),
+                text=label,
                 color=str(color),
-                remaining=float(duration),
-                duration=float(duration),
+                remaining=float(min(duration, 1.0)),
+                duration=float(min(duration, 1.0)),
                 rise_speed=float(rise_speed),
-            )
-        )
-
-    def spawn_afterimage(self, position, *, height: float = 12.0, color: str = "#75e8ff", duration: float = 0.24):
-        if len(self.afterimages) >= 18:
-            self.afterimages.pop(0)
-        self.afterimages.append(
-            Afterimage(
-                position=[float(position[0]), float(position[1]), float(position[2])],
-                height=max(1.0, float(height)),
-                color=str(color),
-                remaining=float(duration),
-                duration=float(duration),
             )
         )
 
@@ -212,13 +273,17 @@ class CombatFeelEngine:
             if ft.remaining > 0.0:
                 kept_txt.append(ft)
         self.floating_texts = kept_txt
-
-        kept_ghosts = []
-        for ghost in self.afterimages:
-            ghost.remaining -= dt
-            if ghost.remaining > 0.0:
-                kept_ghosts.append(ghost)
-        self.afterimages = kept_ghosts
+        if self.afterimages:
+            kept_ai = []
+            for ai in self.afterimages:
+                ai.remaining -= dt
+                if ai.remaining > 0.0:
+                    kept_ai.append(ai)
+            self.afterimages = kept_ai
+        if self.slash_arcs:
+            self.slash_arcs = [sa for sa in self.slash_arcs if (setattr(sa, "remaining", sa.remaining - dt) or True) and sa.remaining > 0.0]
+        if self.shock_rings:
+            self.shock_rings = [sr for sr in self.shock_rings if (setattr(sr, "remaining", sr.remaining - dt) or True) and sr.remaining > 0.0]
 
         if self.hitstop_remaining > 0.0:
             self.hitstop_remaining = max(0.0, self.hitstop_remaining - dt)
@@ -338,135 +403,68 @@ class CombatFeelEngine:
         self.projectiles = [p for p in self.projectiles if p.identifier not in dead_ids]
         return events
 
+    @staticmethod
+    def _set_cell_bg_dark(grid, cols: int, x: int, y: int, packed_bgr: int = 0x100A08):
+        bgs = getattr(grid, "_bg_colors", None)
+        if bgs is not None:
+            idx = y * cols + x
+            if 0 <= idx < len(bgs):
+                bgs[idx] = packed_bgr
+
     def draw(self, game):
-        """Composite crisp blade arcs, projectile cores and legible hit callouts."""
+        """Render active 3D projectiles (with dark contrast halo + white-hot core) & high-contrast 3D callouts."""
         grid = getattr(game, "grid", None)
         proj_fn = getattr(game, "_project_world", None)
         if grid is None or proj_fn is None:
             return
         cols, rows = int(game.columns), int(game.rows)
 
-        _finish_slash_arcs(game)
-        # One pass per projectile keeps its white core on top of its own trail.
+        # Draw projectiles with 3-layer anime figure-ground separation:
+        # Outer dark halo (prevents mushing into neon buildings) -> Saturated ring -> Pure white core!
         for p in self.projectiles:
-            _draw_projectile(grid, proj_fn, p)
+            for ti, tpos in enumerate(p.trail):
+                sc = proj_fn(tpos)
+                if sc is not None:
+                    cx, cy = int(sc[0]), int(sc[1])
+                    if 0 <= cx < cols and 0 <= cy < rows:
+                        self._set_cell_bg_dark(grid, cols, cx, cy, 0x140C0A)
+                        grid.put(cx, cy, "-" if ti < 3 else "*", p.color)
+            sc = proj_fn(tuple(p.position))
+            if sc is not None:
+                cx, cy = int(sc[0]), int(sc[1])
+                rad_px = 2 if p.radius >= 2.2 else 1
+                halo_r = rad_px + 1
+                for dy in range(-halo_r, halo_r + 1):
+                    for dx in range(-halo_r, halo_r + 1):
+                        xx, yy = cx + dx, cy + dy
+                        if not (0 <= xx < cols and 0 <= yy < rows):
+                            continue
+                        d2 = dx * dx + dy * dy
+                        if d2 <= rad_px * rad_px + 1:
+                            self._set_cell_bg_dark(grid, cols, xx, yy, 0x160D12)
+                            if d2 <= 1:
+                                grid.put(xx, yy, p.glyph if d2 == 0 else "@", "#ffffff")
+                            else:
+                                grid.put(xx, yy, "#", p.color)
+                        elif d2 <= halo_r * halo_r + 1:
+                            # 1-cell dark outline halo separating the beam from bright skyscrapers behind it
+                            self._set_cell_bg_dark(grid, cols, xx, yy, 0x0C0808)
 
-        # Sparse vertical ghost strokes make Wave2 dodges readable without flooding the grid.
-        for ghost in self.afterimages:
-            x, y, z = ghost.position
-            base = proj_fn((x, y, z))
-            top = proj_fn((x, y + ghost.height, z))
-            if base is None or top is None:
-                continue
-            bx, by, _ = base
-            tx, ty, _ = top
-            steps = max(3, min(18, int(abs(ty - by))))
-            for index, ratio in enumerate(np.linspace(0.0, 1.0, steps)):
-                gx = int(round(bx + (tx - bx) * ratio))
-                gy = int(round(by + (ty - by) * ratio))
-                if not (0 <= gx < cols and 0 <= gy < rows):
-                    continue
-                for offset, glyph in ((-1, ":"), (0, "|"), (1, ":")):
-                    hx = gx + offset
-                    if 0 <= hx < cols:
-                        grid.put(hx, gy, glyph if index % 2 == 0 else ":", ghost.color)
-
-        # Draw 3D floating combat texts
-        for ft in self.floating_texts:
+        # Draw at most 4 non-overlapping 3D floating callouts cleanly separated vertically
+        used_rows: set[int] = set()
+        for ft in self.floating_texts[-4:]:
             sc = proj_fn(tuple(ft.position))
             if sc is not None:
-                cx, cy = int(sc[0]) - len(ft.text) // 2, int(sc[1])
-                if 1 <= cy < rows - 2:
-                    cx = max(1, min(cols - len(ft.text) - 1, cx))
-                    label = ft.text[: max(0, cols - 2)]
-                    _label_backing(grid, cx, cy, len(label))
-                    grid.text(cx, cy, label, ft.color)
-
-
-def _label_backing(grid, x, y, width):
-    if width > 0:
-        start = y * grid.cols + x
-        _paint_backing(grid, np.arange(start, start + width), grid._resolve_color("#080d18"))
-
-
-def _draw_projectile(grid, project, projectile):
-    head = project(tuple(projectile.position))
-    if head is None:
-        return
-    px, py, _ = head
-    # Use one directional streak even when the simulation stores many samples.
-    previous = next((point for point in (project(pos) for pos in projectile.trail[-7:])
-                     if point is not None), None)
-    if previous is None or math.hypot(px - previous[0], py - previous[1]) < 0.5:
-        previous = project(tuple(p - v * 0.08 for p, v in zip(projectile.position, projectile.velocity)))
-    dx, dy = (px - previous[0], py - previous[1]) if previous is not None else (0.0, 0.0)
-    length = math.hypot(dx, dy)
-    ux, uy = (dx / length, dy / length) if length >= 0.5 else (0.96, -0.28)
-    sid = projectile.skill_name
-    accent = _CONTRAST_ACCENTS.get(sid, projectile.color)
-    cells = {}
-
-    def add(x, y, glyph, color):
-        ix, iy = round(x), round(y)
-        if 0 <= ix < grid.cols and 0 <= iy < grid.rows:
-            cells[iy * grid.cols + ix] = (glyph, color)
-
-    streak = min(24, math.ceil(length))
-    trail_char = "-" if abs(ux) > abs(uy) * 2 else ("\\" if ux * uy >= 0 else "/")
-    for step in range(streak, 0, -1):
-        add(px - ux * step, py - uy * step, trail_char, accent)
-    if sid in ("world_cutting_slash", "dismantle", "cleave"):
-        # Draw a tapered crescent perpendicular to the direction of travel.
-        span = 6 if sid == "world_cutting_slash" else 3
-        for lateral in np.linspace(-span, span, 4 * span + 1):
-            bow = 2.0 * (1.0 - (lateral / span) ** 2)
-            x = px - uy * lateral + ux * bow
-            y = py + ux * lateral + uy * bow
-            hot = abs(lateral) < span * 0.6
-            add(x, y, "%" if hot else "/", "#ffffff" if hot else accent)
-        add(px, py, "*", "#ffffff")
-    else:
-        radius = 2 if projectile.radius >= 2.2 else 1
-        for ox in range(-radius, radius + 1):
-            for oy in (-1, 0, 1):
-                if abs(ox) + abs(oy) <= radius:
-                    add(px + ox, py + oy, "#", accent)
-        add(px, py, "@", "#ffffff")
-    if cells:
-        backing = grid._resolve_color(_CONTRAST_BACKINGS.get(sid, "#080d18"))
-        _paint_backing(grid, np.fromiter(cells, dtype=np.intp), backing)
-        for cell, (glyph, color) in cells.items():
-            grid.put(cell % grid.cols, cell // grid.cols, glyph, color)
-
-
-def _finish_slash_arcs(game):
-    """Keep the authored blade path and replace its faint duplicate strokes."""
-    slash = getattr(game, "slash_system", None)
-    if not getattr(slash, "curves", ()) and not getattr(game, "pending_time_slashes", ()):
-        return
-    grid = game.grid
-    if not hasattr(grid, "_bg_colors"):
-        return
-    colors = np.frombuffer(grid._colors, dtype="<u4")
-    chars = np.frombuffer(grid._chars, dtype=f"<u{grid._chars.itemsize}")
-    alpha = np.frombuffer(grid._alpha, dtype=np.uint8)
-    resolve = grid._resolve_color
-    palettes = (
-        (("#684225", "#b66a31"), ("#ffc35c", "#fffdf2", "#fff0a8"), "#ffe066"),
-        (("#163f48", "#247d88"), ("#55dfe4", "#d0ffff", "#87fbff"), "#00f5ff"),
-    )
-    for faint, bright, accent in palettes:
-        dim = (alpha > 0) & np.isin(colors, [resolve(color) for color in faint])
-        alpha[dim] = 0
-        core = np.flatnonzero((alpha > 0) & np.isin(colors, [resolve(color) for color in bright]))
-        if not len(core):
-            continue
-        stroke = chars[core]
-        white = colors[core] == resolve(bright[1])
-        _paint_backing(grid, core, resolve("#080d18"))
-        chars[core] = np.where(white & (stroke == ord("=")), ord("#"), stroke)
-        colors[core] = np.where(white, resolve("#ffffff"), resolve(accent))
-        alpha[core] = 255
+                txt = ft.text[: max(0, cols - 4)]
+                cx, cy = int(sc[0]) - len(txt) // 2, int(sc[1])
+                while cy in used_rows or (cy - 1) in used_rows or (cy + 1) in used_rows:
+                    cy -= 2
+                if 5 <= cy < rows - 5:
+                    used_rows.add(cy)
+                    cx = max(1, min(cols - len(txt) - 2, cx))
+                    for px in range(max(0, cx - 1), min(cols, cx + len(txt) + 1)):
+                        self._set_cell_bg_dark(grid, cols, px, cy, 0x18100C)
+                    grid.text(cx, cy, txt, ft.color)
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +487,9 @@ def _classify_anim_zone(part_name: str) -> str:
 
 
 def step_actor_animations(game, dt: float, elapsed: float):
-    """Apply crisp, reversible per-part procedural combat poses (breathe, wind-up, strike lunge, hit recoil, stride)."""
+    """Delegate to universal 6-joint 3D articulated skeleton rig (facing, run gait, slash arc, dodge lean, jump)."""
+    skeleton_rig.step_articulated_rig(game, dt, elapsed)
+    return
     rasterizer = getattr(game, "rasterizer", None)
     roster = getattr(game, "roster", None)
     if rasterizer is None or roster is None or dt <= 0.0:
@@ -675,55 +675,47 @@ def draw_boss_health_bars(game, dt: float = 0.033):
         left_a, right_a = duel
         bar_w = max(12, min(32, (cols - 30) // 2))
         mid_x = cols // 2
-        lx = max(2, mid_x - 4 - bar_w)
-        rx = min(cols - bar_w - 2, mid_x + 3)
-        for y in (2, 3):
-            _label_backing(grid, lx, y, rx + bar_w - lx)
 
         # Left fighter (Team A - Cyan/Ice)
         l_name = f"{left_a.preset.upper()}{_actor_status_tag(left_a)} {left_a.hp:.0f}/{left_a.max_hp:.0f}"
         l_fill, l_trail, l_empty = _build_bar_segments(left_a.hp, getattr(left_a, "_display_hp", left_a.hp), left_a.max_hp, bar_w)
-        grid.text(lx, 2, l_name[: mid_x - lx - 3], "#e7faff")
-        grid.text(lx, 3, l_fill, "#00f5ff")
+        lx = max(2, mid_x - 4 - bar_w)
+        grid.text(lx, 2, l_name[: bar_w + 10], "#75e8ff")
+        grid.text(lx, 3, l_fill, "#48d6ff")
         grid.text(lx + len(l_fill), 3, l_trail, "#ffe066")
         grid.text(lx + len(l_fill) + len(l_trail), 3, l_empty, "#263448")
 
         # Center VS badge
-        grid.text(mid_x - 2, 3, " VS ", "#ffffff")
+        grid.text(mid_x - 2, 3, " VS ", "#ffdd66")
 
         # Right fighter (Team B - Crimson/Gold)
         r_name = f"{right_a.preset.upper()}{_actor_status_tag(right_a)} {right_a.hp:.0f}/{right_a.max_hp:.0f}"
         r_fill, r_trail, r_empty = _build_bar_segments(right_a.hp, getattr(right_a, "_display_hp", right_a.hp), right_a.max_hp, bar_w)
-        grid.text(rx, 2, r_name[: bar_w], "#fff0f5")
-        grid.text(rx, 3, r_fill, "#ff2a6d")
+        rx = min(cols - bar_w - 2, mid_x + 3)
+        grid.text(rx, 2, r_name[: max(8, cols - rx - 1)], "#ff7b8a")
+        grid.text(rx, 3, r_fill, "#ff4f64")
         grid.text(rx + len(r_fill), 3, r_trail, "#ffd24d")
         grid.text(rx + len(r_fill) + len(r_trail), 3, r_empty, "#3a222c")
 
-    # 2) Compact 3D Overhead Mini-Bars above every visible Boss / Summon (Mahoraga, Agito, etc.)
+    # 2) Clean single-word head markers (no bulky bars blocking fighter silhouettes; top VS bar shows exact HP)
     proj_fn = getattr(game, "_project_world", None)
     if proj_fn is None:
         return
-    mini_w = 12
+    used_tag_rows: list[tuple[int, int]] = []
     for actor in alive_bosses:
-        if duel is not None and (actor is left_a or actor is right_a):
-            continue
         ax, az = actor.anchor
-        head_y = float(getattr(actor, "base_y", 0.0)) + float(getattr(actor, "center_height", 6.0)) * 2.15 + 1.5
+        head_y = float(getattr(actor, "base_y", 0.0)) + float(getattr(actor, "center_height", 6.0)) * 2.35 + 2.8
         sc = proj_fn((ax, head_y, az))
         if sc is None:
             continue
         cx, cy = int(sc[0]), int(sc[1])
-        if not (6 <= cy < rows - 5 and 8 <= cx < cols - 8):
+        if not (7 <= cy < rows - 6 and 6 <= cx < cols - 6):
             continue
-        title = f"{actor.preset.split('_')[-1].upper()}{_actor_status_tag(actor)}"
-        fill, trail, empty = _build_bar_segments(actor.hp, getattr(actor, "_display_hp", actor.hp), actor.max_hp, mini_w)
-        x0 = max(2, min(cols - mini_w - 2, cx - mini_w // 2))
-        tx0 = max(2, min(cols - len(title) - 2, cx - len(title) // 2))
-        col_main = "#00f5ff" if getattr(actor, "faction", "") == "team_a" else "#ff2a6d"
-        title = title[: cols - tx0 - 1]
-        _label_backing(grid, tx0, cy - 1, len(title))
-        _label_backing(grid, x0, cy, mini_w)
-        grid.text(tx0, cy - 1, title, "#ffffff")
-        grid.text(x0, cy, fill, col_main)
-        grid.text(x0 + len(fill), cy, trail, "#ffe066")
-        grid.text(x0 + len(fill) + len(trail), cy, empty, "#2a3040")
+        short_name = actor.preset.split("_")[-1].upper()[:8]
+        for ox, oy in used_tag_rows:
+            if abs(oy - cy) <= 1 and abs(ox - cx) < 12:
+                cy = max(7, cy - 2)
+        used_tag_rows.append((cx, cy))
+        tx0 = max(2, min(cols - len(short_name) - 2, cx - len(short_name) // 2))
+        col_main = "#75e8ff" if getattr(actor, "faction", "") == "team_a" else "#ff7888"
+        grid.text(tx0, cy, short_name, col_main)

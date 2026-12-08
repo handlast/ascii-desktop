@@ -91,10 +91,10 @@ def add_gojo_satoru(
         gojo_sdf, (-4.2, -0.2, -2.5), (4.2, 16.0, 5.8), (48, 72, 36), band=0.20
     )
     part_meta = {
-        0: ("gojo-torso", (32, 36, 48), (110, 210, 255), 0.0),
+        0: ("gojo-torso", (75, 165, 225), (170, 245, 255), 0.28),
         1: ("gojo-arm", (236, 224, 214), (160, 225, 255), 0.05),
-        2: ("gojo-head-hair", (240, 248, 255), (150, 235, 255), 0.22),
-        3: ("gojo-legs", (215, 222, 234), (140, 215, 255), 0.02),
+        2: ("gojo-head-hair", (255, 255, 255), (190, 245, 255), 0.45),
+        3: ("gojo-legs", (210, 235, 255), (160, 235, 255), 0.18),
         4: ("gojo-infinity-orb", (145, 228, 255), (220, 170, 255), 0.45),
     }
     chars = " .:-=+*#%@"
@@ -453,7 +453,7 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
         ) or getattr(attacker, "preset", "") == "mahoraga"
         if not pierces_infinity:
             base_dmg *= 0.20
-            msg = "INFINITY BARRIER! 无下限术式大幅削减了伤害！"
+            msg = "INFINITY BARRIER! NON-PIERCING ATTACK NEGATED"
 
     # 2) Canonical Chapter 234: Maximum Output Lapse Blue deals 3.2x burst to Agito!
     if attacker.preset == GOJO_PRESET and target.preset == AGITO_PRESET and skill_name == "lapse_blue":
@@ -466,17 +466,16 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
             attacker.domain_clashed = True
             target.domain_clashed = True
             if skill_name == "unlimited_void":
-                target.time_lock_remaining = max(getattr(target, "time_lock_remaining", 0.0), 0.75)
-                msg = "DOMAIN CLASH! 无量空处快了 0.01 秒命中！"
+                msg = "DOMAIN CLASH! UNLIMITED VOID HIT 0.01s FASTER!"
             else:
-                msg = "DOMAIN CLASH! 伏魔御厨子从外部斩碎无量空处结界！"
+                msg = "DOMAIN CLASH! MALEVOLENT SHRINE SHATTERED THE BARRIER!"
 
     # 4) Gojo's Black Flash -> RCT Self-Heal (+95 HP) + Zone Buff
     if attacker.preset == GOJO_PRESET and skill_name == "black_flash":
         heal = min(attacker.max_hp - attacker.hp, 95.0)
         attacker.hp += heal
         attacker._black_flash_zone = True
-        msg = f"BLACK FLASH! 五条悟黑闪触发反转术式回复 +{heal:.0f} HP！"
+        msg = f"BLACK FLASH! GOJO RCT ZONE +{heal:.0f} HP!"
 
     # 5) Gojo's Unlimited Hollow Purple -> massive spherical erasure + hits ALL hostile shikigami
     if attacker.preset == GOJO_PRESET and skill_name == "unlimited_purple":

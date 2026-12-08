@@ -132,12 +132,12 @@ def _add_flat_city_ground(builder, extent: float, crosswalks: list[dict]):
                 # Subtle wet asphalt sheen variation
                 on_road = (abs(x) <= 13.0) or (abs(z) <= 13.0)
                 if on_road:
-                    ch = "=" if (ix + iz) % 3 == 0 else ":"
-                    col = "#181e2c" if (ix * 7 + iz * 13) % 5 else "#20283a"
+                    ch = "."
+                    col = "#101520" if (ix * 7 + iz * 13) % 5 else "#141b29"
                     builder.add((x, 0.0, z), (0.0, 1.0, 0.0), ch, col, "road")
                 else:
                     col = "#2a3140" if (ix + iz) % 2 == 0 else "#232a38"
-                    builder.add((x, 0.14, z), (0.0, 1.0, 0.0), "#", col, "path")
+                    builder.add((x, 0.14, z), (0.0, 1.0, 0.0), ".", "#161c28", "path")
 
 
 def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_lights: list):
@@ -148,7 +148,7 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
     h = float(prop.get("height", 26.0))
     wall_col = prop.get("wall_color", "#364156")
     glass_col = prop.get("glass_color", "#2b5278")
-    lit_palette = prop.get("lit_colors", ["#ffd87a", "#78e8ff", "#ff84c8", "#ffecc2"])
+    lit_palette = prop.get("lit_colors", ["#9a8658", "#487c99", "#8c5278", "#96907c"])
     seed = int(prop.get("seed", int(abs(cx * 31 + cz * 17))))
 
     hw, hd = w * 0.5, d * 0.5
@@ -161,20 +161,13 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
     nz = max(3, int(round(d / step_xy)))
     ny = max(4, int(round(h / step_y)))
 
-    # 4 vertical faces (hollow shell for crisp 60 FPS even with 25+ buildings!)
+    # Architectural wireframe skyline: corner steel pillars + sparse floor beams ONLY!
+    # Leaving interior window bays open prevents CoverageRasterizer from painting solid Lego walls behind fighters.
     def _emit_face(x, y, z, normal, is_corner: bool, is_floor_slab: bool, row_i: int, col_i: int):
         if is_corner:
-            builder.add((x, y, z), normal, "|", "#4a566e", "steel-pillar")
-        elif is_floor_slab:
-            builder.add((x, y, z), normal, "=", wall_col, "concrete-wall")
-        else:
-            # Glass curtain wall with randomized glowing office windows
-            h_val = (row_i * 73 + col_i * 19 + seed * 11) % 17
-            if h_val < 5:
-                col = lit_palette[h_val % len(lit_palette)]
-                builder.add((x, y, z), normal, "#", col, "glass-window")
-            else:
-                builder.add((x, y, z), normal, "=", glass_col, "glass-window")
+            builder.add((x, y, z), normal, "|", "#1b2436", "steel-pillar")
+        elif is_floor_slab and (row_i == 0 or row_i % 6 == 0):
+            builder.add((x, y, z), normal, "-", "#131a28", "concrete-wall")
 
     for iy in range(ny + 1):
         y = iy * (h / ny)
@@ -189,12 +182,11 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
             _emit_face(cx + hw, y, z, (1.0, 0.0, 0.0), False, is_slab, iy, iz + 9)
             _emit_face(cx - hw, y, z, (-1.0, 0.0, 0.0), False, is_slab, iy, iz + 13)
 
-    # Rooftop parapet slab
+    # Rooftop parapet perimeter outline only
     for ix in range(1, nx):
         x = cx - hw + ix * (w / nx)
-        for iz in range(1, nz):
-            z = cz - hd + iz * (d / nz)
-            builder.add((x, h, z), (0.0, 1.0, 0.0), "#", "#2c3446", "concrete-roof")
+        builder.add((x, h, cz + hd), (0.0, 1.0, 0.0), "=", "#1b2436", "concrete-roof")
+        builder.add((x, h, cz - hd), (0.0, 1.0, 0.0), "=", "#1b2436", "concrete-roof")
 
     # Optional neon billboard mounted on the front (+Z or inward-facing) wall
     neon = prop.get("neon")
@@ -204,14 +196,14 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
         nw = float(neon.get("width", w * 0.65))
         nh = float(neon.get("height", 3.6))
         face = neon.get("face", "+z")
-        n_stride = 0.95 if nw >= 14.0 else 0.55
-        ny_s = max(3, int(nh / n_stride))
-        nx_s = max(4, int(nw / n_stride))
+        # Sleek 2-row neon accent trim (crisp urban mood without drowning foreground VFX!)
+        ny_s = 2
+        nx_s = max(4, int(nw / 1.35))
         for iy in range(ny_s):
-            yy = ny0 + iy * (nh / max(1, ny_s - 1))
+            yy = ny0 + iy * 1.4
             for ix in range(nx_s):
                 t = -nw * 0.5 + ix * (nw / max(1, nx_s - 1))
-                ch = "#" if (ix + iy) % 2 == 0 else "@"
+                ch = "=" if iy == 0 else "-"
                 if face == "+z":
                     pos, nrm = (cx + t, yy, cz + hd + 0.35), (0.0, 0.0, 1.0)
                 elif face == "-z":

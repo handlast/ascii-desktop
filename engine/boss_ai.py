@@ -173,11 +173,23 @@ def _actor_pos(actor) -> tuple[float, float, float]:
 
 
 def _move_actor(game, actor, dx: float, dz: float):
-    """Translate an actor's anchor and all of its rasterizer glyphs smoothly."""
+    """Translate an actor's anchor and all of its rasterizer glyphs smoothly with soft arena leash."""
     if abs(dx) < 1e-5 and abs(dz) < 1e-5:
         return
     ax, az = actor.anchor
     nx, nz = ax + dx, az + dz
+    # Universal arena soft-leash: prevent prolonged fights from drifting 100m+ off-camera!
+    arena_c = getattr(getattr(game, "world", None), "shrine", (0.0, -4.0))
+    acx, acz = float(arena_c[0]), float(arena_c[1])
+    rx, rz = nx - acx, nz - acz
+    rdist = math.hypot(rx, rz)
+    max_r = 22.0
+    if rdist > max_r:
+        scale = max_r / rdist
+        nx, nz = acx + rx * scale, acz + rz * scale
+        dx, dz = nx - ax, nz - az
+        if abs(dx) < 1e-5 and abs(dz) < 1e-5:
+            return
     actor.anchor = (nx, nz)
     if game.rasterizer is not None and actor.glyph_indexes:
         idx = np.asarray(actor.glyph_indexes, dtype=np.intp)
@@ -341,6 +353,14 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
     if feel is not None:
         cam_pos = getattr(getattr(game, "camera", None), "position", None)
         tpos = (tx, ty + 2.8, tz)
+        # Spawn crisp 3D anime melee slash arc & impact cross spark so every hit reads clearly!
+        if hasattr(game, "combat_feel") and hasattr(game.combat_feel, "spawn_slash_arc"):
+            arc_col = "#00f5ff" if getattr(attacker, "faction", "") == "team_a" else "#ff2a6d"
+            if skill_name in ("black_flash", "world_cutting_slash"):
+                arc_col = "#ffffff"
+            elif "fuga" in skill_name:
+                arc_col = "#ffae42"
+            game.combat_feel.spawn_slash_arc(_actor_pos(attacker), _actor_pos(target), color=arc_col, combo_step=int(getattr(attacker, "_combo_step", 0)))
         if skill_name in ("black_flash", "unlimited_purple", "world_cutting_slash", "fuga_flame") or actual >= 70.0:
             feel.trigger_hitstop(0.085 if actual >= 100.0 else 0.055)
             feel.trigger_shake(1.1 if actual >= 100.0 else 0.65, 0.32, origin=tpos, cam_pos=cam_pos)
@@ -501,6 +521,8 @@ def step_all(game, dt: float) -> list[str]:
             continue
         if getattr(actor, "frozen", False):
             continue
+        if getattr(actor, "_player_controlled", False):
+            continue
 
         _step_knockback_and_wall_slam(game, actor, dt)
 
@@ -589,15 +611,42 @@ def step_all(game, dt: float) -> list[str]:
             sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
             _move_actor(game, actor, -uz * sign * speed * 0.50 * dt, ux * sign * speed * 0.50 * dt)
 
-        # 3) Universal Priority Domain Clash: Domain-capable actors prioritize expanding their Domain
+        # 2.5) Update 4-Stage Battle Phase Director (universal across any boss duel)
+        _combatants = [a for a in all_actors if a.alive and getattr(a, "roster_visible", True) and getattr(a, "max_hp", 0.0) >= 400.0]
+        if len(_combatants) >= 2:
+            _min_ratio = min(a.hp / max(1.0, a.max_hp) for a in _combatants)
+            _has_summons = any(a.preset in ("mahoraga", "merged_beast_agito") for a in _combatants)
+            _elapsed_t = float(getattr(game, "elapsed", 0.0))
+            if _min_ratio <= 0.35:
+                _phase, _plabel = 4, "PHASE 4: FINAL CLIMAX"
+            elif _has_summons or _min_ratio <= 0.62:
+                _phase, _plabel = 3, "PHASE 3: TEN SHADOWS 3v1"
+            elif _min_ratio <= 0.86 or _elapsed_t >= 4.2 or not getattr(game, "duel_preset", None):
+                _phase, _plabel = 2, "PHASE 2: DOMAIN WARFARE"
+            else:
+                _phase, _plabel = 1, "PHASE 1: OPENING CLASH"
+            if _phase > int(getattr(game, "battle_phase", 0)):
+                game.battle_phase = _phase
+                game.battle_phase_label = _plabel
+                if _phase >= 2 and hasattr(game, "_set_message"):
+                    game._set_message(f"=== {_plabel} ===", 3.0)
+        _cur_phase = int(getattr(game, "battle_phase", 2))
+
+        # 3) Universal Priority Domain Clash (unlocks in Phase 2+, or immediately to counter an enemy domain!)
         if dm is not None and dm.can_expand(actor):
             enemy_dom_active = any(
                 are_factions_hostile(getattr(actor, "faction", "hostile"), d.faction)
                 for d in dm.active.values()
             )
             target_has_domain = domain_engine.get_actor_domain_spec(target) is not None
-            if enemy_dom_active or (target_has_domain and int(getattr(actor, "ai_cast_count", 0)) <= 1 and dist <= 28.0):
-                inst = dm.expand(game, actor)
+            if enemy_dom_active or (_cur_phase >= 2 and target_has_domain and int(getattr(actor, "ai_cast_count", 0)) <= 4 and dist <= 32.0):
+                timing_edge = (
+                    0.01
+                    if actor.preset == "gojo_satoru"
+                    and target.preset == "ryomen_sukuna"
+                    else 0.0
+                )
+                inst = dm.expand(game, actor, timing_edge=timing_edge)
                 if inst is not None:
                     actor.ai_cooldown = max(actor.ai_cooldown, 0.9)
                     events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
@@ -614,8 +663,30 @@ def step_all(game, dt: float) -> list[str]:
                 and picked not in profile.ranged_skills
             ):
                 picked = profile.ranged_skills[int(getattr(actor, "ai_cast_count", 0)) % len(profile.ranged_skills)]
+            if _cur_phase == 1 and picked in ("hollow_purple", "unlimited_purple", "fuga_flame", "world_cutting_slash", "malevolent_shrine", "unlimited_void"):
+                _basic_pool = [s for s in profile.skills if s not in ("hollow_purple", "unlimited_purple", "fuga_flame", "world_cutting_slash", "malevolent_shrine", "unlimited_void")]
+                if _basic_pool:
+                    picked = _basic_pool[int(getattr(actor, "ai_cast_count", 0)) % len(_basic_pool)]
             actor.ai_pending_skill = picked
             actor.ai_telegraph = profile.telegraph_time
+
+    # Universal hard actor-to-actor separation so fighters NEVER melt into one overlapping blob!
+    _alive_sep = [a for a in all_actors if a.alive and getattr(a, "roster_visible", True) and getattr(a, "max_hp", 0.0) >= 300.0]
+    for _i in range(len(_alive_sep)):
+        for _j in range(_i + 1, len(_alive_sep)):
+            _a, _b = _alive_sep[_i], _alive_sep[_j]
+            _dx = _b.anchor[0] - _a.anchor[0]
+            _dz = _b.anchor[1] - _a.anchor[1]
+            _d = math.hypot(_dx, _dz)
+            _min_sep = 8.0
+            if _d < _min_sep:
+                if _d < 1e-3:
+                    _ux, _uz = (1.0, 0.0) if (_i % 2 == 0) else (0.0, 1.0)
+                else:
+                    _ux, _uz = _dx / _d, _dz / _d
+                _push = (_min_sep - _d) * 0.42
+                _move_actor(game, _a, -_ux * _push, -_uz * _push)
+                _move_actor(game, _b, _ux * _push, _uz * _push)
 
     combat_feel.step_actor_animations(game, dt, float(getattr(game, "elapsed", 0.0)))
     return events

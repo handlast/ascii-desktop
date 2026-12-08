@@ -716,7 +716,7 @@ def destroy(
 
     c_vec = np.asarray(center, dtype=np.float32)
     # Universal debris devouring (gravity/erase) & pulverization (repeated slash/blast)
-    cleaned_debris = _process_existing_debris_interaction(game, mode, c_vec, radius, strength)
+    _process_existing_debris_interaction(game, mode, c_vec, radius, strength)
 
     terrain_hits = 0
     if deform_ground and inner_radius <= 0.1:
@@ -825,7 +825,7 @@ def update(game, dt: float):
                 tangent = np.array([-to_c[2], 0.0, to_c[0]], dtype=np.float32)
                 blk.velocity += (to_c * 1.6 + tangent * 2.4) * dt
             else:
-                blk.velocity[1] -= GRAVITY * dt
+                blk.velocity[1] -= GRAVITY * float(getattr(game, "gravity_scale", 1.0)) * dt
 
             blk.centroid = blk.centroid + blk.velocity * dt
             blk.velocity *= drag

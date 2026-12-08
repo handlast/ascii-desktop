@@ -12,6 +12,7 @@ import io
 import os
 import time
 import wave
+from pathlib import Path
 
 import numpy as np
 
@@ -22,6 +23,7 @@ except ImportError:  # pragma: no cover
 
 
 SAMPLE_RATE = 44100
+WIN_SOUND_CACHE = Path(__file__).resolve().parent.parent / "tmp" / "sound-fx"
 
 
 def _encode_wav_bytes(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -213,6 +215,7 @@ class ProceduralSoundBank:
         self._last_played: dict[str, float] = {}
         self._busy_until: float = 0.0
         self._busy_priority: int = 0
+        self._winsound_paths: dict[str, Path] = {}
 
     @property
     def backend_name(self) -> str:
@@ -318,9 +321,15 @@ class ProceduralSoundBank:
         self._busy_priority = prio
         if _winsound is not None:
             try:
+                path = self._winsound_paths.get(name)
+                if path is None or not path.exists():
+                    WIN_SOUND_CACHE.mkdir(parents=True, exist_ok=True)
+                    path = WIN_SOUND_CACHE / f"{name}.wav"
+                    path.write_bytes(wav)
+                    self._winsound_paths[name] = path
                 _winsound.PlaySound(
-                    wav,
-                    _winsound.SND_MEMORY | _winsound.SND_ASYNC | _winsound.SND_NODEFAULT,
+                    str(path),
+                    _winsound.SND_FILENAME | _winsound.SND_ASYNC | _winsound.SND_NODEFAULT,
                 )
             except RuntimeError:
                 return False

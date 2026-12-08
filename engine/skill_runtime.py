@@ -62,6 +62,8 @@ class DomainExpansionField:
     power_multiplier: float = 1.35
     tick_timer: float = 0.0
     clashed_actors: set[str] = field(default_factory=set)
+    visual_only: bool = False
+    owner_id: str = ""
 
 
 @dataclass
@@ -194,6 +196,9 @@ def _push_debris(game, chunk):
 
 
 def destruct_environment(game, mode, center, radius, *, strength=1.0):
+    if hasattr(game, "combat_feel") and hasattr(game.combat_feel, "spawn_shock_ring") and float(radius) >= 6.0:
+        _scol = "#d966ff" if mode == "erase" else ("#ff5566" if mode == "shred" else "#ffd278")
+        game.combat_feel.spawn_shock_ring(center, max_radius=min(18.0, float(radius) * 1.1), color=_scol)
     """Apply universal engine destruction (rigid-block fracture, 3D terrain crater/trench, wave-sliced shockwave)."""
     _ensure_destruction_state(game)
     r = float(radius)
@@ -394,13 +399,16 @@ def cast_domain_expansion(game, domain_key, *, radius=22.0, power_multiplier=1.3
     if game.mode in ("won", "dead"):
         return
     dur = skill_composition.COMPONENTS[domain_key].control_seconds or 6.0
-    dom = DomainExpansionField(domain_key, (game.player_x, game.player_y + 1.2, game.player_z), dur, dur, float(radius), float(power_multiplier))
+    arena_c = getattr(getattr(game, "world", None), "shrine", (game.player_x, game.player_z - 16.0))
+    dom = DomainExpansionField(domain_key, (float(arena_c[0]), 0.0, float(arena_c[1]) - 10.0), dur, dur, float(radius), float(power_multiplier))
     game.active_domains.append(dom)
     tick_domain(game, dom, initial=True)
-    game._set_message(f"DOMAIN EXPANSION: {skill_composition.COMPONENT_LABELS.get(domain_key, domain_key)}!")
+    game._set_message(f"DOMAIN EXPANSION: {str(domain_key).upper().replace('_', ' ')}!")
 
 
 def tick_domain(game, dom, *, initial=False):
+    if getattr(dom, "visual_only", False):
+        return
     spec = skill_composition.COMPONENTS[dom.kind]
     if dom.kind == "malevolent_shrine":
         # Dismantle (解): relentless shredding of all inanimate environment inside domain
@@ -548,6 +556,42 @@ def execute_composite(game, composite, pointer_distance, gesture, camera_snapsho
     if "freeze" in acts and "attract" not in acts:
         game.cast_golden_chain()
 
+
+
+# --- Compatibility contrast exports ---
+_CONTRAST_ACCENTS = {
+    "blue": "#00f5ff",
+    "red": "#ff2a6d",
+    "purple": "#d966ff",
+    "gold": "#ffe066",
+    "white": "#ffffff",
+}
+_CONTRAST_BACKINGS = {
+    "dark": "#060b16",
+    "crimson": "#1c0812",
+    "indigo": "#0a0f24",
+    "slate": "#0d1524",
+}
+
+def _paint_backing(grid, x: int, y: int, color="#060b16", radius: int = 0, **kwargs):
+    """Safely paint a dark contrast backing cell into CompactGrid._bg_colors."""
+    if not hasattr(grid, "_bg_colors"):
+        return
+    cols = getattr(grid, "columns", getattr(grid, "width", 0))
+    rows = getattr(grid, "rows", getattr(grid, "height", 0))
+    if cols <= 0 or rows <= 0:
+        return
+    rgb24 = color if isinstance(color, int) else grid._resolve_color(color)
+    bg = np.frombuffer(grid._bg_colors, dtype="<u4")
+    r = max(0, int(radius))
+    for dy in range(-r, r + 1):
+        ny = int(y) + dy
+        if 0 <= ny < rows:
+            row_off = ny * cols
+            for dx in range(-r, r + 1):
+                nx = int(x) + dx
+                if 0 <= nx < cols:
+                    bg[row_off + nx] = np.uint32(rgb24)
 
 # --- Shared Compact 3D ASCII VFX Primitives with Additive Cell Bloom ---
 def _blend_bg_cell(bg_arr, cols, rows, x, y, rgb24, strength):

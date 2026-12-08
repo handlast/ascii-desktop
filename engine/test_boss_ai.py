@@ -8,6 +8,37 @@ import world_runtime
 
 
 class UniversalBossAITest(unittest.TestCase):
+    def test_shinjuku_launch_removes_every_non_duel_actor(self):
+        with tempfile.TemporaryDirectory(prefix="duel-roster-clean-") as td:
+            game = world_game.WorldGame(
+                100,
+                34,
+                backend="raster",
+                runtime_dir=Path(td),
+                scene_id="shibuya_crossing",
+                duel_preset="shinjuku",
+            )
+            try:
+                alive_presets = {
+                    actor.preset
+                    for actor in game.roster.actors.values()
+                    if actor.alive and actor.roster_visible
+                }
+                self.assertEqual(
+                    alive_presets,
+                    {"gojo_satoru", "ryomen_sukuna"},
+                )
+                self.assertFalse(
+                    any(
+                        actor.preset == "colossus" and actor.alive
+                        for actor in game.roster.actors.values()
+                    )
+                )
+                self.assertFalse(game.world.boss.alive)
+                self.assertEqual(game.world.boss.hp, 0.0)
+            finally:
+                game.close()
+
     def test_faction_hostility_matrix(self):
         self.assertTrue(boss_ai.are_factions_hostile("team_a", "team_b"))
         self.assertFalse(boss_ai.are_factions_hostile("team_a", "team_a"))

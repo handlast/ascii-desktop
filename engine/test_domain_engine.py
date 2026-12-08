@@ -4,6 +4,7 @@ from pathlib import Path
 
 import boss_ai
 import domain_engine
+import skill_runtime
 import shinjuku_duel
 import world_game
 import world_runtime
@@ -92,11 +93,80 @@ class UniversalDomainEngineTest(unittest.TestCase):
                 game.close()
 
     def test_reality_marble_world_counter_force_decays_faster(self):
-        dm = domain_engine.DomainManager()
         ubw = domain_engine.BUILTIN_DOMAINS["unlimited_blade_works"]
         void = domain_engine.BUILTIN_DOMAINS["unlimited_void"]
         self.assertEqual(ubw.domain_type, "reality_marble")
         self.assertEqual(void.domain_type, "closed_barrier")
+
+    def test_visual_domain_tick_is_inert_and_domain_manager_owns_duel_rules(self):
+        with tempfile.TemporaryDirectory(prefix="domain-authority-") as td:
+            game = world_game.WorldGame(
+                100,
+                34,
+                backend="raster",
+                runtime_dir=Path(td),
+                scene_id="shibuya_crossing",
+            )
+            try:
+                sp_g = world_runtime.basic_spawn(
+                    shinjuku_duel.GOJO_PRESET,
+                    anchor=(-7.0, -4.0),
+                    hp=1800.0,
+                    faction="team_a",
+                )
+                sp_s = world_runtime.basic_spawn(
+                    shinjuku_duel.SUKUNA_PRESET,
+                    anchor=(7.0, -4.0),
+                    hp=1850.0,
+                    faction="team_b",
+                )
+                gojo = game.roster._create_dynamic_actor(sp_g)
+                sukuna = game.roster._create_dynamic_actor(sp_s)
+                game.roster._apply_spawn_stats(gojo, sp_g)
+                game.roster._apply_spawn_stats(sukuna, sp_s)
+                game.roster.actors[gojo.identifier] = gojo
+                game.roster.actors[sukuna.identifier] = sukuna
+                game.world.boss.roster_visible = False
+                game.world.boss.dead = True
+
+                hp_before = sukuna.hp
+                visual = skill_runtime.DomainExpansionField(
+                    "malevolent_shrine",
+                    (0.0, 0.0, -4.0),
+                    visual_only=True,
+                    owner_id=sukuna.identifier,
+                )
+                skill_runtime.tick_domain(game, visual)
+                self.assertEqual(sukuna.hp, hp_before)
+                self.assertEqual(sukuna.time_lock_remaining, 0.0)
+
+                shrine = game.domain_manager.expand(game, sukuna)
+                self.assertIsNotNone(shrine)
+                for _ in range(12):
+                    game.domain_manager.update(game, 0.1)
+                self.assertEqual(gojo.time_lock_remaining, 0.0)
+
+                gojo.hp = gojo.max_hp * 0.6
+                hp_before_rct = gojo.hp
+                game.domain_manager.update(game, 0.1)
+                self.assertGreater(gojo.hp, hp_before_rct)
+                self.assertTrue(gojo._domain_rct_active)
+
+                void = game.domain_manager.expand(
+                    game,
+                    gojo,
+                    timing_edge=0.01,
+                )
+                self.assertIsNotNone(void)
+                self.assertAlmostEqual(
+                    sukuna.time_lock_remaining,
+                    domain_engine.VOID_CLASH_STUN_SECONDS,
+                )
+                sukuna.time_lock_remaining = 0.0
+                self.assertFalse(game.domain_manager._apply_void_clash_stun(game, sukuna))
+                self.assertEqual(sukuna.time_lock_remaining, 0.0)
+            finally:
+                game.close()
 
 
 if __name__ == "__main__":

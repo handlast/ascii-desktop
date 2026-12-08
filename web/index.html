@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#050711">
+  <title>咒域 · ANIME ARENA</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23050711'/%3E%3Cpath d='M18 14h28v8H36v26h-8V22H18z' fill='%235cf4ff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.min.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="stage" aria-label="日漫三渲二 3D 动作对战场景"></canvas>
+  <div id="loading" class="loading">
+    <div class="loading-mark">咒</div>
+    <div class="loading-copy">构建领域</div>
+    <div class="loading-track"><i></i></div>
+  </div>
+
+  <header class="hud top-hud" id="top-hud">
+    <section class="fighter gojo">
+      <div class="fighter-name"><span>GOJO SATORU</span><b>五条悟</b></div>
+      <div class="health-shell" aria-label="五条悟生命值">
+        <div class="health-delay" id="gojo-delay"></div>
+        <div class="health-fill" id="gojo-health"></div>
+        <div class="health-shine"></div>
+      </div>
+      <div class="fighter-meta"><span id="gojo-hp">1800 / 1800</span><span class="tagline" id="gojo-tags">INFINITY</span></div>
+    </section>
+    <div class="versus"><small>SHINJUKU</small><strong>VS</strong></div>
+    <section class="fighter sukuna">
+      <div class="fighter-name"><b>两面宿傩</b><span>RYOMEN SUKUNA</span></div>
+      <div class="health-shell" aria-label="宿傩生命值">
+        <div class="health-delay" id="sukuna-delay"></div>
+        <div class="health-fill" id="sukuna-health"></div>
+        <div class="health-shine"></div>
+      </div>
+      <div class="fighter-meta"><span class="tagline" id="sukuna-tags">CURSED KING</span><span id="sukuna-hp">1850 / 1850</span></div>
+    </section>
+  </header>
+
+  <aside class="phase-panel">
+    <div class="phase-kicker">BATTLE DIRECTOR</div>
+    <div class="phase-number">PHASE <span id="phase-value">1</span></div>
+    <div class="phase-label" id="phase-label">PHASE 1: OPENING CLASH</div>
+    <div class="phase-rail"><i></i><i></i><i></i><i></i></div>
+    <div class="domain-meter" id="domain-meter" hidden>
+      <span id="domain-a">VOID</span><div><i></i></div><span id="domain-b">SHRINE</span>
+    </div>
+  </aside>
+
+  <nav class="utility-panel" aria-label="战场控制">
+    <button id="camera-btn" class="utility-button" type="button" title="C：切换电影运镜 / 自由环绕 / 玩家控制">
+      <kbd>C</kbd><span id="camera-mode-label">电影运镜</span><b>CUT</b>
+    </button>
+    <button id="slowmo-btn" class="utility-button" type="button" title="T：0.25x 子弹时间">
+      <kbd>T</kbd><span>子弹时间</span><b>0.25×</b>
+    </button>
+    <button id="reset-btn" class="utility-button compact" type="button" title="R：重置战局">
+      <kbd>R</kbd><span>重置</span>
+    </button>
+    <select id="scene-select" aria-label="切换场景">
+      <option value="shibuya_crossing">涩谷事变</option>
+      <option value="shinjuku_ruins">新宿决战废墟</option>
+    </select>
+  </nav>
+
+  <section class="rule-log" id="rule-log" aria-live="polite">
+    <header><span>RULE LOG</span><b id="rule-provider">LOCAL</b></header>
+    <pre id="rule-json">{ "status": "awaiting rule" }</pre>
+  </section>
+
+  <div class="camera-hint"><span>拖拽</span> 360° 环绕 · <span>滚轮</span> 推拉镜头</div>
+  <div class="status-strip">
+    <i id="socket-dot"></i>
+    <span id="socket-status">连接领域规则引擎</span>
+    <span class="divider"></span>
+    <span id="fps-label">-- FPS</span>
+    <span class="divider"></span>
+    <span id="time-label">1.00×</span>
+  </div>
+
+  <section class="prompt-dock" aria-label="自然语言实时改写战场">
+    <div class="prompt-heading">
+      <span class="prompt-eyebrow">LIVE RULE INJECTION</span>
+      <strong>一句话实时改写战场 / 造招</strong>
+    </div>
+    <form id="prompt-form" autocomplete="off">
+      <input id="prompt-input" maxlength="240" placeholder="例如：召唤黑洞吞噬大楼，五条悟开启 6 秒无敌" aria-label="输入自然语言战场规则">
+      <button type="submit"><span>注入术式</span><b>EXECUTE</b></button>
+    </form>
+    <div class="quick-rules">
+      <button type="button" data-prompt="召唤黑洞吞噬大楼">黑洞吞噬大楼</button>
+      <button type="button" data-prompt="开启 0.25x 领域对波">0.25× 领域对波</button>
+      <button type="button" data-prompt="五条悟开启 8 秒无敌，释放虚式茈">五条悟无敌＋茈</button>
+      <button type="button" data-prompt="给五条悟满血并放无限制茈">五条悟满血＋茈</button>
+      <button type="button" data-prompt="召唤魔虚罗">召唤魔虚罗</button>
+      <button type="button" data-prompt="把宿傩体型放大1.5倍">宿傩 1.5×体型</button>
+    </div>
+  </section>
+
+  <div class="message-pill" id="message-pill">ANIME ARENA ONLINE</div>
+  <div class="winner-banner" id="winner-banner"><small>FINAL VERDICT</small><strong></strong></div>
+  <div class="impact-frame" id="impact-frame">
+    <div class="impact-word">BLACK FLASH</div>
+  </div>
+  <div class="speed-lines" id="speed-lines"></div>
+  <div class="toast" id="toast"></div>
+  <div class="player-hint" id="player-hint"><b>PLAYER CONTROL</b><span>WASD 移动 · 1 苍 · 2 赫 · 3 茈 · 4 黑闪</span></div>
+  <div class="drop-veil" id="drop-veil"><strong>DROP MODEL</strong><span>拖入 .glb / .vrm 替换主角模型</span></div>
+  <div class="fatal" id="fatal" hidden></div>
+
+  <script type="module" src="/anime_arena.js"></script>
+</body>
+</html>

@@ -1,0 +1,814 @@
+"""FastAPI/WebSocket bridge for the anime Three.js arena.
+
+The browser owns presentation only. World simulation, combat adjudication,
+destruction, skill composition and boss AI remain in the existing Python core.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import argparse
+import math
+import tempfile
+import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+import uvicorn
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+import boss_ai
+import combat_feel
+import domain_engine
+import prompt_rule_compiler
+import shinjuku_duel
+import world_game
+import world_runtime
+
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = ROOT / "web"
+ALLOWED_SCENES = frozenset({"shibuya_crossing", "shinjuku_ruins"})
+DOMAIN_SKILLS = frozenset({"unlimited_void", "malevolent_shrine"})
+PLAYER_CAST_SKILLS = {
+    "1": "lapse_blue",
+    "2": "reversal_red",
+    "3": "unlimited_purple",
+    "4": "black_flash",
+}
+RULE_LLM_PROVIDER = None
+
+
+def set_rule_llm_provider(provider):
+    """Register an optional model-backed rule compiler without coupling transport."""
+    global RULE_LLM_PROVIDER
+    RULE_LLM_PROVIDER = provider
+
+
+def _finite(value, default=0.0):
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return result if math.isfinite(result) else float(default)
+
+
+def _distance(a, b) -> float:
+    return math.hypot(float(a[0]) - float(b[0]), float(a[1]) - float(b[1]))
+
+
+class ArenaBridge:
+    """Own one authoritative duel simulation and serialize its render state."""
+
+    def __init__(self, scene_id: str = "shibuya_crossing"):
+        if scene_id not in ALLOWED_SCENES:
+            raise ValueError(f"unsupported scene: {scene_id}")
+        self.scene_id = scene_id
+        self._runtime = None
+        self.game = None
+        self.tick = 0
+        self.server_fps = 60.0
+        self.invincible_until: dict[str, float] = {}
+        self.previous_positions: dict[str, tuple[float, float]] = {}
+        self.event_feed: deque[dict] = deque(maxlen=12)
+        self._last_message = ""
+        self._buildings = []
+        self._building_indices = []
+        self._start_game(scene_id)
+
+    def _start_game(self, scene_id: str):
+        self.close()
+        self.scene_id = scene_id
+        self._runtime = tempfile.TemporaryDirectory(
+            prefix="anime-threejs-",
+            dir=str(ROOT / "tmp"),
+        )
+        self.game = world_game.WorldGame(
+            120,
+            40,
+            backend="raster",
+            runtime_dir=Path(self._runtime.name),
+            scene_id=scene_id,
+            duel_preset="shinjuku",
+        )
+        self.game.battle_phase = 1
+        self.game.battle_phase_label = "PHASE 1: OPENING CLASH"
+        self.game.time_scale = 1.0
+        self.game._set_message("ANIME ARENA ONLINE", 3.0)
+        self.tick = 0
+        self.invincible_until.clear()
+        self.previous_positions.clear()
+        self.event_feed.clear()
+        self._last_message = ""
+        self._prepare_buildings()
+
+    def close(self):
+        if self.game is not None:
+            try:
+                self.game.close()
+            finally:
+                self.game = None
+        if self._runtime is not None:
+            self._runtime.cleanup()
+            self._runtime = None
+
+    def reset(self, scene_id: str | None = None):
+        self._start_game(scene_id or self.scene_id)
+        return {"ok": True, "scene_id": self.scene_id}
+
+    def _prepare_buildings(self):
+        self._buildings = []
+        self._building_indices = []
+        rasterizer = self.game.rasterizer
+        if rasterizer is None:
+            return
+        base_count = len(self.game.world.entity.glyphs)
+        positions = rasterizer.positions[:base_count]
+        for index, prop in enumerate(self.game.scene_blueprint.props):
+            if prop.get("kind") != "skyscraper":
+                continue
+            x, z = float(prop["x"]), float(prop["z"])
+            width = float(prop.get("width", 12.0))
+            depth = float(prop.get("depth", 12.0))
+            height = float(prop.get("height", 30.0))
+            inset = 1.0
+            mask = (
+                (positions[:, 0] >= x - width * 0.5 - inset)
+                & (positions[:, 0] <= x + width * 0.5 + inset)
+                & (positions[:, 2] >= z - depth * 0.5 - inset)
+                & (positions[:, 2] <= z + depth * 0.5 + inset)
+                & (positions[:, 1] >= -1.0)
+                & (positions[:, 1] <= height + inset)
+            )
+            indexes = np.flatnonzero(mask)
+            self._building_indices.append(indexes)
+            self._buildings.append(
+                {
+                    "id": f"building-{index}",
+                    "pos": [round(x, 3), 0.0, round(z, 3)],
+                    "size": [round(width, 3), round(height, 3), round(depth, 3)],
+                    "base_color": str(prop.get("wall_color", "#29354b")),
+                    "glass_color": str(prop.get("glass_color", "#315f89")),
+                    "seed": int(prop.get("seed", index * 977 + 31)),
+                }
+            )
+
+    def _actor_pose(self, actor) -> str:
+        if actor.time_lock_remaining > 0.0 or actor.freeze_remaining > 0.0:
+            return "stun"
+        if actor.stagger_remaining > 0.0 or float(getattr(actor, "_recoil_timer", 0.0)) > 0.0:
+            return "hit"
+        if actor.ai_telegraph > 0.0:
+            return "windup"
+        if float(getattr(actor, "_jump_vy", 0.0)) > 0.0:
+            return "jump"
+        if float(getattr(actor, "_dodge_timer", 0.0)) > 0.0:
+            return "dash"
+        if float(getattr(actor, "_strike_timer", 0.0)) > 0.0:
+            return f"combo_{int(getattr(actor, '_combo_step', 0)) % 3}"
+        previous = self.previous_positions.get(actor.identifier)
+        if previous is not None and _distance(previous, actor.anchor) > 0.012:
+            return "run"
+        return "idle"
+
+    def _actor_yaw(self, actor, opponent) -> float:
+        if opponent is None:
+            return 0.0
+        dx = opponent.anchor[0] - actor.anchor[0]
+        dz = opponent.anchor[1] - actor.anchor[1]
+        return math.atan2(dx, dz)
+
+    def _opponent(self, actor):
+        candidates = [
+            other
+            for other in self.game.roster.actors.values()
+            if other is not actor
+            and other.alive
+            and other.roster_visible
+            and boss_ai.are_factions_hostile(actor.faction, other.faction)
+        ]
+        return min(
+            candidates,
+            key=lambda other: _distance(actor.anchor, other.anchor),
+            default=None,
+        )
+
+    def _actor_tags(self, actor) -> list[str]:
+        tags = []
+        if actor.preset == shinjuku_duel.GOJO_PRESET:
+            tags.append("INFINITY")
+            if getattr(actor, "_domain_rct_active", False):
+                tags.append("RCT")
+        if actor.preset == "mahoraga":
+            stacks = max(actor.adaptation_stacks.values(), default=0)
+            tags.append(f"WHEEL {stacks}/4")
+        if actor.domain_clashed:
+            tags.append("CLASH")
+        if actor.preset == shinjuku_duel.SUKUNA_PRESET and getattr(actor, "_world_slash_unlocked", False):
+            tags.append("WORLD SLASH")
+        if actor.ai_pending_skill:
+            tags.append(actor.ai_pending_skill.upper().replace("_", " "))
+        if self.invincible_until.get(actor.identifier, 0.0) > self.game.elapsed:
+            tags.append("INVINCIBLE")
+        return tags
+
+    def _serialize_actors(self):
+        actors = []
+        for actor in self.game.roster.actors.values():
+            if not actor.roster_visible or not actor.alive:
+                continue
+            opponent = self._opponent(actor)
+            actors.append(
+                {
+                    "id": actor.identifier,
+                    "preset": actor.preset,
+                    "faction": actor.faction,
+                    "hp": round(float(actor.hp), 2),
+                    "max_hp": round(float(actor.max_hp), 2),
+                    "pos": [
+                        round(float(actor.anchor[0]), 3),
+                        round(float(actor.base_y), 3),
+                        round(float(actor.anchor[1]), 3),
+                    ],
+                    "yaw": round(self._actor_yaw(actor, opponent), 4),
+                    "scale": round(float(actor.size), 3),
+                    "pose": self._actor_pose(actor),
+                    "tags": self._actor_tags(actor),
+                    "target": opponent.identifier if opponent is not None else "",
+                }
+            )
+            self.previous_positions[actor.identifier] = actor.anchor
+        return actors
+
+    def _serialize_buildings(self):
+        active = self.game.rasterizer.active if self.game.rasterizer is not None else None
+        result = []
+        for definition, cell_indexes in zip(self._buildings, self._building_indices):
+            integrity = 1.0
+            if active is not None and len(cell_indexes):
+                integrity = float(active[cell_indexes].mean())
+            result.append({**definition, "integrity": round(integrity, 3)})
+        return result
+
+    def _serialize_rigid_blocks(self):
+        blocks = []
+        for chunk_index, chunk in enumerate(self.game.debris_chunks):
+            for block_index, block in enumerate(chunk.blocks):
+                if block.settled:
+                    continue
+                local = block.local_pts
+                if not len(local):
+                    continue
+                extent = local.max(axis=0) - local.min(axis=0)
+                blocks.append(
+                    {
+                        "id": f"debris-{chunk_index}-{block_index}",
+                        "pos": [round(float(v), 3) for v in block.centroid],
+                        "size": [round(max(0.2, float(v)), 3) for v in extent],
+                        "velocity": [round(float(v), 3) for v in block.velocity],
+                        "spin": [round(float(v), 3) for v in block.omega],
+                        "color": "#ff7c63" if chunk.mode in ("blast", "shred") else "#b99cff",
+                    }
+                )
+        return blocks[:112]
+
+    def _serialize_projectiles(self):
+        projectiles = []
+        for projectile in self.game.combat_feel.projectiles:
+            projectiles.append(
+                {
+                    "id": projectile.identifier,
+                    "pos": [round(float(v), 3) for v in projectile.position],
+                    "velocity": [round(float(v), 3) for v in projectile.velocity],
+                    "trail": [
+                        [round(float(axis), 3) for axis in point]
+                        for point in projectile.trail
+                    ],
+                    "skill": projectile.skill_name,
+                    "color": projectile.color,
+                    "radius": round(float(projectile.radius), 3),
+                }
+            )
+        return projectiles
+
+    def _serialize_domains(self):
+        manager = self.game.domain_manager
+        percent = 50
+        if manager.clash is not None:
+            percent = int(max(0, min(100, round((manager.clash.balance + 1.0) * 50.0))))
+        domains = []
+        for instance in manager.active.values():
+            is_a = manager.clash is not None and manager.clash.domain_a_owner == instance.owner_id
+            side = "A" if is_a else ("B" if manager.clash is not None else "")
+            clash_percent = percent if side != "B" else 100 - percent
+            domains.append(
+                {
+                    "id": instance.spec.domain_id,
+                    "type": instance.spec.domain_type,
+                    "owner": instance.owner_id,
+                    "center": [round(float(v), 3) for v in instance.center],
+                    "radius": round(float(instance.spec.radius), 2),
+                    "remaining": round(float(instance.remaining), 3),
+                    "clash_percent": clash_percent if manager.clash is not None else 100,
+                    "side": side,
+                    "dust_fuel": round(float(instance.dust_fuel), 1),
+                }
+            )
+        return domains
+
+    def _impact_flash(self):
+        hitstop = float(self.game.combat_feel.hitstop_remaining)
+        if hitstop <= 0.0:
+            return None
+        message = str(self.game.message)
+        black = "BLACK FLASH" in message.upper()
+        return {
+            "kind": "black_flash" if black else "impact",
+            "remaining": round(hitstop, 3),
+            "duration": 0.12 if black else 0.08,
+            "intensity": min(1.0, hitstop / 0.08),
+        }
+
+    def _winner(self):
+        duelists = {
+            actor.preset: actor
+            for actor in self.game.roster.actors.values()
+            if actor.preset in (shinjuku_duel.GOJO_PRESET, shinjuku_duel.SUKUNA_PRESET)
+        }
+        gojo = duelists.get(shinjuku_duel.GOJO_PRESET)
+        sukuna = duelists.get(shinjuku_duel.SUKUNA_PRESET)
+        if gojo is None or sukuna is None:
+            return ""
+        if not gojo.alive and not sukuna.alive:
+            return "DRAW"
+        if not gojo.alive:
+            return "RYOMEN SUKUNA"
+        if not sukuna.alive:
+            return "GOJO SATORU"
+        return ""
+
+    def public_state(self):
+        if self.game is None:
+            raise RuntimeError("bridge is closed")
+        self.tick += 1
+        phase = int(getattr(self.game, "battle_phase", 1) or 1)
+        label = str(
+            getattr(self.game, "battle_phase_label", f"PHASE {phase}")
+            or f"PHASE {phase}"
+        )
+        manager = self.game.domain_manager
+        shrine_controlled_gojo = any(
+            instance.spec.domain_id == "malevolent_shrine"
+            and any(
+                actor.preset == shinjuku_duel.GOJO_PRESET
+                and actor.time_lock_remaining > 0.0
+                for actor in self.game.roster.actors.values()
+            )
+            for instance in manager.active.values()
+        )
+        return {
+            "server_time": round(time.time(), 3),
+            "tick": self.tick,
+            "scene_id": self.scene_id,
+            "battle_phase": phase,
+            "battle_phase_label": label,
+            "time_scale": round(float(self.game.time_scale), 3),
+            "gravity_scale": round(float(getattr(self.game, "gravity_scale", 1.0)), 3),
+            "message": str(self.game.message),
+            "winner": self._winner(),
+            "actors": self._serialize_actors(),
+            "buildings": self._serialize_buildings(),
+            "rigid_blocks": self._serialize_rigid_blocks(),
+            "projectiles": self._serialize_projectiles(),
+            "black_holes": [
+                {
+                    "center": [round(float(v), 3) for v in field.center],
+                    "radius": round(float(field.radius), 3),
+                    "strength": round(float(field.strength), 3),
+                    "remaining": round(float(field.remaining), 3),
+                }
+                for field in self.game.black_holes
+            ],
+            "slash_arcs": [
+                {
+                    "origin": [round(float(v), 3) for v in arc.origin],
+                    "target": [round(float(v), 3) for v in arc.target],
+                    "color": arc.color,
+                    "combo": arc.combo_step,
+                    "remaining": round(float(arc.remaining), 3),
+                    "duration": round(float(arc.duration), 3),
+                }
+                for arc in self.game.combat_feel.slash_arcs
+            ],
+            "domains": self._serialize_domains(),
+            "shock_rings": [
+                {
+                    "center": [round(float(v), 3) for v in ring.center],
+                    "max_radius": round(float(ring.max_radius), 3),
+                    "color": ring.color,
+                    "remaining": round(float(ring.remaining), 3),
+                    "duration": round(float(ring.duration), 3),
+                }
+                for ring in self.game.combat_feel.shock_rings
+            ],
+            "impact_flash": self._impact_flash(),
+            "floating_texts": [
+                {
+                    "pos": [round(float(v), 3) for v in text.position],
+                    "text": text.text,
+                    "color": text.color,
+                    "remaining": round(float(text.remaining), 3),
+                }
+                for text in self.game.combat_feel.floating_texts
+            ],
+            "events": list(self.event_feed),
+            "audit": {
+                "colossus_present": any(
+                    actor.preset == "colossus" and actor.alive
+                    for actor in self.game.roster.actors.values()
+                ),
+                "shrine_hard_control_on_gojo": shrine_controlled_gojo,
+                "void_stun_seconds": domain_engine.VOID_CLASH_STUN_SECONDS,
+            },
+        }
+
+    def advance(self, dt: float):
+        before = {
+            actor.identifier: (actor.hp, actor.dead)
+            for actor in self.game.roster.actors.values()
+        }
+        effective_dt = max(0.0, min(0.08, float(dt) * float(self.game.time_scale)))
+        self.game.update(effective_dt)
+        for identifier, until in tuple(self.invincible_until.items()):
+            actor = self.game.roster.actors.get(identifier)
+            if actor is None:
+                continue
+            if self.game.elapsed >= until:
+                self.invincible_until.pop(identifier, None)
+                continue
+            hp_before, dead_before = before.get(identifier, (actor.hp, actor.dead))
+            actor.hp = max(float(actor.hp), float(hp_before))
+            actor.dead = bool(dead_before)
+        message = str(self.game.message)
+        if message != self._last_message:
+            upper = message.upper()
+            kind = "impact"
+            if "BLACK FLASH" in upper:
+                kind = "black_flash"
+            elif "DOMAIN" in upper or "领域" in message:
+                kind = "domain"
+            elif "PIERCE" in upper or "COLLAPSE" in upper:
+                kind = "collapse"
+            self.event_feed.append(
+                {
+                    "kind": kind,
+                    "text": message,
+                    "at": round(float(self.game.elapsed), 3),
+                }
+            )
+            self._last_message = message
+
+    def _actor(self, identifier: str):
+        if not identifier:
+            return None
+        actor = self.game.roster.actors.get(identifier)
+        if actor is not None:
+            return actor
+        return next(
+            (
+                actor
+                for actor in self.game.roster.actors.values()
+                if actor.preset == identifier
+            ),
+            None,
+        )
+
+    def _duelist(self, preset: str):
+        return next(
+            (
+                actor
+                for actor in self.game.roster.actors.values()
+                if actor.preset == preset and actor.alive
+            ),
+            None,
+        )
+
+    def _clear_domains(self):
+        manager = self.game.domain_manager
+        manager.active.clear()
+        manager.clash = None
+        self.game.active_domains.clear()
+        for actor in self.game.roster.actors.values():
+            actor.domain_burnout = 0.0
+            actor.domain_clashed = False
+
+    def _open_domain(self, actor, skill: str, timing_edge=0.0):
+        if actor is None:
+            return None
+        actor.domain_burnout = 0.0
+        return self.game.domain_manager.expand(
+            self.game,
+            actor,
+            timing_edge=timing_edge,
+        )
+
+    def _cast_domain_war(self):
+        gojo = self._duelist(shinjuku_duel.GOJO_PRESET)
+        sukuna = self._duelist(shinjuku_duel.SUKUNA_PRESET)
+        self._clear_domains()
+        shrine = self._open_domain(sukuna, "malevolent_shrine")
+        void = self._open_domain(gojo, "unlimited_void", timing_edge=0.01)
+        return bool(shrine and void)
+
+    def _nearest_building(self):
+        center = self.game.world.shrine
+        definitions = self._buildings or [{"pos": [0.0, 0.0, -64.0], "size": [34.0, 132.0, 24.0]}]
+        return min(
+            definitions,
+            key=lambda item: _distance((item["pos"][0], item["pos"][2]), center),
+        )
+
+    def _spawn_skill(self, actor, skill: str):
+        opponent = self._opponent(actor)
+        if opponent is None:
+            return False
+        profile = boss_ai.SKILL_DAMAGE_PROFILE.get(
+            skill,
+            (55.0, "impact", "blast", 6.0, 1.2),
+        )
+        base_damage, _damage_type, mode, radius, strength = profile
+        if skill in combat_feel.PROJECTILE_VISUALS:
+            self.game.combat_feel.spawn_projectile(
+                actor.identifier,
+                actor.faction,
+                skill,
+                boss_ai._actor_pos(actor),
+                boss_ai._actor_pos(opponent),
+                power=base_damage,
+                dest_mode=mode,
+                dest_radius=radius,
+                strength=strength,
+            )
+            return True
+        boss_ai._apply_damage_to_actor(
+            self.game,
+            actor,
+            opponent,
+            skill,
+            boss_ai.resolve_profile(actor),
+        )
+        return True
+
+    def apply_command(self, command: dict):
+        if not isinstance(command, dict):
+            raise ValueError("command must be an object")
+        kind = str(command.get("type") or command.get("command") or "").strip()
+        if kind == "toggle_slowmo":
+            value = self.game.toggle_slow_motion()
+            return {"ok": True, "time_scale": value}
+        if kind == "reset":
+            return self.reset()
+        if kind == "switch_scene":
+            scene_id = str(command.get("scene_id", ""))
+            if scene_id not in ALLOWED_SCENES:
+                raise ValueError("unsupported scene_id")
+            return self.reset(scene_id)
+        if kind == "cast_skill":
+            actor = self._actor(str(command.get("actor_id", ""))) or self._duelist(
+                shinjuku_duel.GOJO_PRESET
+            )
+            skill = str(command.get("skill", ""))
+            if skill in DOMAIN_SKILLS:
+                if skill == "unlimited_void":
+                    self._clear_domains()
+                    self._open_domain(self._duelist(shinjuku_duel.SUKUNA_PRESET), "malevolent_shrine")
+                    ok = self._open_domain(actor, skill, timing_edge=0.01) is not None
+                else:
+                    ok = self._open_domain(actor, skill) is not None
+                return {"ok": ok, "skill": skill}
+            if skill == "black_hole":
+                building = self._nearest_building()
+                self.game.cast_black_hole(
+                    (building["pos"][0], 5.0, building["pos"][2])
+                )
+                return {"ok": True, "skill": skill}
+            if skill not in boss_ai.SKILL_DAMAGE_PROFILE:
+                raise ValueError("unsupported skill")
+            return {"ok": self._spawn_skill(actor, skill), "skill": skill}
+        if kind == "prompt_rule":
+            return self.apply_prompt(str(command.get("prompt", "")))
+        if kind == "player_control":
+            actor = self._actor(str(command.get("actor_id", ""))) or self._duelist(
+                shinjuku_duel.GOJO_PRESET
+            )
+            if actor is None:
+                raise ValueError("player actor unavailable")
+            forward = max(-1.0, min(1.0, _finite(command.get("forward", 0.0))))
+            strafe = max(-1.0, min(1.0, _finite(command.get("strafe", 0.0))))
+            actor._player_controlled = bool(command.get("active", True))
+            if forward or strafe:
+                opponent = self._opponent(actor)
+                yaw = self._actor_yaw(actor, opponent) if opponent is not None else 0.0
+                speed = 10.5
+                dx = (
+                    math.sin(yaw) * forward
+                    + math.cos(yaw) * strafe
+                ) * speed / 60.0
+                dz = (
+                    math.cos(yaw) * forward
+                    - math.sin(yaw) * strafe
+                ) * speed / 60.0
+                bound = float(getattr(self.game.scene_blueprint, "extent", 120.0))
+                actor.anchor = (
+                    max(-bound, min(bound, actor.anchor[0] + dx)),
+                    max(-bound, min(bound, actor.anchor[1] + dz)),
+                )
+            if skill_key := str(command.get("skill_key", "")):
+                skill = PLAYER_CAST_SKILLS.get(skill_key)
+                if skill is not None:
+                    self._spawn_skill(actor, skill)
+            return {
+                "ok": True,
+                "actor": actor.identifier,
+                "pos": [actor.anchor[0], actor.anchor[1]],
+            }
+        raise ValueError("unknown command")
+
+    def apply_prompt(self, prompt: str):
+        compiled = prompt_rule_compiler.compile_prompt(
+            prompt,
+            llm_provider=RULE_LLM_PROVIDER,
+        )
+        default_actor = self._duelist(shinjuku_duel.GOJO_PRESET)
+        effects = []
+        for action in compiled.program["actions"]:
+            kind = action["type"]
+            if kind == "domain_clash":
+                effects.append({"type": kind, "ok": self._cast_domain_war()})
+                continue
+            actor = self._duelist(shinjuku_duel.SUKUNA_PRESET) if action.get("actor") == "sukuna" else default_actor
+            if action.get("actor") == "mahoraga":
+                actor = self._actor("mahoraga") or actor
+            if actor is None:
+                effects.append({"type": kind, "ok": False, "reason": "actor unavailable"})
+                continue
+            if kind == "set_actor_scale":
+                actor.size = float(action["scale"])
+                effects.append({"type": kind, "actor": actor.identifier, "scale": actor.size})
+            elif kind == "set_gravity":
+                scale = float(action["scale"])
+                self.game.gravity_scale = scale
+                actor.vector_mode = "gravity_crush" if scale < 1.0 else "vortex_lift"
+                actor.vector_strength = max(0.25, min(8.0, abs(scale) or 0.25))
+                actor.vector_anchor = actor.center()
+                actor.vector_control_remaining = 2.4
+                effects.append({"type": kind, "actor": actor.identifier, "scale": scale})
+            elif kind == "set_time_scale":
+                self.game.time_scale = float(action["scale"])
+                effects.append({"type": kind, "scale": self.game.time_scale})
+            elif kind == "set_invincible":
+                seconds = float(action["seconds"])
+                self.invincible_until[actor.identifier] = self.game.elapsed + seconds
+                effects.append({"type": kind, "actor": actor.identifier, "seconds": seconds})
+            elif kind == "heal":
+                before = actor.hp
+                actor.hp = min(actor.max_hp, actor.hp + actor.max_hp * float(action["fraction"]))
+                effects.append(
+                    {
+                        "type": kind,
+                        "actor": actor.identifier,
+                        "healed": round(actor.hp - before, 2),
+                    }
+                )
+            elif kind == "spawn_black_hole":
+                building = self._nearest_building()
+                self.game.cast_black_hole(
+                    (building["pos"][0], 5.0, building["pos"][2])
+                )
+                effects.append({"type": kind, "target": building["id"]})
+            elif kind == "spawn_actor":
+                spawned = self._spawn_rule_actor(action["preset"], action.get("faction", "sukuna"))
+                effects.append(
+                    {
+                        "type": kind,
+                        "preset": action["preset"],
+                        "ok": spawned is not None,
+                    }
+                )
+            elif kind == "cast_skill":
+                skill = action["skill"]
+                if skill in DOMAIN_SKILLS:
+                    if skill == "unlimited_void":
+                        self._clear_domains()
+                        self._open_domain(self._duelist(shinjuku_duel.SUKUNA_PRESET), "malevolent_shrine")
+                        ok = self._open_domain(actor, skill, timing_edge=0.01) is not None
+                    else:
+                        ok = self._open_domain(actor, skill) is not None
+                else:
+                    ok = self._spawn_skill(actor, skill)
+                effects.append({"type": kind, "skill": skill, "ok": ok})
+            elif kind == "force_phase":
+                phase = int(action["phase"])
+                target = self._duelist(shinjuku_duel.SUKUNA_PRESET)
+                if target is not None:
+                    target.hp = min(
+                        target.hp,
+                        target.max_hp * (0.60 if phase == 3 else 0.34),
+                    )
+                self.game.battle_phase = phase
+                effects.append({"type": kind, "phase": phase})
+        self.game._set_message(compiled.summary, 4.0)
+        return {
+            "ok": True,
+            "rule": compiled.program,
+            "provider": compiled.provider,
+            "message": compiled.summary,
+            "effects": effects,
+        }
+
+    def _spawn_rule_actor(self, preset: str, faction: str):
+        if any(
+            actor.preset == preset
+            and actor.alive
+            and actor.roster_visible
+            and actor.faction == ("team_b" if faction == "sukuna" else "team_a")
+            for actor in self.game.roster.actors.values()
+        ):
+            return None
+        ax, az = self.game.world.shrine
+        spawn = world_runtime.basic_spawn(
+            preset,
+            anchor=(ax + 5.0, az + 5.0),
+            faction="team_b" if faction == "sukuna" else "team_a",
+        )
+        actor = self.game.roster._create_dynamic_actor(spawn)
+        if actor is None:
+            return None
+        self.game.roster._apply_spawn_stats(actor, spawn)
+        self.game.roster.actors[actor.identifier] = actor
+        return actor
+
+
+app = FastAPI(title="Anime Arena", docs_url=None, redoc_url=None)
+
+
+@app.get("/")
+async def index():
+    return FileResponse(WEB_DIR / "index.html")
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    bridge = ArenaBridge()
+    try:
+        previous = time.perf_counter()
+        while True:
+            now = time.perf_counter()
+            delay = max(0.0, 1.0 / 60.0 - (now - previous))
+            try:
+                command = await asyncio.wait_for(websocket.receive_json(), timeout=delay)
+            except asyncio.TimeoutError:
+                command = None
+            if command is not None:
+                try:
+                    response = bridge.apply_command(command)
+                    await websocket.send_json({"type": "ack", **response})
+                except (TypeError, ValueError) as exc:
+                    await websocket.send_json(
+                        {"type": "error", "message": str(exc)}
+                    )
+            current = time.perf_counter()
+            frame_dt = max(1.0 / 240.0, min(0.08, current - previous))
+            previous = current
+            bridge.advance(frame_dt)
+            await websocket.send_json(bridge.public_state())
+            await asyncio.sleep(max(0.0, 1.0 / 60.0 - (time.perf_counter() - current)))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        bridge.close()
+
+
+app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Serve the anime Three.js arena")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args(argv)
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

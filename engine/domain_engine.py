@@ -13,12 +13,15 @@ A scene- and franchise-agnostic rule system unifying diverse supernatural domain
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-
-import numpy as np
+from dataclasses import dataclass
 
 import scene_destruction
 import sound_fx
+
+
+VOID_CLASH_STUN_SECONDS = 1.2
+VOID_STUN_COOLDOWN_SECONDS = 12.0
+GOJO_DOMAIN_RCT_PER_SECOND = 30.0
 
 
 @dataclass(frozen=True)
@@ -175,6 +178,46 @@ class DomainManager:
         if game is not None and hasattr(game, "_set_message"):
             game._set_message(text)
 
+    def _apply_void_clash_stun(self, game, target) -> bool:
+        """Apply Unlimited Void's one-shot 1.2s clinch stun with a control cooldown."""
+        if target is None:
+            return False
+        now = float(getattr(game, "elapsed", 0.0))
+        immune_until = float(getattr(target, "_void_stun_immune_until", 0.0))
+        if now < immune_until:
+            return False
+        target.time_lock_remaining = max(
+            float(getattr(target, "time_lock_remaining", 0.0)),
+            VOID_CLASH_STUN_SECONDS,
+        )
+        target._void_stun_immune_until = now + VOID_STUN_COOLDOWN_SECONDS
+        return True
+
+    def _publish_visual_domain(self, game, owner, spec: DomainSpec):
+        if game is None or not hasattr(game, "active_domains"):
+            return
+        import skill_runtime
+
+        arena_c = getattr(getattr(game, "world", None), "shrine", owner.anchor)
+        center = (float(arena_c[0]), 0.0, float(arena_c[1]) - 10.0)
+        game.active_domains = [
+            domain
+            for domain in game.active_domains
+            if domain.kind != spec.domain_id
+        ]
+        game.active_domains.append(
+            skill_runtime.DomainExpansionField(
+                spec.domain_id,
+                center,
+                float(spec.duration),
+                float(spec.duration),
+                float(spec.radius),
+                1.35,
+                visual_only=True,
+                owner_id=owner.identifier,
+            )
+        )
+
     def can_expand(self, actor) -> bool:
         if not actor.alive:
             return False
@@ -214,12 +257,13 @@ class DomainManager:
             tier_diff = spec.tier - rival.spec.tier
             # Rule 1 (Ghost Domain / Ontological Tier Domination): >=2 tiers higher instantly swallows rival!
             if tier_diff >= 2:
-                self._collapse_domain(game, rival, f"层数压制！{spec.display_name}(Lv.{spec.tier}) 瞬间吞噬了 {rival.spec.display_name}(Lv.{rival.spec.tier})！")
+                self._collapse_domain(game, rival, f"层数压制！{spec.domain_id.upper().replace('_', ' ')}(Lv.{spec.tier}) 瞬间吞噬了 {rival.spec.display_name}(Lv.{rival.spec.tier})！")
                 self.active[owner.identifier] = inst
+                self._publish_visual_domain(game, owner, spec)
                 return inst
             if tier_diff <= -2:
                 owner.domain_burnout = spec.burnout_seconds
-                self._emit(game, f"展开失败！{spec.display_name}(Lv.{spec.tier}) 被 {rival.spec.display_name}(Lv.{rival.spec.tier}) 层数彻底压制！")
+                self._emit(game, f"展开失败！{spec.domain_id.upper().replace('_', ' ')}(Lv.{spec.tier}) 被 {rival.spec.display_name}(Lv.{rival.spec.tier}) 层数彻底压制！")
                 return None
 
             # Rule 2 (JJK / Peer-Tier Domain Clash): enter active tug-of-war!
@@ -238,17 +282,35 @@ class DomainManager:
                 domain_b_owner=rival.owner_id,
                 balance=init_bal,
             )
+            if (
+                spec.domain_id == "unlimited_void"
+                and rival.spec.domain_id == "malevolent_shrine"
+                and float(timing_edge) >= 0.01
+                and rival_actor is not None
+            ):
+                self._apply_void_clash_stun(game, rival_actor)
+            self._publish_visual_domain(game, owner, spec)
             sound_fx.play("domain")
-            self._emit(game, f"DOMAIN CLASH! {spec.display_name} VS {rival.spec.display_name} 领域对拼开始！")
+            self._emit(game, f"DOMAIN CLASH! {spec.domain_id.upper()} VS {rival.spec.domain_id.upper()}")
             return inst
 
         self.active[owner.identifier] = inst
+        self._publish_visual_domain(game, owner, spec)
         sound_fx.play("domain")
-        self._emit(game, f"领域展开 · {spec.display_name} ({spec.domain_type.upper()} Lv.{spec.tier})")
+        self._emit(game, f"领域展开 · {spec.domain_id.upper().replace('_', ' ')} ({spec.domain_type.upper()} Lv.{spec.tier})")
         return inst
 
     def _collapse_domain(self, game, dom: ActiveDomainInstance, reason: str):
         self.active.pop(dom.owner_id, None)
+        if game is not None and hasattr(game, "active_domains"):
+            game.active_domains = [
+                visual
+                for visual in game.active_domains
+                if not (
+                    visual.kind == dom.spec.domain_id
+                    and getattr(visual, "owner_id", "") == dom.owner_id
+                )
+            ]
         if game is not None and hasattr(game, "roster"):
             owner = game.roster.actors.get(dom.owner_id)
             if owner is not None:
@@ -278,7 +340,7 @@ class DomainManager:
             elif owner_id == self.clash.domain_b_owner:
                 self.clash.balance += shift
         if dom.barrier_hp <= 0.0:
-            self._collapse_domain(game, dom, f"{dom.spec.display_name} 因施法者重伤而崩解！(术式熔断)")
+            self._collapse_domain(game, dom, f"{dom.spec.domain_id.upper().replace('_', ' ')} 因施法者重伤而崩解！(术式熔断)")
 
     def update(self, game, dt: float):
         """Step domain burnout timers, active clashes, sure-hit effects, and Shrine Dust-Fuel -> Fuga."""
@@ -290,6 +352,7 @@ class DomainManager:
         actors = list(game.roster.actors.values()) if (game is not None and hasattr(game, "roster")) else []
         by_id = {a.identifier: a for a in actors}
         for a in actors:
+            a._domain_rct_active = False
             bo = float(getattr(a, "domain_burnout", 0.0))
             if bo > 0.0:
                 a.domain_burnout = max(0.0, bo - dt)
@@ -301,9 +364,9 @@ class DomainManager:
             decay = 1.25 if dom.spec.domain_type == "reality_marble" else 1.0
             dom.remaining -= dt * decay
             if owner is None or not owner.alive:
-                self._collapse_domain(game, dom, f"{dom.spec.display_name} 随施法者倒下而消散。")
+                self._collapse_domain(game, dom, f"{dom.spec.domain_id.upper().replace('_', ' ')} 随施法者倒下而消散。")
             elif dom.remaining <= 0.0:
-                self._collapse_domain(game, dom, f"{dom.spec.display_name} 持续时间结束。")
+                self._collapse_domain(game, dom, f"{dom.spec.domain_id.upper().replace('_', ' ')} 持续时间结束。")
 
         # 3) Judge active Domain Clash (Tug-of-War + Open vs Closed Barrier Exterior Shatter!)
         if self.clash is not None:
@@ -360,7 +423,13 @@ class DomainManager:
                     continue
                 dmg = dom.spec.sure_hit_dps * 0.65
                 if dom.spec.sure_hit_effect == "info_overload":
-                    target.time_lock_remaining = max(getattr(target, "time_lock_remaining", 0.0), 0.55)
+                    # Unlimited Void's damage/rule pressure is authoritative here. Hard control
+                    # is granted only once by the explicit 0.01s clash winner above.
+                    target.vector_mode = "domain_void"
+                    target.vector_control_remaining = max(
+                        float(getattr(target, "vector_control_remaining", 0.0)),
+                        0.18,
+                    )
                 elif dom.spec.sure_hit_effect == "ghost_suppression":
                     target.speed = max(0.55, target.speed * 0.96)
                 if hasattr(target, "apply_damage"):
@@ -391,7 +460,19 @@ class DomainManager:
                         else:
                             target.hp = max(0.0, target.hp - burst)
                 sound_fx.play("fuga")
-                self._emit(game, f"灶·开 (THERMOBARIC FUGA)！{dom.spec.display_name} 引爆漫天建筑粉尘产生温压核爆！")
+                self._emit(game, f"灶·开 (THERMOBARIC FUGA)！{dom.spec.domain_id.upper().replace('_', ' ')} 引爆漫天建筑粉尘产生温压核爆！")
+
+        # Gojo's max-output reverse cursed technique belongs to the authoritative
+        # domain duel rules, not the legacy ASCII field ticker.
+        if self.active:
+            for actor in actors:
+                if actor.preset != "gojo_satoru" or not actor.alive:
+                    continue
+                actor._domain_rct_active = True
+                actor.hp = min(
+                    actor.max_hp,
+                    actor.hp + GOJO_DOMAIN_RCT_PER_SECOND * dt,
+                )
 
     def hud_status(self) -> str:
         """Concise status string for WorldGame HUD."""
@@ -400,9 +481,9 @@ class DomainManager:
             db = self.active.get(self.clash.domain_b_owner)
             if da and db:
                 pct = int((self.clash.balance + 1.0) * 50.0)
-                return f"DOMAIN CLASH [{da.spec.display_name} {pct}% | {100 - pct}% {db.spec.display_name}]"
+                return f"DOMAIN CLASH [{da.spec.domain_id.upper().replace('_', ' ')} {pct}% | {100 - pct}% {db.spec.domain_id.upper().replace('_', ' ')}]"
         if self.active:
             dom = next(iter(self.active.values()))
             fuel = f" FUEL:{min(100, int(dom.dust_fuel))}%" if dom.spec.sure_hit_effect == "endless_slash" else ""
-            return f"DOMAIN ACTIVE: {dom.spec.display_name} (Lv.{dom.spec.tier} {dom.remaining:.1f}s{fuel})"
+            return f"DOMAIN ACTIVE: {dom.spec.domain_id.upper().replace('_', ' ')} (Lv.{dom.spec.tier} {dom.remaining:.1f}s{fuel})"
         return ""
