@@ -239,6 +239,88 @@ _SKILL_DESTRUCT_MODE = {
 }
 
 
+BOSS_PRESETS = frozenset({
+    "colossus", "mahoraga", "sukuna_vessel", "mirror_phantom", "abyss_seraph", "merlin_archmage",
+})
+
+
+def apply_boss_damage_and_counterplay(game, actor, skill_id, skill_group, raw_damage, *, force_pressure=0.0, ignore_armor=False, hit_parts=(), is_domain=False):
+    """Apply skill interaction with boss burst-cap & ACTIVE counterplay so bosses fight back!"""
+    inter = actor.resolve_skill_interaction(
+        skill_id, skill_group, raw_damage,
+        force_pressure=force_pressure, ignore_armor=ignore_armor, hit_parts=hit_parts, is_domain=is_domain,
+    )
+    eff = inter["effective_damage"]
+    if actor.preset in BOSS_PRESETS and eff > 0.0:
+        # Prevent trivial one-shots: cap single hit to 18% max HP (32% when staggered)
+        cap_ratio = 0.32 if actor.stagger_remaining > 0.0 else 0.18
+        eff = min(eff, actor.max_hp * cap_ratio)
+        if actor.stagger_remaining <= 0.0 and not is_domain and not ignore_armor:
+            eff *= 0.8
+        inter["effective_damage"] = eff
+
+    if eff > 0.0:
+        actor.apply_hp_damage(eff)
+
+    # --- Active Boss Counter-Mechanics & Player Punishment ---
+    ev = set(inter["events"])
+    can_hit_player = (game.invulnerable_remaining <= 0.0 and game.player_infinity_remaining <= 0.0)
+
+    def _punish_player(dmg, msg, kb=6.0):
+        if can_hit_player:
+            game.player_hp = max(0.0, game.player_hp - float(dmg))
+            game.invulnerable_remaining = 0.55
+        dx = game.player_x - actor.anchor[0]
+        dz = game.player_z - actor.anchor[1]
+        d = max(0.1, math.hypot(dx, dz))
+        game.knockback_x += (dx / d) * kb
+        game.knockback_z += (dz / d) * kb
+        game._set_message(msg)
+
+    # 1) Mahoraga: 4th wheel turn triggers Extermination Blade counter-slash + permanent speed boost
+    if actor.preset == "mahoraga":
+        if any(e.startswith("mahoraga-adapted:") or e.startswith("mahoraga-immune:") for e in ev):
+            actor.speed = min(2.4, actor.speed + 0.12)
+            _punish_player(22.0, f"MAHORAGA ADAPTED ({skill_id})! Counter-slash hits you!", kb=9.0)
+            game.vector_fields.append(VectorImpulseField("reversal_red", "reversal_red", actor.center(), remaining=0.6, duration=0.6, radius=9.0, strength=1.2))
+        elif any(e.startswith("mahoraga-wheel:") for e in ev):
+            game._set_message(f"Mahoraga Wheel turns: {next(e for e in ev if e.startswith('mahoraga-wheel:'))}")
+
+    # 2) Abyss Seraph: Absorbing >= 180 magic triggers Astral Overcharge Nova!
+    elif actor.preset == "abyss_seraph" and "magic-absorbed" in ev:
+        if actor.magic_absorbed_total >= 180.0:
+            actor.magic_absorbed_total = 0.0
+            _punish_player(28.0, "ABYSS SERAPH OVERCHARGED! Absorbed magic detonates back!", kb=11.0)
+            game.vector_fields.append(VectorImpulseField("arcane_impact", "arcane_impact", actor.center(), remaining=0.8, duration=0.8, radius=13.0, strength=1.4))
+        else:
+            game._set_message(f"Abyss Seraph ABSORBED magic! Shatter halo first ({actor.magic_absorbed_total:.0f}/180).")
+
+    # 3) Mirror Phantom: Refracted magic reflects 30% damage straight back at the player!
+    elif actor.preset == "mirror_phantom" and "mirror-refracted" in ev:
+        reflected = max(8.0, raw_damage * 0.30)
+        _punish_player(reflected, f"MIRROR PRISM REFLECTED your magic (-{reflected:.0f} HP)! Use Gravity/Force!", kb=7.0)
+
+    # 4) Colossus: Heavy armor deflects normal slash with shockwave knockback
+    elif actor.preset == "colossus" and "heavy-armor-resisted-slash" in ev:
+        _punish_player(10.0, "Colossus HEAVY ARMOR deflected slash! Break armor with Gravity/Force!", kb=8.5)
+
+    # 5) Sukuna Vessel: Below 70% HP counter-casts hostile Dismantle/Shrine unless Domain-Clashed!
+    elif actor.preset == "sukuna_vessel":
+        if "domain-clash" in ev:
+            game._set_message("DOMAIN CLASH! Sukuna's Shrine shattered & staggered!")
+        elif actor.hp <= actor.max_hp * 0.75 and not actor.domain_clashed and actor.stagger_remaining <= 0.0:
+            _punish_player(20.0, "SUKUNA COUNTER-DISMANTLE! Open a Domain Expansion to clash!", kb=8.0)
+            game.vector_fields.append(VectorImpulseField("malevolent_shrine", "dismantle", (game.player_x, game.player_y + 1.2, game.player_z), remaining=0.7, duration=0.7, radius=8.0, strength=1.2))
+
+    # 6) Visible feedback on limb severing / armor break
+    if inter["severed_parts"]:
+        game._set_message(f"LIMB SEVERED: {', '.join(inter['severed_parts'])}!")
+    elif inter["armor_broken"]:
+        game._set_message(f"ARMOR SHATTERED: {', '.join(inter['armor_broken'])}!")
+
+    return inter
+
+
 def cast_vector_field(game, kind, skill_id, *, center=None, radius=13.0, duration=1.4, power_multiplier=1.0, homing=False):
     if game.mode in ("won", "dead"):
         return
@@ -264,9 +346,10 @@ def cast_vector_field(game, kind, skill_id, *, center=None, radius=13.0, duratio
     for actor in game.roster.actors.values():
         if not actor.roster_visible or not actor.alive or math.hypot(actor.anchor[0] - fx.center[0], actor.anchor[1] - fx.center[2]) > fx.radius:
             continue
-        inter = actor.resolve_skill_interaction(skill_id, grp, spec.hp_damage * fx.power_multiplier, force_pressure=fp, ignore_armor=ign)
-        if inter["effective_damage"] > 0.0:
-            actor.apply_hp_damage(inter["effective_damage"])
+        inter = apply_boss_damage_and_counterplay(
+            game, actor, skill_id, grp, spec.hp_damage * fx.power_multiplier,
+            force_pressure=fp, ignore_armor=ign,
+        )
         if inter["absorbed"] <= 0.0:
             if spec.poise_damage > 0.0:
                 actor.apply_poise_damage(spec.poise_damage * fx.power_multiplier)
@@ -295,8 +378,8 @@ def tick_domain(game, dom, *, initial=False):
     for actor in game.roster.actors.values():
         if not actor.roster_visible or not actor.alive or math.hypot(actor.anchor[0] - dom.center[0], actor.anchor[1] - dom.center[2]) > dom.radius:
             continue
-        inter = actor.resolve_skill_interaction(
-            dom.kind, "domain_expansion",
+        inter = apply_boss_damage_and_counterplay(
+            game, actor, dom.kind, "domain_expansion",
             spec.hp_damage * dom.power_multiplier if dom.kind == "malevolent_shrine" else 0.0,
             force_pressure=45.0 if initial else 10.0,
             ignore_armor=(dom.kind == "malevolent_shrine"), is_domain=True,
@@ -304,8 +387,6 @@ def tick_domain(game, dom, *, initial=False):
         if dom.kind == "unlimited_void":
             actor.time_lock_remaining, actor.freeze_remaining, actor.vector_mode = max(actor.time_lock_remaining, 2.2), max(actor.freeze_remaining, 2.5), "domain_void"
         elif dom.kind == "malevolent_shrine":
-            if inter["effective_damage"] > 0.0:
-                actor.apply_hp_damage(inter["effective_damage"])
             actor.apply_poise_damage(spec.poise_damage * dom.power_multiplier)
             actor.vector_mode = "domain_shrine"
         else:
@@ -411,17 +492,246 @@ def execute_composite(game, composite, pointer_distance, gesture, camera_snapsho
         game.cast_golden_chain()
 
 
+def _put_line(game, p0, p1, steps, char, color):
+    n = max(2, int(steps))
+    for i in range(n):
+        t = i / (n - 1)
+        game._put_world(
+            (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t, p0[2] + (p1[2] - p0[2]) * t),
+            char, color,
+        )
+
+
+def _draw_vector_field_vfx(game, fx):
+    cx, cy, cz = fx.center
+    t = game.elapsed
+    prog = 1.0 - (fx.remaining / max(fx.duration, 1e-3))
+    res = game.grid._resolve_color
+    sid = fx.skill_id
+
+    if sid == "lapse_blue":
+        # 3 inward-collapsing logarithmic spiral arms + white-blue singularity core
+        c_core, c_mid, c_out = res("#ffffff"), res("#5ce1ff"), res("#1b6cff")
+        for arm in range(3):
+            base_a = math.tau * arm / 3.0 - t * 6.5
+            for s in range(18):
+                frac = s / 17.0
+                r = max(0.3, fx.radius * (1.0 - frac) * (1.0 - 0.35 * prog))
+                a = base_a + frac * 4.2
+                ch = "@" if frac > 0.8 else ("o" if frac > 0.4 else "~")
+                col = c_core if frac > 0.8 else (c_mid if frac > 0.4 else c_out)
+                game._put_world((cx + r * math.cos(a), cy + (1.0 - frac) * 1.4 * math.sin(a * 2), cz + r * math.sin(a)), ch, col)
+        game._put_world((cx, cy, cz), "@", c_core)
+
+    elif sid == "reversal_red":
+        # Blazing white-crimson core + 12 high-speed radial shock rays + expanding red pressure shell
+        c_hot, c_red, c_dark = res("#ffffff"), res("#ff3b3b"), res("#a3001b")
+        rr = max(1.0, fx.radius * (0.2 + 0.95 * prog))
+        for k in range(12):
+            a = math.tau * k / 12.0 + prog * 0.4
+            elev = 0.35 * math.sin(k * 1.7)
+            p_in = (cx + rr * 0.25 * math.cos(a), cy + rr * 0.2 * elev, cz + rr * 0.25 * math.sin(a))
+            p_out = (cx + rr * math.cos(a), cy + rr * elev, cz + rr * math.sin(a))
+            _put_line(game, p_in, p_out, 5, "=" if k % 2 == 0 else "-", c_hot if prog < 0.35 else c_red)
+        for i in range(28):
+            a = math.tau * i / 28.0
+            game._put_world((cx + rr * math.cos(a), cy + 0.5 * math.sin(a * 3), cz + rr * math.sin(a)), "#" if i % 4 == 0 else "*", c_dark)
+
+    elif sid == "hollow_purple":
+        # Blue & Red twin helix merging into a giant violet-white imaginary mass beam!
+        c_core, c_purp, c_blue, c_red = res("#ffffff"), res("#d966ff"), res("#4db8ff"), res("#ff4d6d")
+        dx, dy, dz = fx.direction
+        # Orthogonal basis around beam direction
+        rx, rz = -dz, dx
+        rl = max(1e-4, math.hypot(rx, rz))
+        rx, rz = rx / rl, rz / rl
+        for step in range(24):
+            dist = (step - 4) * (fx.radius * 0.14)
+            bx, by, bz = cx + dx * dist, cy + dy * dist, cz + dz * dist
+            game._put_world((bx, by, bz), "@" if step % 2 == 0 else "*", c_core)
+            a = step * 0.75 - t * 10.0
+            rad = 1.8 + 0.6 * math.sin(step * 0.5)
+            # Twin Blue & Red outer spirals + Purple vortex ring
+            game._put_world((bx + rx * rad * math.cos(a), by + rad * math.sin(a), bz + rz * rad * math.cos(a)), "o", c_blue)
+            game._put_world((bx - rx * rad * math.cos(a), by - rad * math.sin(a), bz - rz * rad * math.cos(a)), "o", c_red)
+            if step % 3 == 0:
+                for k in range(8):
+                    ka = math.tau * k / 8.0 + t * 8.0
+                    game._put_world((bx + rx * (rad * 1.45) * math.cos(ka), by + (rad * 1.45) * math.sin(ka), bz + rz * (rad * 1.45) * math.cos(ka)), "#", c_purp)
+
+    elif sid == "limitless_infinity":
+        # Crystalline geodesic spatial barrier around player
+        c_ice, c_hi = res("#78e8ff"), res("#e8fbff")
+        r = fx.radius * 0.65
+        for lat in (-0.6, 0.0, 0.6):
+            ring_r = r * math.cos(lat)
+            yy = cy + r * math.sin(lat)
+            for i in range(18):
+                a = math.tau * i / 18.0 + t * (0.8 if lat == 0 else -0.6)
+                game._put_world((cx + ring_r * math.cos(a), yy, cz + ring_r * math.sin(a)), "◇" if i % 3 == 0 else "·", c_hi if i % 3 == 0 else c_ice)
+
+    elif sid == "fuga_flame":
+        # Rising twin-helix fire pillar + fiery arrow shaft & drifting embers
+        c_hot, c_org, c_red = res("#fff3b0"), res("#ff8c2b"), res("#e63946")
+        for s in range(28):
+            frac = s / 27.0
+            yy = cy - 1.0 + frac * 14.0
+            rad = max(0.5, (1.2 + frac * 3.8) * (1.0 - 0.3 * prog))
+            a1 = frac * 9.0 - t * 8.0
+            a2 = a1 + math.pi
+            col = c_hot if frac < 0.3 else (c_org if frac < 0.7 else c_red)
+            game._put_world((cx + rad * math.cos(a1), yy, cz + rad * math.sin(a1)), "^" if s % 2 == 0 else "~", col)
+            game._put_world((cx + rad * math.cos(a2), yy, cz + rad * math.sin(a2)), "A" if s % 3 == 0 else "*", col)
+
+    elif sid == "gravity_crush":
+        # 3 heavy descending pressure rings + downward gravity arrows
+        c_hi, c_deep = res("#d0a2ff"), res("#7b2cbf")
+        for tier in range(3):
+            drop_y = cy + max(0.2, (10.0 - tier * 2.8) * (1.0 - prog))
+            rr = fx.radius * (0.45 + tier * 0.22)
+            for i in range(20):
+                a = math.tau * i / 20.0
+                game._put_world((cx + rr * math.cos(a), drop_y, cz + rr * math.sin(a)), "v" if i % 3 == 0 else "=", c_hi if tier == 0 else c_deep)
+
+    elif sid == "vortex_lift":
+        # Classic inverted-cone 3D tornado funnel
+        c_top, c_mid = res("#c8fff4"), res("#48bfe3")
+        for s in range(36):
+            frac = s / 35.0
+            yy = cy - 0.8 + frac * 13.0
+            rr = 0.8 + (frac ** 1.4) * (fx.radius * 0.55)
+            a = frac * 16.0 + t * 9.0
+            game._put_world((cx + rr * math.cos(a), yy, cz + rr * math.sin(a)), "~" if s % 2 == 0 else "/", c_top if frac > 0.6 else c_mid)
+
+    elif sid == "frost_nova":
+        # 6-point symmetrical ice crystal snowflake rays + frost spikes
+        c_w, c_ice = res("#ffffff"), res("#90e0ef")
+        rr = max(1.2, fx.radius * (0.25 + 0.75 * prog))
+        for arm in range(6):
+            a = math.tau * arm / 6.0
+            p_end = (cx + rr * math.cos(a), cy + 0.4, cz + rr * math.sin(a))
+            _put_line(game, (cx, cy + 0.4, cz), p_end, 7, "*" if arm % 2 == 0 else "+", c_w if prog < 0.4 else c_ice)
+            game._put_world((p_end[0], cy + 1.6, p_end[2]), "^", c_w)
+
+    elif sid == "lightning_chain":
+        # Jagged zig-zag lightning bolts striking outward
+        c_w, c_yel = res("#ffffff"), res("#ffe600")
+        for bolt in range(5):
+            a = math.tau * bolt / 5.0 + int(t * 14) * 0.5
+            px, py, pz = cx, cy + 5.5, cz
+            for seg in range(7):
+                frac = (seg + 1) / 7.0
+                jit = (0.9 if seg % 2 == 0 else -0.9)
+                nx = cx + fx.radius * 0.75 * frac * math.cos(a) + jit * math.sin(a)
+                ny = cy + 5.5 * (1.0 - frac) + 0.4 * jit
+                nz = cz + fx.radius * 0.75 * frac * math.sin(a) - jit * math.cos(a)
+                _put_line(game, (px, py, pz), (nx, ny, nz), 3, "Z" if seg % 2 == 0 else "/", c_w if seg < 3 else c_yel)
+                px, py, pz = nx, ny, nz
+
+    elif sid == "starfall_meteor":
+        # Flaming meteor descending diagonally from sky + molten crater ring
+        c_w, c_org, c_red = res("#fff1a8"), res("#ff6d00"), res("#d00000")
+        m_h = max(0.5, 16.0 * (1.0 - min(1.0, prog * 1.4)))
+        mx, my, mz = cx - m_h * 0.45, cy + m_h, cz - m_h * 0.3
+        _put_line(game, (mx - 3.5, my + 7.5, mz - 2.4), (mx, my, mz), 10, "~", c_org)
+        for ox, oy in ((0, 0), (0.7, 0), (-0.7, 0), (0, 0.7), (0, -0.7)):
+            game._put_world((mx + ox, my + oy, mz), "@", c_w)
+        if prog > 0.55:
+            cr = fx.radius * (prog - 0.5) * 1.8
+            for i in range(24):
+                a = math.tau * i / 24.0
+                game._put_world((cx + cr * math.cos(a), cy + 0.3, cz + cr * math.sin(a)), "^" if i % 3 == 0 else "*", c_red)
+
+    elif sid == "arcane_impact":
+        # Hexagram arcane star + twin cyan-white shockwave rings
+        c_w, c_cy = res("#e8ffff"), res("#00f5d4")
+        rr = max(1.2, fx.radius * (0.25 + 0.75 * prog))
+        for tri in (0.0, math.pi / 3.0):
+            pts = [(cx + rr * 0.65 * math.cos(tri + math.tau * k / 3.0), cy + 0.5, cz + rr * 0.65 * math.sin(tri + math.tau * k / 3.0)) for k in range(3)]
+            for k in range(3):
+                _put_line(game, pts[k], pts[(k + 1) % 3], 6, "=", c_cy)
+        for i in range(24):
+            a = math.tau * i / 24.0
+            game._put_world((cx + rr * math.cos(a), cy + 0.4, cz + rr * math.sin(a)), "<>"[i % 2], c_w)
+
+    elif sid == "time_rewind":
+        # Floating 3D counter-clockwise clock face (12 ticks + spinning hands!)
+        c_cy, c_gold = res("#7ef9ff"), res("#ffe066")
+        r = min(fx.radius * 0.45, 7.5)
+        for i in range(24):
+            a = math.tau * i / 24.0 - t * 3.0
+            game._put_world((cx + r * math.cos(a), cy + 3.2, cz + r * math.sin(a)), "O" if i % 2 == 0 else "·", c_gold if i % 2 == 0 else c_cy)
+        # Reversing minute & hour hands
+        a_min, a_hr = -t * 7.0, -t * 2.2
+        _put_line(game, (cx, cy + 3.2, cz), (cx + r * 0.85 * math.cos(a_min), cy + 3.2, cz + r * 0.85 * math.sin(a_min)), 6, "<", c_cy)
+        _put_line(game, (cx, cy + 3.2, cz), (cx + r * 0.52 * math.cos(a_hr), cy + 3.2, cz + r * 0.52 * math.sin(a_hr)), 4, "-", c_gold)
+
+    elif sid == "restore_heal":
+        # Rising emerald-gold life motes + glowing ground cross
+        c_w, c_grn, c_gold = res("#ffffff"), res("#52ffb8"), res("#ffe88a")
+        for i in range(28):
+            a = math.tau * i / 28.0 + t * 2.2
+            h = ((i * 0.45 + t * 4.5) % 7.0)
+            rr = 2.0 + (i % 5) * 1.4
+            game._put_world((cx + rr * math.cos(a), cy + h, cz + rr * math.sin(a)), "+" if i % 2 == 0 else "*", c_grn if i % 3 else c_w)
+        _put_line(game, (cx - 4.0, cy + 0.4, cz), (cx + 4.0, cy + 0.4, cz), 7, "+", c_gold)
+        _put_line(game, (cx, cy + 0.4, cz - 4.0), (cx, cy + 0.4, cz + 4.0), 7, "+", c_gold)
+
+    else:
+        # Clean fallback for custom JSON mod skills (dual-ring pulse with skill's own sigil & accent)
+        col = res(skill_composition.COMPONENT_ACCENTS.get(sid, "#75e8ff"))
+        hi = res("#ffffff")
+        rr = max(1.0, fx.radius * (0.25 + 0.75 * prog))
+        gl = skill_composition.COMPONENT_SIGILS.get(sid, "*")[0]
+        for i in range(24):
+            a = math.tau * i / 24.0 + t * 3.0
+            game._put_world((cx + rr * math.cos(a), cy + 0.7 * math.sin(a * 2), cz + rr * math.sin(a)), gl, hi if i % 4 == 0 else col)
+
+
+def _draw_domain_vfx(game, dom):
+    cx, cy, cz = dom.center
+    t = game.elapsed
+    res = game.grid._resolve_color
+
+    if dom.kind == "unlimited_void":
+        # Event-horizon white singularity ring + overhead starry cosmic dome + info rays
+        c_w, c_cy, c_vio = res("#ffffff"), res("#70d6ff"), res("#b892ff")
+        for i in range(36):
+            a = math.tau * i / 36.0 + t * 0.9
+            game._put_world((cx + 5.5 * math.cos(a), cy + 9.5, cz + 5.5 * math.sin(a)), "◎" if i % 4 == 0 else "=", c_w)
+        for i in range(44):
+            a = math.tau * i / 44.0 + t * 0.4
+            r = dom.radius * (0.45 + 0.55 * ((i * 7) % 10) / 10.0)
+            y = cy + 6.0 + 7.5 * abs(math.sin(i * 1.3 + t * 0.6))
+            game._put_world((cx + r * math.cos(a), y, cz + r * math.sin(a)), "*" if i % 3 == 0 else ".", c_cy if i % 2 == 0 else c_vio)
+
+    elif dom.kind == "malevolent_shrine":
+        # Crimson shrine pillars + chaotic flashing 3D slash storm everywhere inside domain!
+        c_w, c_red, c_dark = res("#ffffff"), res("#ff2a3c"), res("#8f0d1a")
+        for p in range(4):
+            a = math.tau * p / 4.0 + math.pi * 0.25
+            px, pz = cx + 6.5 * math.cos(a), cz + 6.5 * math.sin(a)
+            _put_line(game, (px, cy, pz), (px, cy + 9.0, pz), 7, "|", c_dark)
+        _put_line(game, (cx - 7.5, cy + 9.0, cz), (cx + 7.5, cy + 9.0, cz), 11, "=", c_red)
+        phase = int(t * 12.0)
+        for s in range(14):
+            seed = (s * 37 + phase * 13) % 97
+            a = math.tau * seed / 97.0
+            r = dom.radius * (0.2 + 0.75 * ((seed * 11) % 10) / 10.0)
+            sx, sy, sz = cx + r * math.cos(a), cy + 1.5 + (seed % 7) * 1.1, cz + r * math.sin(a)
+            _put_line(game, (sx - 1.4, sy - 0.9, sz), (sx + 1.4, sy + 0.9, sz), 4, "/" if s % 2 == 0 else "\\", c_w if s % 3 == 0 else c_red)
+
+    else:
+        # Arcane Domain: glowing emerald-gold hexagon + 6 rising rune pillars
+        c_grn, c_gold = res("#8affc1"), res("#ffe066")
+        verts = [(cx + dom.radius * 0.8 * math.cos(math.tau * k / 6.0 + t * 0.3), cy + 0.6, cz + dom.radius * 0.8 * math.sin(math.tau * k / 6.0 + t * 0.3)) for k in range(6)]
+        for k in range(6):
+            _put_line(game, verts[k], verts[(k + 1) % 6], 8, "=", c_grn)
+            _put_line(game, verts[k], (verts[k][0], cy + 8.0, verts[k][2]), 6, "|", c_gold)
+
+
 def draw_fields_and_domains(game):
     for fx in game.vector_fields:
-        col = game.grid._resolve_color(skill_composition.COMPONENT_ACCENTS.get(fx.skill_id, "#75e8ff"))
-        rr = max(1.0, fx.radius * (0.25 + 0.75 * (1.0 - fx.remaining / max(fx.duration, 1e-3))))
-        gl = skill_composition.COMPONENT_SIGILS.get(fx.skill_id, "*")[0]
-        for i in range(32):
-            a = math.tau * i / 32.0 + game.elapsed * 3.0
-            game._put_world((fx.center[0] + rr * math.cos(a), fx.center[1] + 0.8 * math.sin(a * 2), fx.center[2] + rr * math.sin(a)), gl, col)
+        _draw_vector_field_vfx(game, fx)
     for dom in game.active_domains:
-        col = game.grid._resolve_color(skill_composition.COMPONENT_ACCENTS.get(dom.kind, "#70d6ff"))
-        ch = "*" if dom.kind == "unlimited_void" else ("/" if dom.kind == "malevolent_shrine" else "+")
-        for i in range(48):
-            a = math.tau * i / 48.0 + game.elapsed * 1.4
-            game._put_world((dom.center[0] + dom.radius * math.cos(a), dom.center[1] + 1.8 + 1.2 * math.sin(a * 3 + game.elapsed), dom.center[2] + dom.radius * math.sin(a)), ch, col)
+        _draw_domain_vfx(game, dom)
