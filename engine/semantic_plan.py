@@ -9,6 +9,7 @@ from pathlib import Path
 import glyph_vectors as gv
 import representative_models
 import semantic_composition
+import visual_director
 
 
 PLAN_FORMAT = "semantic-model-plan/1"
@@ -86,9 +87,15 @@ def plan_schema():
             "describe entity identity and category",
             "declare bones and parent joints",
             "choose geometric and material primitives",
+            "use part names recognized by the shared visual material contract",
             "let semantic_composition infer sockets and safe actions",
             "query individual glyphs only when explanation is needed",
         ],
+        "visual_contract": {
+            "required": "every primitive.part must resolve to a known visual class",
+            "audit": "visual_director.audit_materials(parts, context)",
+            "safe_fallback": "unknown parts are rejected before compilation",
+        },
     }
 
 
@@ -131,6 +138,23 @@ def validate_plan(plan):
             raise ValueError(f"未知几何原语: {kind}")
         for key in PRIMITIVES[kind]["required"]:
             _require(operation, key)
+    context = " ".join(
+        str(entity.get(key, ""))
+        for key in ("kind", "material", "name", "description")
+    )
+    unknown = sorted({
+        operation["part"]
+        for operation in operations
+        if visual_director.classify_material(operation["part"], context)
+        == "unknown"
+    })
+    if unknown:
+        raise ValueError(
+            "unknown visual material parts: "
+            + ", ".join(unknown)
+            + "; use semantic names such as stone-floor, creature-arm, "
+            "magic-effect or tower-window"
+        )
     return plan
 
 

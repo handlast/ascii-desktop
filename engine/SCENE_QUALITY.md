@@ -34,6 +34,11 @@ Chinese semantic names are recognized too, including `森林树冠`, `石质地�
 accent rules have run, remaining character parts safely inherit creature
 material instead of falling back to unknown.
 
+`semantic_plan.validate_plan()` applies the same context rules before model
+compilation and rejects any primitive whose `part` remains unknown. The error
+lists the offending part names and semantic naming examples, so an agent cannot
+silently publish a flat material fallback through the declarative model path.
+
 ## 2. Inherit shared visual rules
 
 `visual_director.material_profile()` supplies:
