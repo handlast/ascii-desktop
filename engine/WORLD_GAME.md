@@ -21,11 +21,14 @@ and the retained debris chunks, preserves terrain/water and character cells,
 and restores every touched cell on reset. Black holes uproot nearby authored
 props; spatial slash retains its more precise planar-cut path.
 
-The Numba raster path remains the default. At the current 254×70 cell surface,
-GPU readback costs more than its raster work; `--backend gpu` exists for
-correctness/parity work and larger future swap-chain presentation, not as a
-100× production claim. A GPU-only environment selects it automatically instead
-of dropping into the slower scalar CPU path.
+The Numba raster path remains the default at the current 25k-glyph scene. In
+`auto` mode a scene that grows to at least 50,000 source glyphs lazily promotes
+the same mutable coverage arrays to OpenGL instead of rebuilding or replacing
+the rasterizer. If context creation fails, the existing Numba path completes the
+frame and records `raster-fallback`. A GPU-only environment selects OpenGL
+immediately instead of dropping into the slower scalar CPU path. GPU readback
+still exists for the Windows character surface and is not presented as a 100×
+production claim.
 
 The colossus is 2,500-3,000 glyphs, stands 16-18 world units tall, has three
 permanently fracturable armor regions, a core exposed in phase two, 750 HP and
@@ -168,4 +171,10 @@ Performance:
 
 ```powershell
 python engine/world_game.py --benchmark-frames 120
+python engine/benchmark_backends.py --backend cpu --scope full --frames 30
+python engine/benchmark_backends.py --backend gpu --scope full --frames 30
 ```
+
+The second and third commands must run in the same environment with both Numba
+and `moderngl` installed. They report matched whole-frame medians and P95 at the
+default source counts.

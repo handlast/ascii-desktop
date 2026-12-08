@@ -38,8 +38,9 @@ documented in [engine/WORLD_GAME.md](engine/WORLD_GAME.md).
 The live window runs uncapped by default. Use `--fps-limit 60` when a fixed cadence
 is preferable for power or temperature. `--backend gpu` selects the optional
 OpenGL coverage rasterizer after installing `requirements-gpu.txt`; automatic
-startup keeps the faster Numba raster path when available and falls back to GPU
-when Numba is unavailable.
+startup keeps the faster Numba raster path for the current scene and promotes
+large scenes of at least 50,000 source glyphs to OpenGL. GPU-only installations
+select OpenGL immediately.
 
 ## Run the hackathon demo
 

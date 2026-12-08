@@ -101,6 +101,10 @@ default import path.
   through the same entity-context classifier before compilation; all example
   agent plans pass, while unknown parts fail with actionable naming guidance.
 - Added P95 timing to both the offscreen benchmark and hidden-window report.
+- Added a measured adaptive backend crossover. `auto` keeps the Numba path for
+  the current 25k-glyph world and lazily enables OpenGL when a scene reaches
+  50,000 source glyphs, reusing the existing mutable coverage arrays and falling
+  back to Numba if context creation or rendering fails.
 
 ## Cleanup accounting
 
@@ -141,6 +145,26 @@ The raster core is slower because this pass adds gradient lighting, bloom,
 postprocess and the revised material passes. The complete frame is still faster
 because the surrounding presentation path no longer pays the unfused hot-path
 cost.
+
+The adaptive threshold was measured in one environment containing the same
+Numba and OpenGL versions, with identical synthetic scenes, camera and `254x70`
+canvas. Values are medians of three independent 30-frame runs:
+
+| Source glyphs | Numba median / P95 | OpenGL median / P95 | Median change |
+|---:|---:|---:|---:|
+| 25,705 | 3.378 / 3.879 ms | 3.917 / 5.040 ms | OpenGL 16% slower |
+| 35,000 | 3.973 / 4.879 ms | 3.649 / 4.492 ms | OpenGL 8% faster |
+| 45,000 | 4.491 / 5.185 ms | 3.502 / 4.772 ms | OpenGL 22% faster |
+| 50,000 | 4.693 / 5.745 ms | 3.620 / 4.710 ms | OpenGL 23% faster |
+| 100,000 | 7.342 / 8.207 ms | 5.341 / 6.646 ms | OpenGL 27% faster |
+| 250,000 | 15.231 / 16.462 ms | 9.495 / 11.622 ms | OpenGL 38% faster |
+| 500,000 | 28.186 / 29.855 ms | 15.773 / 17.483 ms | OpenGL 44% faster |
+
+The 50,000 threshold is deliberately above the first median crossover because
+the current scene remains CPU-favoured and GPU P95 jitter is less stable around
+30k-40k glyphs. These are whole `game.render` measurements, including raster,
+composition and overlays; they exclude Windows surface paint and physical
+display limitations.
 
 Hidden window, `259x64`, uncapped, two independent 10-second runs:
 
@@ -253,17 +277,17 @@ python -m ruff check <changed Python files>
 python .\engine\world_game.py --benchmark-frames 300 --size 254 70 --backend raster
 python .\engine\world_game.py --backend raster --hidden --seconds 10
 python .\engine\world_game.py --backend raster --hidden --seconds 10 --fps-limit 60
+python .\engine\benchmark_backends.py --backend cpu --scope full --frames 30
+python .\engine\benchmark_backends.py --backend gpu --scope full --frames 30
 python -m pytest -q .\engine\test_vector_scene.py -k representative_scene_entities
 GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `223 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
-coverage 3/3; Ruff passed; both auto/GPU smoke paths completed without Numba.
-The Numba-free GPU environment also runs the visual-director fallback tests.
-A detached worktree containing only the committed tree, without the local
-untracked `doctor_doom.py` or `tmp/` evidence, repeated the same full test result
-and both GPU suites.
+Results: `225 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
+coverage 3/3; Ruff passed. Both the Numba-free GPU environment and the combined
+Numba+OpenGL environment passed the GPU suites; the live adaptive 50,000-glyph
+path promoted and rendered without a GPU error.
 
 ## Remaining limits
 

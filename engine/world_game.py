@@ -52,6 +52,7 @@ BRIDGE_HALF_WIDTH = 3.4
 BRIDGE_Z0 = 13.0
 BRIDGE_Z1 = 34.0
 TARGET_FPS = 60
+AUTO_GPU_MIN_GLYPHS = 50_000
 MOUSE_YAW_SENSITIVITY = 0.0008
 MOUSE_PITCH_SENSITIVITY = 0.00055
 FONT = "Consolas"
@@ -3447,6 +3448,7 @@ class WorldGame:
         self._projector = None
         self.poses = {}
         self.backend_requested = backend
+        self.auto_gpu_checked = False
         self.rasterizer = None
         self.backend = "cpu"
         self.backend_detail = ""
@@ -3558,6 +3560,7 @@ class WorldGame:
         self.last_visible_cells = 0
         self.last_fps = 0.0
         self._refresh_loadout(force=True)
+        self._maybe_enable_adaptive_gpu()
         if (
             self.save.get("boss_defeated")
             and self.save.get("first_heart_collected")
@@ -3567,6 +3570,31 @@ class WorldGame:
             self._set_message(
                 "The Stone Heart answers. The colossus rises for another trial."
             )
+
+    def _maybe_enable_adaptive_gpu(self):
+        if (
+            self.auto_gpu_checked
+            or self.backend_requested != "auto"
+            or self.backend != "raster"
+            or self.rasterizer is None
+            or len(self.rasterizer.positions) < AUTO_GPU_MIN_GLYPHS
+        ):
+            return
+        self.auto_gpu_checked = True
+        try:
+            import gpu_coverage
+
+            available, _reason = gpu_coverage.availability()
+        except ImportError:
+            return
+        if not available:
+            return
+        self.rasterizer.gpu_requested = True
+        self.backend = "gpu"
+        self.backend_detail = (
+            f"adaptive OpenGL coverage raster at "
+            f"{len(self.rasterizer.positions):,} source glyphs"
+        )
 
     def _on_roster_append(self, entity):
         self.poses[entity.identifier] = {
@@ -3585,6 +3613,7 @@ class WorldGame:
                 (0, count - len(self.slash_system.claimed)),
                 constant_values=False,
             )
+        self._maybe_enable_adaptive_gpu()
 
     def _refresh_loadout(self, force=False):
         document = world_runtime.load_loadout(self.loadout_path)

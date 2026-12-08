@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -379,6 +380,26 @@ class WorldGenerationTest(unittest.TestCase):
             cpu_game.monster_controller.update(1 / 60)
         finally:
             cpu_game.close()
+
+    def test_auto_backend_promotes_only_large_raster_scenes(self):
+        game = world_game.WorldGame(96, 32, backend="raster")
+        try:
+            game.backend_requested = "auto"
+            fake_gpu = SimpleNamespace(availability=lambda: (True, "test"))
+            with patch.dict(sys.modules, {"gpu_coverage": fake_gpu}):
+                game._maybe_enable_adaptive_gpu()
+                self.assertFalse(game.rasterizer.gpu_requested)
+
+                game.rasterizer.positions = np.zeros(
+                    (world_game.AUTO_GPU_MIN_GLYPHS, 3),
+                    dtype=np.float32,
+                )
+                game._maybe_enable_adaptive_gpu()
+        finally:
+            game.close()
+        self.assertTrue(game.rasterizer.gpu_requested)
+        self.assertEqual(game.backend, "gpu")
+        self.assertIn("50,000", game.backend_detail)
 
     def test_curved_cut_is_permanent_and_leaves_immune_monster_intact(self):
         game = world_game.WorldGame(120, 40, backend="raster")
