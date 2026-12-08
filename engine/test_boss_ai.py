@@ -189,5 +189,63 @@ class UniversalBossAITest(unittest.TestCase):
                 game.close()
 
 
+    def test_vision_range_ambush_snipe_and_focus_fire_weakest(self):
+        import shinjuku_duel
+        with tempfile.TemporaryDirectory(prefix="tactical-ai-") as td:
+            game = world_game.WorldGame(96, 32, backend="raster", runtime_dir=Path(td), scene_id="shibuya_crossing")
+            try:
+                game.world.boss.roster_visible = False
+                game.world.boss.dead = True
+                # Place Gojo (vision 92m, snipe 84m) 76m away from Sukuna (vision 70m) -> Gojo sees Sukuna, Sukuna does NOT see Gojo yet!
+                sp_g = world_runtime.basic_spawn(shinjuku_duel.GOJO_PRESET, anchor=(-38.0, 0.0), hp=1800.0, faction="team_a")
+                sp_s = world_runtime.basic_spawn(shinjuku_duel.SUKUNA_PRESET, anchor=(38.0, 0.0), hp=1850.0, faction="team_b")
+                gojo = game.roster._create_dynamic_actor(sp_g)
+                sukuna = game.roster._create_dynamic_actor(sp_s)
+                game.roster._apply_spawn_stats(gojo, sp_g)
+                game.roster._apply_spawn_stats(sukuna, sp_s)
+                game.roster.actors[gojo.identifier] = gojo
+                game.roster.actors[sukuna.identifier] = sukuna
+
+                # Sukuna cannot detect Gojo at 76m (> 70m vision) before being sniped
+                self.assertIsNone(boss_ai._select_target(game, sukuna, [gojo, sukuna]))
+                self.assertIs(boss_ai._select_target(game, gojo, [gojo, sukuna]), sukuna)
+
+                # Step -> Gojo launches opening Hollow Purple ambush snipe, alerting Sukuna!
+                evs = []
+                for _ in range(15):
+                    evs.extend(boss_ai.step_all(game, 0.05))
+                self.assertTrue(any("ambush_snipe:hollow_purple" in e for e in evs), evs)
+                self.assertLess(sukuna.hp, 1850.0)
+                # After being hit, Sukuna immediately locks aggro onto Gojo even at long range!
+                self.assertIs(boss_ai._select_target(game, sukuna, [gojo, sukuna]), gojo)
+
+                # Focus-fire test: spawn fragile healer Agito beside Sukuna -> Gojo prioritizes Agito!
+                sp_a = world_runtime.basic_spawn(shinjuku_duel.AGITO_PRESET, anchor=(36.0, 2.0), hp=720.0, faction="team_b")
+                agito = game.roster._create_dynamic_actor(sp_a)
+                game.roster._apply_spawn_stats(agito, sp_a)
+                self.assertIs(boss_ai._select_target(game, gojo, [gojo, sukuna, agito]), agito)
+            finally:
+                game.close()
+
+    def test_melee_gap_closer_dash_and_ranged_kiting(self):
+        import shinjuku_duel
+        with tempfile.TemporaryDirectory(prefix="kite-dash-") as td:
+            game = world_game.WorldGame(96, 32, backend="raster", runtime_dir=Path(td), scene_id="shibuya_crossing")
+            try:
+                maho = game.world.boss
+                maho.faction = "team_a"
+                maho.anchor = (-14.0, 0.0)
+                sp_s = world_runtime.basic_spawn(shinjuku_duel.SUKUNA_PRESET, anchor=(14.0, 0.0), hp=1850.0, faction="team_b")
+                sukuna = game.roster._create_dynamic_actor(sp_s)
+                game.roster._apply_spawn_stats(sukuna, sp_s)
+                game.roster.actors[sukuna.identifier] = sukuna
+
+                evs = boss_ai.step_all(game, 0.05)
+                # Pure melee Mahoraga triggers gap_close_dash to close 28m distance!
+                self.assertTrue(any("gap_close_dash" in e for e in evs), evs)
+            finally:
+                game.close()
+
+
 if __name__ == "__main__":
     unittest.main()

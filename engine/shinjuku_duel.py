@@ -299,8 +299,8 @@ def add_merged_beast_agito(
 
 GOJO_AI_PROFILE = boss_ai.AIProfile(
     archetype="gojo_satoru",
-    preferred_range=12.0,
-    move_speed=9.8,
+    preferred_range=18.0,
+    move_speed=10.2,
     attack_cooldown=1.30,
     telegraph_time=0.35,
     skills=(
@@ -311,12 +311,18 @@ GOJO_AI_PROFILE = boss_ai.AIProfile(
         "unlimited_purple",
     ),
     knockback_power=24.0,
+    vision_range=92.0,
+    snipe_skill="hollow_purple",
+    snipe_range=84.0,
+    ranged_skills=("lapse_blue", "reversal_red", "hollow_purple"),
+    has_gap_closer=True,
+    dash_cooldown=2.8,
 )
 
 SUKUNA_AI_PROFILE = boss_ai.AIProfile(
     archetype="ryomen_sukuna",
-    preferred_range=9.5,
-    move_speed=9.4,
+    preferred_range=16.0,
+    move_speed=9.6,
     attack_cooldown=1.28,
     telegraph_time=0.34,
     skills=(
@@ -330,6 +336,12 @@ SUKUNA_AI_PROFILE = boss_ai.AIProfile(
         "world_cutting_slash",
     ),
     knockback_power=22.0,
+    vision_range=70.0,
+    snipe_skill="dismantle",
+    snipe_range=55.0,
+    ranged_skills=("dismantle", "fuga_flame", "world_cutting_slash"),
+    has_gap_closer=True,
+    dash_cooldown=3.0,
 )
 
 AGITO_AI_PROFILE = boss_ai.AIProfile(

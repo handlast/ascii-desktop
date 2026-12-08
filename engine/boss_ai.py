@@ -38,6 +38,12 @@ class AIProfile:
     telegraph_time: float
     skills: tuple[str, ...]
     knockback_power: float = 16.0
+    vision_range: float = 55.0
+    snipe_skill: str = ""
+    snipe_range: float = 0.0
+    ranged_skills: tuple[str, ...] = ()
+    has_gap_closer: bool = False
+    dash_cooldown: float = 2.6
 
 
 ARCHETYPE_PROFILES = {
@@ -49,24 +55,39 @@ ARCHETYPE_PROFILES = {
         telegraph_time=0.40,
         skills=("arcane_impact", "spatial_slash", "reversal_red"),
         knockback_power=22.0,
+        vision_range=48.0,
+        ranged_skills=(),
+        has_gap_closer=True,
+        dash_cooldown=2.4,
     ),
     "domain_master": AIProfile(
         archetype="domain_master",
-        preferred_range=11.0,
-        move_speed=7.8,
+        preferred_range=15.0,
+        move_speed=8.2,
         attack_cooldown=1.45,
         telegraph_time=0.38,
         skills=("dismantle", "cleave", "fuga_flame", "malevolent_shrine"),
         knockback_power=18.0,
+        vision_range=68.0,
+        snipe_skill="dismantle",
+        snipe_range=52.0,
+        ranged_skills=("dismantle", "fuga_flame"),
+        has_gap_closer=True,
+        dash_cooldown=3.2,
     ),
     "caster": AIProfile(
         archetype="caster",
-        preferred_range=16.5,
-        move_speed=7.2,
-        attack_cooldown=1.85,
-        telegraph_time=0.48,
+        preferred_range=22.0,
+        move_speed=7.8,
+        attack_cooldown=1.75,
+        telegraph_time=0.45,
         skills=("lapse_blue", "hollow_purple", "black_hole", "starfall_meteor"),
         knockback_power=19.0,
+        vision_range=72.0,
+        snipe_skill="starfall_meteor",
+        snipe_range=64.0,
+        ranged_skills=("lapse_blue", "hollow_purple", "black_hole", "starfall_meteor"),
+        has_gap_closer=False,
     ),
     "skirmisher": AIProfile(
         archetype="skirmisher",
@@ -76,6 +97,10 @@ ARCHETYPE_PROFILES = {
         telegraph_time=0.30,
         skills=("arcane_impact", "spatial_slash"),
         knockback_power=10.0,
+        vision_range=38.0,
+        ranged_skills=(),
+        has_gap_closer=True,
+        dash_cooldown=2.0,
     ),
 }
 
@@ -161,8 +186,13 @@ def _move_actor(game, actor, dx: float, dz: float):
 
 
 def _select_target(game, actor, all_actors: list):
-    """Select the highest-priority hostile actor based on faction, aggro threat, and distance."""
+    """Universal target selection:
+    1. Respects actor's vision_range (unless already provoked in aggro_table -> enables ambush sniping!).
+    2. In multi-enemy battles, prioritizes eliminating fragile / healer / low-HP targets first!
+    """
     my_faction = getattr(actor, "faction", "hostile")
+    profile = resolve_profile(actor)
+    vision = float(profile.vision_range)
     ax, az = actor.anchor
     aggro = getattr(actor, "aggro_table", {}) or {}
     best_target = None
@@ -175,7 +205,15 @@ def _select_target(game, actor, all_actors: list):
         ox, oz = other.anchor
         dist = max(1.0, math.hypot(ox - ax, oz - az))
         threat = float(aggro.get(other.identifier, 0.0))
-        score = (threat * 2.5 + 120.0) / dist
+        # Vision gate: cannot see enemies outside vision_range unless they already attacked us!
+        if dist > vision and threat <= 0.0:
+            continue
+        # Focus-fire bonus: eliminate fragile / healer / low-HP targets first (e.g. Agito before Sukuna!)
+        hp_ratio = other.hp / max(1.0, other.max_hp)
+        fragile_bonus = 180.0 if other.max_hp <= 900.0 else 0.0
+        healer_bonus = 240.0 if ("agito" in str(other.preset).lower() or "heal" in str(other.preset).lower()) else 0.0
+        execute_bonus = 160.0 * (1.0 - hp_ratio)
+        score = (threat * 2.2 + fragile_bonus + healer_bonus + execute_bonus + 110.0) / max(4.0, dist)
         if score > best_score:
             best_score = score
             best_target = other
@@ -437,20 +475,51 @@ def step_all(game, dt: float) -> list[str]:
                 events.append(f"{actor.identifier}:{skill}:{target.identifier}:{dmg:.0f}")
             continue
 
-        # Movement toward preferred combat range + subtle flanking strafe
-        speed = profile.move_speed * float(getattr(actor, "speed", 1.0))
-        if dist > profile.preferred_range + 1.5:
-            _move_actor(game, actor, ux * speed * dt, uz * speed * dt)
-        elif dist < profile.preferred_range * 0.55 and profile.archetype == "caster":
-            _move_actor(game, actor, -ux * speed * 0.75 * dt, -uz * speed * 0.75 * dt)
-        else:
-            # Strafe orbit around opponent
-            sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
-            _move_actor(game, actor, -uz * sign * speed * 0.45 * dt, ux * sign * speed * 0.45 * dt)
+        # 1) Opening Long-Range Ambush Snipe (e.g. Gojo 200% Hollow Purple from beyond enemy vision!)
+        if (
+            profile.snipe_skill
+            and not getattr(actor, "_opening_snipe_used", False)
+            and actor.ai_cooldown <= 0.0
+            and 24.0 <= dist <= profile.snipe_range
+        ):
+            actor._opening_snipe_used = True
+            actor.ai_pending_skill = profile.snipe_skill
+            actor.ai_telegraph = max(0.30, profile.telegraph_time * 0.85)
+            events.append(f"{actor.identifier}:ambush_snipe:{profile.snipe_skill}")
+            continue
 
-        # Initiate telegraph when within strike envelope and off cooldown
-        if actor.ai_cooldown <= 0.0 and dist <= max(profile.preferred_range + 12.0, 22.0):
-            actor.ai_pending_skill = _pick_skill(actor, target, profile)
+        # 2) Tactical Self-Preservation Movement: Kiting (ranged) vs Gap-Close Dash (melee)!
+        speed = profile.move_speed * float(getattr(actor, "speed", 1.0))
+        actor._dash_cd = max(0.0, float(getattr(actor, "_dash_cd", 0.0)) - dt)
+        has_ranged = bool(profile.ranged_skills)
+
+        if has_ranged and dist < profile.preferred_range * 0.72:
+            # Self-preservation kiting: backpedal away from melee rush while poking from safety!
+            _move_actor(game, actor, -ux * speed * 0.92 * dt, -uz * speed * 0.92 * dt)
+        elif not has_ranged and profile.has_gap_closer and dist > profile.preferred_range + 4.5 and actor._dash_cd <= 0.0:
+            # Pure melee gap-closer dash: burst lunge across the arena to punish kiting!
+            dash_step = min(dist - profile.preferred_range * 0.6, 10.5)
+            _move_actor(game, actor, ux * dash_step, uz * dash_step)
+            actor._dash_cd = profile.dash_cooldown
+            events.append(f"{actor.identifier}:gap_close_dash:{target.identifier}")
+        elif dist > profile.preferred_range + 1.5:
+            _move_actor(game, actor, ux * speed * dt, uz * speed * dt)
+        else:
+            sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
+            _move_actor(game, actor, -uz * sign * speed * 0.50 * dt, ux * sign * speed * 0.50 * dt)
+
+        # 4) Skill selection: prefer ranged poke when kiting at distance!
+        max_cast_dist = max(profile.preferred_range + 14.0, profile.snipe_range * 0.65 if has_ranged else 18.0)
+        if actor.ai_cooldown <= 0.0 and dist <= max_cast_dist:
+            picked = _pick_skill(actor, target, profile)
+            if (
+                has_ranged
+                and dist > profile.preferred_range * 1.15
+                and picked not in ("summon_mahoraga", "summon_agito", "unlimited_purple", "world_cutting_slash")
+                and picked not in profile.ranged_skills
+            ):
+                picked = profile.ranged_skills[int(getattr(actor, "ai_cast_count", 0)) % len(profile.ranged_skills)]
+            actor.ai_pending_skill = picked
             actor.ai_telegraph = profile.telegraph_time
 
     return events
