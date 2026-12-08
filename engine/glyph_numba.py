@@ -40,6 +40,7 @@ def _render_kernel(
     entity_scales,
     entity_rotations,
     entity_radii,
+    entity_skinning,
     eye,
     forward,
     right,
@@ -76,9 +77,11 @@ def _render_kernel(
         normal_x = normals[glyph_index, 0]
         normal_y = normals[glyph_index, 1]
         normal_z = normals[glyph_index, 2]
+        entity_index = source_entities[glyph_index]
         weight_sum = 0.0
-        for weight_index in range(weights.shape[1]):
-            weight_sum += weights[glyph_index, weight_index]
+        if entity_skinning[entity_index]:
+            for weight_index in range(weights.shape[1]):
+                weight_sum += weights[glyph_index, weight_index]
         if weight_sum > 0.0:
             skinned_x = 0.0
             skinned_y = 0.0
@@ -141,7 +144,6 @@ def _render_kernel(
             normal_y = skinned_ny / normal_length
             normal_z = skinned_nz / normal_length
 
-        entity_index = source_entities[glyph_index]
         scale_x = entity_scales[entity_index, 0]
         scale_y = entity_scales[entity_index, 1]
         scale_z = entity_scales[entity_index, 2]
@@ -407,6 +409,7 @@ def render_cells(
     anchors = np.empty((len(entities), 3), dtype="f8")
     scales = np.empty((len(entities), 3), dtype="f8")
     rotations = np.empty((len(entities), 3, 3), dtype="f8")
+    entity_skinning = np.zeros(len(entities), dtype=np.bool_)
     bone_offset = 0
     for entity_index, entity in enumerate(entities):
         pose = poses[entity.identifier]
@@ -419,6 +422,7 @@ def render_cells(
             pose.get("rotation", (0.0, 0.0, 0.0))
         )
         posed_bones = pose.get("bones", {})
+        entity_skinning[entity_index] = bool(posed_bones)
         if posed_bones:
             bone_poses, _rest_joints = glyph_vectors._prepare_bones(
                 entity.bones,
@@ -479,6 +483,7 @@ def render_cells(
         scales,
         rotations,
         radii,
+        entity_skinning,
         eye,
         forward,
         right,

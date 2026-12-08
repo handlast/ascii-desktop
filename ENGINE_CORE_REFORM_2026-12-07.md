@@ -66,6 +66,9 @@ default import path.
 - Reused immutable rest-joint locations for entities whose poses contain no bone
   rotations. Animated or partially posed skeletons still rebuild the complete
   chain, while static skeletons no longer allocate and recompute it every frame.
+- Passed an entity-level skinning flag into the compiled renderer. Entities with
+  no posed bones now skip every per-glyph weight loop while animated entities
+  retain the complete skinning path and parity tests.
 - Cached pure XYZ Euler rotation matrices by float angle tuple. Static or slowly
   changing entity and bone rotations reuse immutable matrices; continuously new
   angles still take the bounded-cache miss path.
@@ -164,8 +167,8 @@ at 32 entities produced:
 
 | Measurement | Before | Candidate | Change |
 |---|---:|---:|---:|
-| 116,512 glyph compact projection median | 11.352 ms | 7.116 ms | 37.3% faster |
-| 116,512 glyph compact projection P95 | 12.232 ms | 7.885 ms | 35.5% lower |
+| 116,512 glyph compact projection median | 11.389 ms | 5.243 ms | 54.0% faster |
+| 116,512 glyph compact projection P95 | 12.681 ms | 6.019 ms | 52.5% lower |
 
 This workload measures compact projection only, not the final Windows paint.
 The compiled-vs-scalar parity test also covers a pose with no bone entries, so
@@ -175,17 +178,16 @@ The same fixed `254x70` canvas was then stressed through doubling source counts:
 
 | Entities | Source glyphs | Median | P95 | Offscreen projection FPS |
 |---:|---:|---:|---:|---:|
-| 2 | 7,282 | 0.687 ms | 0.934 ms | 1,454.55 |
-| 8 | 29,128 | 2.474 ms | 3.247 ms | 404.25 |
-| 32 | 116,512 | 7.396 ms | 8.584 ms | 135.21 |
-| 64 | 233,024 | 13.369 ms | 14.971 ms | 74.80 |
-| 128 | 466,048 | 23.789 ms | 25.619 ms | 42.04 |
+| 8 | 29,128 | 1.982-2.082 ms | 2.544-2.654 ms | 480-504 |
+| 32 | 116,512 | 6.048-6.130 ms | 6.871-7.033 ms | 163-165 |
+| 64 | 233,024 | 10.092-10.094 ms | 11.202-11.525 ms | about 99 |
+| 128 | 466,048 | 16.230-16.347 ms | 17.698-21.614 ms | about 61 |
 
 These are compact Numba projection timings with fixed poses, camera and canvas,
 not end-to-end paint or hardware capacity claims. They show the current
-low-resolution scene remains above 60 projection FPS through roughly 233k source
-glyphs on this machine; final presentation and animation work still need separate
-budgets.
+low-resolution scene remains above 60 median projection FPS through roughly 466k
+source glyphs on this machine, though P95 at that load falls below 60 FPS. Final
+presentation and animation work still need separate budgets.
 
 The optional GPU-only environment selected `backend=gpu` through `auto` and
 completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working
