@@ -860,7 +860,7 @@ def apply_postprocess(
         )
 
 
-def compose_coverage(
+def _compose_coverage_numpy(
     background_colors,
     background_alpha,
     grid_chars,
@@ -983,3 +983,177 @@ def compose_coverage(
         grid_colors[detail_indexes] = colors[detail_indexes]
         grid_alpha[detail_indexes] = alphas[detail_indexes]
     return int(len(visible))
+
+
+def _compose_coverage_kernel(
+    background_colors,
+    background_alpha,
+    grid_chars,
+    grid_colors,
+    grid_alpha,
+    depth,
+    colors,
+    alphas,
+    char_codes,
+    parts,
+    columns,
+    rows,
+    part_shade,
+    part_detail,
+    no_block_mask,
+    rim_mask,
+    rim_rgb,
+):
+    size = columns * rows
+    visible_count = 0
+    for index in range(size):
+        if depth[index] <= -1.0e29:
+            continue
+        visible_count += 1
+        part = int(parts[index])
+        if no_block_mask[part]:
+            continue
+        x = index % columns
+        y = index // columns
+        smooth_light = (
+            np.sin(x * 0.045 + y * 0.13) * 0.050
+            + np.sin(x * 0.017 - y * 0.055) * 0.030
+        )
+        fine_dither = ((x * 41) ^ (y * 73)) & 7
+        shade = np.float32(
+            part_shade[part]
+            + smooth_light
+            + (fine_dither - 3) * 0.002
+        )
+        source = colors[index]
+        red = min(255, max(0, int(np.float32(source & 255) * shade)))
+        green = min(
+            255,
+            max(0, int(np.float32((source >> 8) & 255) * shade)),
+        )
+        blue = min(
+            255,
+            max(0, int(np.float32((source >> 16) & 255) * shade)),
+        )
+        background_colors[index] = np.uint32(
+            red | (green << 8) | (blue << 16)
+        )
+        background_alpha[index] = 255
+
+    for y in range(rows):
+        for x in range(columns):
+            index = y * columns + x
+            part = int(parts[index])
+            if not rim_mask[part]:
+                continue
+            boundary = False
+            if y:
+                neighbor = index - columns
+                boundary = (
+                    depth[neighbor] <= -1.0e29
+                    or int(parts[neighbor]) != part
+                )
+            if not boundary and y + 1 < rows:
+                neighbor = index + columns
+                boundary = (
+                    depth[neighbor] <= -1.0e29
+                    or int(parts[neighbor]) != part
+                )
+            if not boundary and x:
+                neighbor = index - 1
+                boundary = (
+                    depth[neighbor] <= -1.0e29
+                    or int(parts[neighbor]) != part
+                )
+            if not boundary and x + 1 < columns:
+                neighbor = index + 1
+                boundary = (
+                    depth[neighbor] <= -1.0e29
+                    or int(parts[neighbor]) != part
+                )
+            solid = depth[index] > -1.0e29
+            if not boundary and solid:
+                boundary = x == 0 or y == 0 or x + 1 == columns or y + 1 == rows
+            if not boundary:
+                continue
+            rim_color = background_colors[index]
+            scale = rim_rgb[part]
+            red = int(np.float32(rim_color & 255) * scale[0] + 6)
+            green = int(
+                np.float32((rim_color >> 8) & 255) * scale[1] + 6
+            )
+            blue = int(
+                np.float32((rim_color >> 16) & 255) * scale[2] + 6
+            )
+            background_colors[index] = np.uint32(
+                min(255, red)
+                | (min(255, green) << 8)
+                | (min(255, blue) << 16)
+            )
+
+    for index in range(size):
+        if depth[index] <= -1.0e29:
+            continue
+        x = index % columns
+        y = index // columns
+        part = int(parts[index])
+        detail_hash = (
+            (x * 73856093) ^ (y * 19349663)
+        ) & 255
+        if detail_hash < np.float32(part_detail[part] * 255.0):
+            grid_chars[index] = np.uint16(char_codes[index])
+            grid_colors[index] = colors[index]
+            grid_alpha[index] = alphas[index]
+    return visible_count
+
+
+_COMPOSE_COVERAGE_COMPILED = njit is not None
+if _COMPOSE_COVERAGE_COMPILED:
+    _compose_coverage_kernel = njit(
+        cache=True,
+        nogil=True,
+    )(_compose_coverage_kernel)
+
+
+def compose_coverage(
+    background_colors,
+    background_alpha,
+    grid_chars,
+    grid_colors,
+    grid_alpha,
+    depth,
+    colors,
+    alphas,
+    char_codes,
+    parts,
+    columns,
+    rows,
+    part_shade,
+    part_detail,
+    no_block_mask,
+    rim_mask,
+    rim_rgb,
+):
+    """Composite a coverage z-buffer through the shared material hierarchy."""
+    arguments = (
+        background_colors,
+        background_alpha,
+        grid_chars,
+        grid_colors,
+        grid_alpha,
+        depth,
+        colors,
+        alphas,
+        char_codes,
+        parts,
+        columns,
+        rows,
+        part_shade,
+        part_detail,
+        no_block_mask,
+        rim_mask,
+        rim_rgb,
+    )
+    if _COMPOSE_COVERAGE_COMPILED:
+        return int(_compose_coverage_kernel(*arguments))
+    return _compose_coverage_numpy(*arguments)

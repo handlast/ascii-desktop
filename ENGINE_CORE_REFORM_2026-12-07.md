@@ -243,6 +243,27 @@ completed 60 benchmark frames at 7.079 ms median / 8.493 ms P95. It is a working
 fallback, but remains slower than the Numba raster on this machine because each
 frame still reads the coverage grid back for the Windows character surface.
 
+### Compiled coverage composition
+
+The shared `compose_coverage` pass now dispatches to a cached Numba kernel while
+keeping the original public signature and a vectorized fallback. A real-scene
+buffer comparison verifies that every background, alpha, character, color and
+material buffer is byte-identical to the previous NumPy composer.
+
+Three alternating 240-frame runs used the same `254x70` canvas, 15 characters,
+26,985 source glyphs and raster backend:
+
+| Measurement | `667ae7d` | Compiled composer | Change |
+|---|---:|---:|---:|
+| Render median / P95 | 1.660 / 1.843 ms | 1.193 / 1.312 ms | 28.1% / 28.8% lower |
+| Whole frame median / P95 | 3.957 / 5.858 ms | 3.512 / 5.436 ms | 11.2% / 7.2% lower |
+| Offscreen FPS | 252.72 | 284.77 | 12.7% higher |
+
+Two hidden-window rounds at `259x64` and five seconds showed render median
+falling from 4.847-4.864 ms to 4.201-4.215 ms, while uncapped throughput rose
+from 125.31-125.49 to 134.75-134.83 FPS. These are hidden-window loop
+measurements, not physical-display captures.
+
 ## Visual comparison
 
 Same scene and resolution, no temporal interpolation:
@@ -300,7 +321,7 @@ GPU-venv\Scripts\python.exe .\engine\test_gpu_coverage.py
 GPU-venv\Scripts\python.exe .\engine\world_game.py --benchmark-frames 120 --backend auto
 ```
 
-Results: `245 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
+Results: `247 passed, 19 skipped, 79 subtests passed`; GPU vector 10/10; GPU
 coverage 3/3; Ruff passed. Both the Numba-free GPU environment and the combined
 Numba+OpenGL environment passed the GPU suites; the live adaptive 50,000-glyph
 path promoted and rendered without a GPU error.

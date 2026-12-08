@@ -1,3 +1,4 @@
+import inspect
 import sys
 import unittest
 from pathlib import Path
@@ -14,6 +15,34 @@ import visual_director  # noqa: E402
 
 
 class VisualDirectorTest(unittest.TestCase):
+    def test_compose_coverage_keeps_its_public_signature(self):
+        self.assertEqual(
+            tuple(
+                inspect.signature(
+                    visual_director.compose_coverage
+                ).parameters
+            ),
+            (
+                "background_colors",
+                "background_alpha",
+                "grid_chars",
+                "grid_colors",
+                "grid_alpha",
+                "depth",
+                "colors",
+                "alphas",
+                "char_codes",
+                "parts",
+                "columns",
+                "rows",
+                "part_shade",
+                "part_detail",
+                "no_block_mask",
+                "rim_mask",
+                "rim_rgb",
+            ),
+        )
+
     def test_agent_authored_material_names_are_classified(self):
         cases = {
             "dragon-armor-left": "armor",
@@ -191,6 +220,91 @@ class VisualDirectorTest(unittest.TestCase):
         self.assertNotEqual(int(background[5]), 0)
         self.assertEqual(int(background_alpha[5]), 255)
         self.assertEqual(int(chars[5]), ord("#"))
+
+    def test_compiled_coverage_composer_matches_numpy_composer(self):
+        columns, rows = 17, 9
+        size = columns * rows
+        rng = np.random.default_rng(7319)
+        depth = np.full(size, -1.0e30, dtype=np.float32)
+        visible = rng.random(size) > 0.28
+        depth[visible] = rng.uniform(
+            -20.0,
+            20.0,
+            int(visible.sum()),
+        )
+        colors = rng.integers(
+            0,
+            0x01000000,
+            size=size,
+            dtype=np.uint32,
+        )
+        alphas = rng.integers(0, 256, size=size, dtype=np.uint8)
+        char_codes = rng.integers(
+            ord("!"),
+            ord("~") + 1,
+            size=size,
+            dtype=np.uint32,
+        )
+        parts = rng.integers(0, 6, size=size, dtype=np.uint8)
+        part_shade = np.linspace(0.42, 1.18, 6, dtype=np.float32)
+        part_detail = np.linspace(0.0, 1.0, 6, dtype=np.float32)
+        no_block_mask = np.asarray(
+            (False, False, False, True, True, False),
+            dtype=np.bool_,
+        )
+        rim_mask = np.asarray(
+            (False, True, True, False, True, False),
+            dtype=np.bool_,
+        )
+        rim_rgb = np.linspace(
+            0.9,
+            1.35,
+            18,
+            dtype=np.float32,
+        ).reshape(6, 3)
+
+        def buffers():
+            return (
+                rng.integers(
+                    0,
+                    0x01000000,
+                    size=size,
+                    dtype=np.uint32,
+                ),
+                rng.integers(0, 256, size=size, dtype=np.uint8),
+                np.zeros(size, dtype=np.uint16),
+                np.zeros(size, dtype=np.uint32),
+                np.zeros(size, dtype=np.uint8),
+            )
+
+        expected_buffers = buffers()
+        actual_buffers = tuple(values.copy() for values in expected_buffers)
+        common = (
+            depth,
+            colors,
+            alphas,
+            char_codes,
+            parts,
+            columns,
+            rows,
+            part_shade,
+            part_detail,
+            no_block_mask,
+            rim_mask,
+            rim_rgb,
+        )
+        expected_visible = visual_director._compose_coverage_numpy(
+            *expected_buffers,
+            *common,
+        )
+        actual_visible = visual_director._compose_coverage_kernel(
+            *actual_buffers,
+            *common,
+        )
+
+        self.assertEqual(actual_visible, expected_visible)
+        for actual, expected in zip(actual_buffers, expected_buffers):
+            np.testing.assert_array_equal(actual, expected)
 
     def test_frame_metrics_report_flat_and_structured_compositions(self):
         columns, rows = 6, 4
