@@ -486,7 +486,12 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
             if other is not attacker and other is not target and other.alive:
                 if boss_ai.are_factions_hostile(attacker.faction, other.faction):
                     aoe_dmg = 240.0 if other.preset == AGITO_PRESET else 125.0
-                    other.apply_damage(aoe_dmg, poise_damage=130.0)
+                    if hasattr(other, "apply_damage"):
+                        other.apply_damage(aoe_dmg, poise_damage=130.0)
+                    else:
+                        other.hp = max(0.0, other.hp - aoe_dmg)
+                        if other.hp <= 1e-6:
+                            other.dead = True
         msg = "UNLIMITED HOLLOW PURPLE! 无限制虚式「茈」引爆新宿！"
 
     # 6) Sukuna's Ten Shadows -> Summon Mahoraga (<70% HP) inheriting Sukuna's pre-spun adaptation burden!

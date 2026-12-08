@@ -854,8 +854,11 @@ def update(game, dt: float):
                     game.rasterizer.offsets[blk.indices] = new_world - blk.base_positions
                     blk.settled = True
                     blk.can_shatter = False
-                    # Sculpt a secondary ground crater under the collapsed building
+                    # Sculpt a secondary ground crater under the collapsed building + shake screen!
                     _deform_terrain(game, "blast", blk.centroid, 4.2, strength=0.85)
+                    feel = getattr(game, "combat_feel", None)
+                    if feel is not None:
+                        feel.trigger_shake(0.85, 0.34, origin=blk.centroid, cam_pos=getattr(getattr(game, "camera", None), "position", None))
                     sub_blocks = _cluster_into_rigid_blocks(
                         game,
                         blk.indices,

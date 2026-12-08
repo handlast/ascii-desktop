@@ -230,7 +230,7 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
             )
         )
 
-    colliders.append(box_collider_cls(cx, cz, hw, hd, "skyscraper"))
+    colliders.append(box_collider_cls(cx, cz, hw, hd, "skyscraper", (0.0, h)))
 
 
 def _add_streetlamp(builder, colliders, prop: dict, circle_collider_cls, auto_lights: list):
@@ -268,7 +268,7 @@ def _add_train_car(builder, colliders, prop: dict, box_collider_cls):
         for iz in range(int(width / 0.9) + 1):
             z = cz - hw + iz * (width / max(1, int(width / 0.9)))
             builder.add((x, y0 + height, z), (0.0, 1.0, 0.0), "=", "#7e8a9c", "steel-train")
-    colliders.append(box_collider_cls(cx, cz, hl, hw, "train"))
+    colliders.append(box_collider_cls(cx, cz, hl, hw, "train", (y0, y0 + height)))
 
 
 def _add_mesh_prop(builder, colliders, prop: dict, box_collider_cls, source_dir: Path | None):
@@ -294,10 +294,11 @@ def _add_mesh_prop(builder, colliders, prop: dict, box_collider_cls, source_dir:
     added = builder.glyphs[start_idx:]
     if added:
         xs = [g.position[0] for g in added]
+        ys = [g.position[1] for g in added]
         zs = [g.position[2] for g in added]
         hw = max(0.8, (max(xs) - min(xs)) * 0.5)
         hd = max(0.8, (max(zs) - min(zs)) * 0.5)
-        colliders.append(box_collider_cls((min(xs) + max(xs)) * 0.5, (min(zs) + max(zs)) * 0.5, hw, hd, "mesh-prop"))
+        colliders.append(box_collider_cls((min(xs) + max(xs)) * 0.5, (min(zs) + max(zs)) * 0.5, hw, hd, "mesh-prop", (min(ys), max(ys))))
 
 
 def build_scene_world(blueprint: SceneBlueprint, *, boss_preset: str | None = None):

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import combat_feel
 import domain_engine
 import scene_destruction
 import skill_runtime
@@ -244,11 +245,13 @@ def _pick_skill(actor, target, profile: AIProfile) -> str:
     return top_pool[cast_n % len(top_pool)]
 
 
-def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIProfile) -> float:
+def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIProfile, *, projectile_power=None) -> float:
     """Apply damage, adaptation wheel progression, knockback impulse, and VFX/destruction."""
     base_dmg, dtype, dest_mode, dest_r, dest_str = SKILL_DAMAGE_PROFILE.get(
         skill_name, (40.0, "impact", "blast", 5.5, 1.1)
     )
+    if projectile_power is not None:
+        base_dmg = projectile_power
     hook_msg = ""
     for preset_key in (getattr(attacker, "preset", ""), getattr(target, "preset", "")):
         hook = CUSTOM_CAST_HOOKS.get(preset_key)
@@ -330,6 +333,20 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
                 strength=dest_str,
             )
         )
+    feel = getattr(game, "combat_feel", None)
+    if feel is not None:
+        cam_pos = getattr(getattr(game, "camera", None), "position", None)
+        tpos = (tx, ty + 2.8, tz)
+        if skill_name in ("black_flash", "unlimited_purple", "world_cutting_slash", "fuga_flame") or actual >= 70.0:
+            feel.trigger_hitstop(0.085 if actual >= 100.0 else 0.055)
+            feel.trigger_shake(1.1 if actual >= 100.0 else 0.65, 0.32, origin=tpos, cam_pos=cam_pos)
+            label = f"BLACK FLASH! -{actual:.0f}" if skill_name == "black_flash" else f"{skill_name.upper()} -{actual:.0f}"
+            feel.spawn_text(tpos, label, "#ff6878" if skill_name == "black_flash" else "#ffe680", duration=1.3)
+        elif actual <= 0.1 and target.preset == "mahoraga":
+            feel.spawn_text(tpos, "IMMUNE (ADAPTED)", "#ffd85c", duration=1.0)
+        elif actual > 0.0:
+            feel.trigger_shake(0.32, 0.16, origin=tpos, cam_pos=cam_pos)
+            feel.spawn_text(tpos, f"-{actual:.0f}", "#ffffff", duration=0.85)
     if hasattr(game, "_set_message"):
         game._set_message(hook_msg or f"{attacker.identifier.upper()} [{skill_name}] -> {target.identifier.upper()} (-{actual:.0f})")
     return actual
@@ -363,6 +380,11 @@ def _step_knockback_and_wall_slam(game, actor, dt: float):
                 actor.hp = max(0.0, actor.hp - 35.0)
             if hasattr(game, "_set_message"):
                 game._set_message(f"WALL SLAM! {actor.identifier.upper()} smashed through a building!")
+            feel = getattr(game, "combat_feel", None)
+            if feel is not None:
+                feel.trigger_hitstop(0.065)
+                feel.trigger_shake(0.95, 0.32, origin=impact_pos, cam_pos=getattr(getattr(game, "camera", None), "position", None))
+                feel.spawn_text(impact_pos, "WALL SLAM! -35", "#ff9b54", duration=1.15)
         actor.knockback_vel = [vx * 0.35, vz * 0.35]
         _move_actor(game, actor, step_x * 0.5, step_z * 0.5)
         return
@@ -380,9 +402,11 @@ def step_all(game, dt: float) -> list[str]:
     if dm is not None:
         dm.update(game, dt)
 
+    feel = getattr(game, "combat_feel", None)
+    events = feel.step_projectiles(game, dt) if feel is not None else []
     all_actors = list(game.roster.actors.values())
     if not all_actors:
-        return []
+        return events
     if len(all_actors) < 2:
         # Still process knockback even for a single actor
         for actor in all_actors:
@@ -405,9 +429,8 @@ def step_all(game, dt: float) -> list[str]:
                                 if getattr(ally, "preset", "") == "ryomen_sukuna" and not are_factions_hostile(actor.faction, ally.faction):
                                     ally._world_slash_unlocked = True
                         break
-        return []
+        return events
 
-    events: list[str] = []
     for actor in all_actors:
         if not actor.alive or not getattr(actor, "roster_visible", True):
             continue
@@ -462,17 +485,26 @@ def step_all(game, dt: float) -> list[str]:
                 skill = getattr(actor, "ai_pending_skill", "") or _pick_skill(actor, target, profile)
                 spec = domain_engine.get_actor_domain_spec(actor) if dm is not None else None
                 if spec is not None and skill == spec.domain_id:
-                    # The old skill catalog must not bypass clash neutralization or burnout.
+                    # Domain skills must go through the shared neutralization and burnout rules.
                     inst = dm.expand(game, actor, spec)
-                    dmg = 0.0
                     if inst is not None:
                         events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
+                elif feel is not None and skill in combat_feel.PROJECTILE_VISUALS and dist >= 16.0:
+                    power, _, mode, radius, strength = SKILL_DAMAGE_PROFILE.get(
+                        skill, (48.0, "impact", "blast", 5.5, 1.15)
+                    )
+                    feel.spawn_projectile(
+                        actor.identifier, getattr(actor, "faction", "hostile"),
+                        skill, _actor_pos(actor), _actor_pos(target), power=power,
+                        dest_mode=mode, dest_radius=radius, strength=strength,
+                    )
+                    events.append(f"{actor.identifier}:proj_launch:{skill}:{target.identifier}")
                 else:
                     dmg = _apply_damage_to_actor(game, actor, target, skill, profile)
+                    events.append(f"{actor.identifier}:{skill}:{target.identifier}:{dmg:.0f}")
                 actor.ai_cast_count = int(getattr(actor, "ai_cast_count", 0)) + 1
                 actor.ai_cooldown = profile.attack_cooldown
                 actor.ai_pending_skill = ""
-                events.append(f"{actor.identifier}:{skill}:{target.identifier}:{dmg:.0f}")
             continue
 
         # 1) Opening Long-Range Ambush Snipe (e.g. Gojo 200% Hollow Purple from beyond enemy vision!)

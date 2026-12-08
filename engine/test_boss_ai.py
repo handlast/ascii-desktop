@@ -212,7 +212,7 @@ class UniversalBossAITest(unittest.TestCase):
 
                 # Step -> Gojo launches opening Hollow Purple ambush snipe, alerting Sukuna!
                 evs = []
-                for _ in range(15):
+                for _ in range(50):
                     evs.extend(boss_ai.step_all(game, 0.05))
                 self.assertTrue(any("ambush_snipe:hollow_purple" in e for e in evs), evs)
                 self.assertLess(sukuna.hp, 1850.0)

@@ -37,6 +37,7 @@ import world_runtime  # noqa: E402
 import merlin_boss  # noqa: E402
 import shinjuku_duel  # noqa: E402
 import boss_ai  # noqa: E402
+import combat_feel  # noqa: E402
 import domain_engine  # noqa: E402
 import chunk_culling  # noqa: E402
 import mesh_sculptor  # noqa: E402
@@ -643,6 +644,7 @@ class BoxCollider:
     half_width: float
     half_depth: float
     label: str
+    vertical_bounds: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -780,6 +782,37 @@ class WorldCollision:
             and math.hypot(x - hole.x, z - hole.z) <= hole.radius * 0.72
             for hole in self.holes.values()
         )
+
+    def projectile_impact(self, start, end, radius):
+        """First intersection of a swept projectile with an intact solid prop."""
+        first = None
+        for prop in self.colliders:
+            if not isinstance(prop, BoxCollider) or prop.vertical_bounds is None or id(prop) in self.breached_colliders:
+                continue
+            y0, y1 = prop.vertical_bounds
+            bounds = (
+                (prop.x - prop.half_width, prop.x + prop.half_width),
+                (y0, y1),
+                (prop.z - prop.half_depth, prop.z + prop.half_depth),
+            )
+            enter, leave = 0.0, 1.0
+            for a, b, (lo, hi) in zip(start, end, bounds):
+                lo, hi = lo - radius, hi + radius
+                delta = b - a
+                if abs(delta) < 1e-9:
+                    if a < lo or a > hi:
+                        break
+                else:
+                    t0, t1 = sorted(((lo - a) / delta, (hi - a) / delta))
+                    enter, leave = max(enter, t0), min(leave, t1)
+                    if enter > leave:
+                        break
+            else:
+                if first is None or enter < first:
+                    point = tuple(a + (b - a) * enter for a, b in zip(start, end))
+                    if not self._pass_hole(point[0], point[2], "structure"):
+                        first = enter
+        return first
 
     def blocked(self, x, z):
         if math.hypot(x, z) > WORLD_LIMIT:
@@ -2299,7 +2332,7 @@ def _add_house(builder, spec):
             "building-ridge",
         )
     builder.colliders.append(
-        BoxCollider(cx, cz, width * 0.5 + 0.45, depth * 0.5 + 0.45, "house")
+        BoxCollider(cx, cz, width * 0.5 + 0.45, depth * 0.5 + 0.45, "house", (base, top + roof_height))
     )
 
 
@@ -3545,6 +3578,7 @@ class WorldGame:
         self.atmosphere = None
         self.chunk_index = None
         self.domain_manager = domain_engine.DomainManager()
+        self.combat_feel = combat_feel.CombatFeelEngine()
         generation_started = time.perf_counter()
         if scene_path is not None or scene_id is not None:
             if scene_path is not None:
@@ -3815,6 +3849,8 @@ class WorldGame:
         skill_runtime.reset_destruction(self)
         if hasattr(self, 'domain_manager'):
             self.domain_manager.reset()
+        if hasattr(self, 'combat_feel'):
+            self.combat_feel.reset()
         self.slash_system.reset()
         self.effect_engine.reset()
         self._refresh_loadout(force=True)
@@ -4367,6 +4403,8 @@ class WorldGame:
         skill_runtime.execute_composite(self, composite, pointer_distance, gesture, camera_snapshot)
     def update(self, dt, forward=0.0, strafe=0.0, sprint=False, jump=False):
         dt = _clamp(float(dt), 0.0, 0.08)
+        if self.combat_feel.step_feel_timers(dt):
+            return
         self.elapsed += dt
         if self.elapsed - self.last_loadout_check >= 0.5:
             self.last_loadout_check = self.elapsed
@@ -5528,6 +5566,19 @@ class WorldGame:
                                 "†", "#ffd598")
 
     def render(self, fps=0.0):
+        saved_pos = self.camera.position
+        offset = self.combat_feel.current_camera_shake_offset()
+        if any(offset):
+            self.camera.position = tuple(a + b for a, b in zip(saved_pos, offset))
+        try:
+            self._render_scene()
+        finally:
+            self.camera.position = saved_pos
+        self.last_fps = fps
+        self._draw_hud(fps)
+        return self.grid
+
+    def _render_scene(self):
         started = time.perf_counter()
         self.grid.clear()
         self._draw_sky()
@@ -5553,14 +5604,12 @@ class WorldGame:
         self._draw_shockwaves()
         self._draw_battle_bindings()
         self._draw_vector_control_fields()
+        self.combat_feel.draw(self)
         self._apply_cinematic_postprocess()
         if self.atmosphere is not None:
             depth_buf = getattr(self.rasterizer, "depth", None) if self.rasterizer is not None else None
             chunk_culling.apply_atmosphere_and_weather(self.grid, depth_buf, self.atmosphere, self.elapsed, columns=self.columns, rows=self.rows)
-        self.last_fps = fps
         self._draw_reality_marble()
-        self._draw_hud(fps)
-        return self.grid
 
     @property
     def scene_id(self):
