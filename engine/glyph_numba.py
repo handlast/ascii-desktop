@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from functools import lru_cache
+from collections import OrderedDict
 
 import numpy as np
 
@@ -286,8 +286,7 @@ def _render_kernel(
     )
 
 
-@lru_cache(maxsize=64)
-def _prepare_scene(entities):
+def _build_scene_arrays(entities):
     glyph_count = sum(len(entity.glyphs) for entity in entities)
     positions = np.empty((glyph_count, 3), dtype="f8")
     normals = np.empty((glyph_count, 3), dtype="f8")
@@ -349,6 +348,24 @@ def _prepare_scene(entities):
         tuple(chars),
         np.asarray([entity.splat_radius for entity in entities], dtype="i4"),
     )
+
+
+_PREPARED_SCENES = OrderedDict()
+
+
+def _prepare_scene(entities):
+    """Cache immutable scene arrays without hashing every glyph each frame."""
+    entities = tuple(entities)
+    key = tuple(id(entity) for entity in entities)
+    cached = _PREPARED_SCENES.get(key)
+    if cached is not None:
+        _PREPARED_SCENES.move_to_end(key)
+        return cached[1]
+    prepared = _build_scene_arrays(entities)
+    _PREPARED_SCENES[key] = (entities, prepared)
+    if len(_PREPARED_SCENES) > 64:
+        _PREPARED_SCENES.popitem(last=False)
+    return prepared
 
 
 def render_cells(

@@ -2,6 +2,7 @@ import os
 import random
 import sys
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 
@@ -16,6 +17,16 @@ import vector_scene  # noqa: E402
 
 @unittest.skipUnless(glyph_numba.njit is not None, "Numba backend unavailable")
 class GlyphBatchTest(unittest.TestCase):
+    def test_prepared_scene_cache_uses_entity_identity(self):
+        scene = vector_scene.SemanticMagicCasterAquarium(
+            160, 80, random.Random(40), 2.1
+        )
+        entities = tuple(scene.semantic_entities)
+        first = glyph_numba._prepare_scene(entities)
+        self.assertIs(glyph_numba._prepare_scene(entities), first)
+        equal_copy = tuple(replace(entity) for entity in entities)
+        self.assertIsNot(glyph_numba._prepare_scene(equal_copy), first)
+
     def _assert_compact_matches_scalar(self, backend):
         scene = vector_scene.SemanticMagicCasterAquarium(
             160, 80, random.Random(41), 2.1
