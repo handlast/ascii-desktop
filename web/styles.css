@@ -236,6 +236,7 @@ option { background: #090c16; }
   position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 30px; background: #050711;
   text-align: center; white-space: pre-wrap; font: 700 14px/1.6 ui-monospace, Consolas, monospace; color: #ffb3bf;
 }
+.fatal[hidden] { display: none; }
 
 @media (max-width: 900px) {
   .top-hud { left: 18px; right: 18px; top: 16px; grid-template-columns: 1fr 65px 1fr; gap: 8px; }
