@@ -140,6 +140,17 @@ def main() -> int:
             "() => window.__ANIME_ARENA__?.ready === true",
             timeout=30000,
         )
+        fatal_overlay = page.evaluate(
+            """() => {
+                const fatal = document.querySelector("#fatal");
+                return {
+                    hidden: fatal.hidden,
+                    display: getComputedStyle(fatal).display,
+                };
+            }"""
+        )
+        if not fatal_overlay["hidden"] or fatal_overlay["display"] != "none":
+            failures.append("successful arena launch left the fatal overlay visible")
         page.bring_to_front()
 
         page.keyboard.press("c")
@@ -376,6 +387,7 @@ def main() -> int:
             "render_performance": performance,
             "diagnostics": diagnostics,
             "state": state,
+            "fatal_overlay": fatal_overlay,
             "console_errors": console_errors[-20:],
             "page_errors": page_errors[-20:],
             "failures": failures,
