@@ -2,7 +2,7 @@
 
 A scene- and franchise-agnostic rule system unifying diverse supernatural domain mechanics:
 - Jujutsu Kaisen (领域展开): Refinement tug-of-war, Closed vs Open Barrier exterior shatter,
-  Sure-Hit neutralization during clashes, 0.01s timing edge, Cursed Technique Burnout,
+  pointwise Sure-Hit neutralization, actual activation timestamps, Cursed Technique Burnout,
   and Open-Domain Dust-Fuel -> Thermobaric Fuga detonation.
 - Fate (固有结界 / Reality Marble, e.g. Unlimited Blade Works): World overwrite, continuous
   World Counter-Force (世界抑止力) decay, weapon-field barrage.
@@ -13,14 +13,16 @@ A scene- and franchise-agnostic rule system unifying diverse supernatural domain
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field, replace
 
 import scene_destruction
 import sound_fx
 
 
-VOID_CLASH_STUN_SECONDS = 1.2
-VOID_STUN_COOLDOWN_SECONDS = 12.0
+VOID_CLASH_STUN_SECONDS = 0.0  # Compatibility audit key: no unconditional hard stun.
+_SURE_HIT_INTERVAL = 0.65
+_EPSILON = 1e-9
 GOJO_DOMAIN_RCT_PER_SECOND = 30.0
 
 
@@ -38,6 +40,11 @@ class DomainSpec:
     sure_hit_dps: float = 42.0
     tint_rgb: tuple[int, int, int] = (30, 12, 48)
     burnout_seconds: float = 16.0
+    maintain_hp: float = 420.0
+    outer_resistance: float = 1.0
+    inner_resistance: float = 1.0
+    shell_pressure_dps: float = 0.0
+    form: str = "standard"
 
 
 @dataclass
@@ -53,6 +60,25 @@ class ActiveDomainInstance:
     dust_fuel: float = 0.0       # Accumulated pulverized building dust (for Thermobaric Fuga!)
     fuga_detonated: bool = False
     tick_accum: float = 0.0
+    maintain_hp: float = 420.0
+    max_maintain_hp: float = 420.0
+    opened_at: float = 0.0
+    applied_until: float = 0.0
+    last_contact_at: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class _VisualDomain:
+    """Compatibility payload for legacy draw/tick readers, not a skill owner."""
+    kind: str
+    center: tuple[float, float, float]
+    remaining: float
+    duration: float
+    radius: float
+    owner_id: str
+    power_multiplier: float = 1.35
+    tick_timer: float = 0.0
+    visual_only: bool = True
 
 
 @dataclass
@@ -88,6 +114,7 @@ BUILTIN_DOMAINS: dict[str, DomainSpec] = {
         radius=42.0,
         duration=12.5,
         barrier_hp=520.0,
+        shell_pressure_dps=62.0,
         sure_hit_effect="endless_slash",
         sure_hit_dps=50.0,
         tint_rgb=(58, 10, 16),
@@ -158,18 +185,98 @@ def get_actor_domain_spec(actor) -> DomainSpec | None:
     return BUILTIN_DOMAINS.get(mapped) if mapped else None
 
 
+@dataclass(frozen=True)
+class BarrierForm:
+    radius_scale: float
+    outer_scale: float
+    inner_scale: float
+
+
+# Skill designs modify geometry/resistance, never alter the spell's ID or who owns it.
+BARRIER_FORMS = {
+    "standard": BarrierForm(1.0, 1.0, 1.0),
+    "inverted": BarrierForm(1.0, 1.6, 0.55),
+    "compact": BarrierForm(0.55, 2.1, 0.70),
+}
+
+
+def with_barrier_form(spec: DomainSpec, form: str) -> DomainSpec:
+    if spec.form == form:
+        return spec
+    variant = BARRIER_FORMS.get(form)
+    if variant is None or spec.form != "standard" or (form != "standard" and spec.domain_type != "closed_barrier"):
+        raise ValueError("unsupported barrier form")
+    return replace(
+        spec, form=form, radius=spec.radius * variant.radius_scale,
+        outer_resistance=spec.outer_resistance * variant.outer_scale,
+        inner_resistance=spec.inner_resistance * variant.inner_scale,
+    )
+
+
+def _actor_point(actor) -> tuple[float, float, float]:
+    x, z = actor.anchor
+    return float(x), float(getattr(actor, "base_y", 0.0)) + 1.5, float(z)
+
+
+def _contains(domain: ActiveDomainInstance, point: tuple[float, float, float]) -> bool:
+    return math.dist(domain.center, point) < domain.spec.radius
+
+
+def _overlaps(a: ActiveDomainInstance, b: ActiveDomainInstance) -> bool:
+    return math.dist(a.center, b.center) < a.spec.radius + b.spec.radius
+
+
+def _covered_shell(open_field: ActiveDomainInstance, closed_field: ActiveDomainInstance):
+    """Return exact fraction of a spherical shell inside an open field, and a sampled contact point."""
+    d = math.dist(closed_field.center, open_field.center)
+    shell_radius, field_radius = closed_field.spec.radius, open_field.spec.radius
+    if shell_radius <= _EPSILON or field_radius <= _EPSILON:
+        return 0.0, None
+    if d <= _EPSILON:
+        if field_radius <= shell_radius:
+            return 0.0, None
+        return 1.0, (closed_field.center[0] + shell_radius, *closed_field.center[1:])
+    cap_height = 1.0 - (shell_radius**2 + d**2 - field_radius**2) / (2.0 * shell_radius * d)
+    fraction = max(0.0, min(1.0, cap_height * 0.5))
+    if fraction <= _EPSILON:
+        return 0.0, None
+    point = tuple(c + (p - c) * shell_radius / d for c, p in zip(closed_field.center, open_field.center))
+    return fraction, point
+
+
 class DomainManager:
-    """Authoritative engine judge for Domain expansion, clashes, suppression, burnout & Fuga fuel."""
+    """Authoritative geometry, competing sure-hits, and two independent collapse resources."""
 
     def __init__(self):
-        self.active: dict[str, ActiveDomainInstance] = {}   # owner_id -> ActiveDomainInstance
+        self.active: dict[str, ActiveDomainInstance] = {}
         self.clash: DomainClashState | None = None
         self.events: list[str] = []
+        self.domain_events: deque[dict] = deque(maxlen=48)
+        self.event_sequence = 0
+        self._shell_event_at: dict[tuple[str, str], float] = {}
+        self._sim_time = 0.0
+        self._opening_credits: dict[tuple[str, str], float] = {}
 
     def reset(self):
         self.active.clear()
         self.clash = None
         self.events.clear()
+        self.domain_events.clear()
+        self._shell_event_at.clear()
+        self._opening_credits.clear()
+        self._sim_time = 0.0
+
+    def _now(self, game) -> float:
+        return max(self._sim_time, float(getattr(game, "elapsed", 0.0)))
+
+    def _record(self, kind, at, owner, *, target=None, point=None, reason=""):
+        self.event_sequence += 1
+        self.domain_events.append({
+            "seq": self.event_sequence, "kind": kind, "at": round(float(at), 6),
+            "owner": owner, "target": target,
+            "point": [round(float(v), 4) for v in point] if point is not None else None,
+            "reason": reason,
+        })
 
     def _emit(self, game, text: str):
         self.events.append(text)
@@ -199,322 +306,348 @@ class DomainManager:
         if game is not None and hasattr(game, "_set_message"):
             game._set_message(text)
 
-    def _apply_void_clash_stun(self, game, target) -> bool:
-        """Apply Unlimited Void's one-shot 1.2s clinch stun with a control cooldown."""
-        if target is None:
-            return False
-        now = float(getattr(game, "elapsed", 0.0))
-        immune_until = float(getattr(target, "_void_stun_immune_until", 0.0))
-        if now < immune_until:
-            return False
-        target.time_lock_remaining = max(
-            float(getattr(target, "time_lock_remaining", 0.0)),
-            VOID_CLASH_STUN_SECONDS,
-        )
-        target._void_stun_immune_until = now + VOID_STUN_COOLDOWN_SECONDS
-        return True
+    def _actors(self, game):
+        roster = getattr(game, "roster", None)
+        return getattr(roster, "actors", {})
 
-    def _publish_visual_domain(self, game, owner, spec: DomainSpec):
-        if game is None or not hasattr(game, "active_domains"):
+    def _publish_visual_domain(self, game, dom: ActiveDomainInstance):
+        if not hasattr(game, "active_domains"):
             return
+        # Some repo-root tools import an older shadow module, whose legacy
+        # field ticker applies combat regardless of visual_only. Never feed
+        # authoritative domains to a ticker that cannot keep them render-only.
         import skill_runtime
+        if "visual_only" not in getattr(skill_runtime.DomainExpansionField, "__dataclass_fields__", {}):
+            return
+        self._remove_visual(game, dom)
+        game.active_domains.append(_VisualDomain(
+            dom.spec.domain_id, dom.center, dom.remaining,
+            dom.spec.duration, dom.spec.radius, dom.owner_id,
+        ))
 
-        arena_c = getattr(getattr(game, "world", None), "shrine", owner.anchor)
-        center = (float(arena_c[0]), 0.0, float(arena_c[1]) - 10.0)
-        game.active_domains = [
-            domain
-            for domain in game.active_domains
-            if domain.kind != spec.domain_id
-        ]
-        game.active_domains.append(
-            skill_runtime.DomainExpansionField(
-                spec.domain_id,
-                center,
-                float(spec.duration),
-                float(spec.duration),
-                float(spec.radius),
-                1.35,
-                visual_only=True,
-                owner_id=owner.identifier,
-            )
-        )
+    @staticmethod
+    def _remove_visual(game, dom):
+        if hasattr(game, "active_domains"):
+            game.active_domains[:] = [
+                visual for visual in game.active_domains
+                if not (visual.kind == dom.spec.domain_id and getattr(visual, "owner_id", "") == dom.owner_id)
+            ]
 
     def can_expand(self, actor) -> bool:
-        if not actor.alive:
-            return False
-        if float(getattr(actor, "domain_burnout", 0.0)) > 0.0:
-            return False
-        if actor.identifier in self.active:
-            return False
-        return get_actor_domain_spec(actor) is not None
+        return (actor.alive and float(getattr(actor, "domain_burnout", 0.0)) <= 0.0
+                and actor.identifier not in self.active and get_actor_domain_spec(actor) is not None)
 
-    def expand(self, game, owner, spec: DomainSpec | None = None, *, timing_edge: float = 0.0, _is_counter: bool = False) -> ActiveDomainInstance | None:
-        """Expand an actor's domain and immediately judge tier suppression or domain clash!"""
+    def overlaps_hostile_field(self, actor) -> bool:
+        from boss_ai import are_factions_hostile
+
+        spec = get_actor_domain_spec(actor)
+        if spec is None:
+            return False
+        origin = _actor_point(actor)
+        faction = getattr(actor, "faction", "hostile")
+        return any(are_factions_hostile(faction, dom.faction)
+                   and math.dist(origin, dom.center) < spec.radius + dom.spec.radius
+                   for dom in self.active.values())
+
+    @staticmethod
+    def _competitors(a, b) -> bool:
+        from boss_ai import are_factions_hostile
+
+        return a.owner_id != b.owner_id and are_factions_hostile(a.faction, b.faction) and _overlaps(a, b)
+
+    def _choose_pairs(self):
+        domains = sorted(self.active.values(), key=lambda d: d.owner_id)
+        return [(a, b) for i, a in enumerate(domains) for b in domains[i + 1:] if self._competitors(a, b)]
+
+    def _refresh_clash(self, game, at):
+        pairs = self._choose_pairs()
+        contested = {dom.owner_id for pair in pairs for dom in pair}
+        actors = self._actors(game)
+        for dom in self.active.values():
+            dom.clashing = dom.owner_id in contested
+            if dom.clashing and dom.owner_id in actors:
+                actors[dom.owner_id].domain_clashed = True
+        if not pairs:
+            self.clash = None
+            return
+        # Legacy HUD reports one stable pair; pointwise adjudication still sees every field.
+        pair = next((pair for pair in pairs
+                     if self.clash is not None and tuple(d.owner_id for d in pair)
+                     == (self.clash.domain_a_owner, self.clash.domain_b_owner)), pairs[0])
+        a, b = pair
+        identifiers = a.owner_id, b.owner_id
+        if self.clash is None or identifiers != (self.clash.domain_a_owner, self.clash.domain_b_owner):
+            self.clash = DomainClashState(*identifiers)
+            d = math.dist(a.center, b.center)
+            along = (max(0.0, d - b.spec.radius) + min(d, a.spec.radius)) * 0.5
+            point = (tuple(x + (y - x) * along / d for x, y in zip(a.center, b.center))
+                     if d > _EPSILON else a.center)
+            self._record("clash_start", at, a.owner_id, target=b.owner_id, point=point, reason="overlap")
+            self._emit(game, f"DOMAIN CLASH! {a.spec.display_name} VS {b.spec.display_name}")
+        self.clash.elapsed = max(0.0, at - max(a.opened_at, b.opened_at))
+        self.clash.balance = self._integrity(a) - self._integrity(b)
+
+    @staticmethod
+    def _integrity(dom):
+        shell = max(0.0, dom.barrier_hp / max(1.0, dom.max_barrier_hp))
+        caster = max(0.0, dom.maintain_hp / max(1.0, dom.max_maintain_hp))
+        return min(shell, caster) if dom.spec.domain_type == "closed_barrier" else caster
+
+    def expand(self, game, owner, spec: DomainSpec | None = None, *, timing_edge: float = 0.0,
+               _is_counter: bool = False, form: str = "standard") -> ActiveDomainInstance | None:
+        """Open at actual simulation time. Legacy timing_edge is accepted but never adjudicates."""
         spec = spec or get_actor_domain_spec(owner)
         if spec is None or not self.can_expand(owner):
             return None
-
-        ax, az = owner.anchor
-        by = float(getattr(owner, "base_y", 0.0))
+        if form != "standard":
+            spec = with_barrier_form(spec, form)
+        at = self._now(game)
+        self._sim_time = at
         inst = ActiveDomainInstance(
-            spec=spec,
-            owner_id=owner.identifier,
-            faction=getattr(owner, "faction", "hostile"),
-            center=(float(ax), by + 1.5, float(az)),
-            remaining=spec.duration,
-            barrier_hp=spec.barrier_hp,
-            max_barrier_hp=spec.barrier_hp,
+            spec, owner.identifier, getattr(owner, "faction", "hostile"), _actor_point(owner),
+            spec.duration, spec.barrier_hp, spec.barrier_hp, maintain_hp=spec.maintain_hp,
+            max_maintain_hp=spec.maintain_hp, opened_at=at, applied_until=at,
         )
-
-        # Check against any existing hostile active domain!
-        import boss_ai
-
-        hostile_existing = [
-            d for d in self.active.values()
-            if boss_ai.are_factions_hostile(inst.faction, d.faction)
-        ]
-        if hostile_existing:
-            rival = hostile_existing[0]
-            tier_diff = spec.tier - rival.spec.tier
-            # Rule 1 (Ghost Domain / Ontological Tier Domination): >=2 tiers higher instantly swallows rival!
-            if tier_diff >= 2:
-                self._collapse_domain(game, rival, f"层数压制！{spec.domain_id.upper().replace('_', ' ')}(Lv.{spec.tier}) 瞬间吞噬了 {rival.spec.display_name}(Lv.{rival.spec.tier})！")
-                self.active[owner.identifier] = inst
-                self._publish_visual_domain(game, owner, spec)
-                return inst
-            if tier_diff <= -2:
-                owner.domain_burnout = spec.burnout_seconds
-                self._emit(game, f"展开失败！{spec.domain_id.upper().replace('_', ' ')}(Lv.{spec.tier}) 被 {rival.spec.display_name}(Lv.{rival.spec.tier}) 层数彻底压制！")
-                return None
-
-            # Rule 2 (JJK / Peer-Tier Domain Clash): enter active tug-of-war!
-            inst.clashing = True
-            rival.clashing = True
-            owner.domain_clashed = True
-            if game is not None and hasattr(game, "roster"):
-                rival_actor = game.roster.actors.get(rival.owner_id)
-                if rival_actor is not None:
-                    rival_actor.domain_clashed = True
-            self.active[owner.identifier] = inst
-            # Initial balance incorporates tier difference (+/-1) + refinement + 0.01s timing edge
-            init_bal = max(-0.45, min(0.45, tier_diff * 0.22 + (spec.refinement - rival.spec.refinement) * 0.006 + timing_edge))
-            self.clash = DomainClashState(
-                domain_a_owner=owner.identifier,
-                domain_b_owner=rival.owner_id,
-                balance=init_bal,
-            )
-            if (
-                spec.domain_id == "unlimited_void"
-                and rival.spec.domain_id == "malevolent_shrine"
-                and float(timing_edge) >= 0.01
-                and rival_actor is not None
-            ):
-                self._apply_void_clash_stun(game, rival_actor)
-            self._publish_visual_domain(game, owner, spec)
-            sound_fx.play("domain")
-            vre = getattr(game, "vector_rule_engine", None)
-            if vre is not None and hasattr(vre, "record_rule"):
-                vre.record_rule("R61", f"领域对拼·{spec.display_name} VS {rival.spec.display_name}", outcome="domain", dom=3.0, elapsed=float(getattr(game, "elapsed", 0.0)), cooldown=0.5)
-            self._emit(game, f"DOMAIN CLASH! {spec.domain_id.upper()} VS {rival.spec.domain_id.upper()}")
-            return inst
-
+        rivals = sorted((d for d in self.active.values() if self._competitors(inst, d)),
+                        key=lambda d: (-d.spec.tier, d.owner_id))
+        if rivals and rivals[0].spec.tier >= spec.tier + 2:
+            owner.domain_burnout = spec.burnout_seconds
+            self._record("collapse", at, inst.owner_id, target=rivals[0].owner_id,
+                         point=inst.center, reason="tier_suppression")
+            self._emit(game, f"展开失败！{spec.display_name} 被 {rivals[0].spec.display_name} 层数压制！")
+            return None
+        for rival in rivals:
+            if spec.tier >= rival.spec.tier + 2:
+                self._collapse_domain(game, rival, "tier_suppression", at, winner=inst.owner_id)
+                continue
+            lead = at - rival.opened_at
+            if lead <= _EPSILON or not _contains(rival, inst.center):
+                continue
+            if any(self._competitors(rival, other) and _contains(other, inst.center)
+                   for other in self.active.values()):
+                continue
+            # Flush only an as-yet unpaid tail. Earlier regular ticks must not be paid twice.
+            # This is a missed-rival coverage event, not a hard-coded per-skill stun.
+            exposure = min(lead, max(0.0, at - rival.applied_until))
+            already_hit = math.isclose(rival.last_contact_at.get(inst.owner_id, -math.inf),
+                                       rival.applied_until, abs_tol=_EPSILON, rel_tol=0.0)
+            if exposure > _EPSILON and rival.spec.sure_hit_dps > 0.0:
+                self._apply_sure_hit(game, rival, owner, exposure, at)
+                self._opening_credits[(rival.owner_id, inst.owner_id)] = at
+                already_hit = True
+            if already_hit:
+                self._record("opening_hit", at, rival.owner_id, target=inst.owner_id,
+                             point=inst.center, reason="unopposed_activation")
+                if not owner.alive:
+                    return None
         self.active[owner.identifier] = inst
-        self._publish_visual_domain(game, owner, spec)
+        self._publish_visual_domain(game, inst)
+        self._refresh_clash(game, at)
         sound_fx.play("domain")
-        self._emit(game, f"领域展开 · {spec.domain_id.upper().replace('_', ' ')} ({spec.domain_type.upper()} Lv.{spec.tier})")
-
-        # V21: Guaranteed Rival Counter-Domain Expansion so Unlimited Void vs Malevolent Shrine clash is always visibly staged!
-        if not _is_counter and game is not None and hasattr(game, "roster"):
-            for cand in game.roster.actors.values():
-                if cand is owner or not getattr(cand, "alive", False):
-                    continue
-                if not boss_ai.are_factions_hostile(inst.faction, getattr(cand, "faction", "hostile")):
-                    continue
-                cand_spec = get_actor_domain_spec(cand)
-                if cand_spec is None or abs(cand_spec.tier - spec.tier) >= 2:
-                    continue
-                if self.can_expand(cand):
-                    self.expand(game, cand, cand_spec, timing_edge=0.0, _is_counter=True)
-                    break
+        if not inst.clashing:
+            self._emit(game, f"领域展开 · {spec.display_name} ({spec.domain_type.upper()} Lv.{spec.tier})")
         return inst
 
-    def _collapse_domain(self, game, dom: ActiveDomainInstance, reason: str):
+    def _collapse_domain(self, game, dom, reason, at, *, winner=None, point=None):
         self.active.pop(dom.owner_id, None)
-        if game is not None and hasattr(game, "active_domains"):
-            game.active_domains = [
-                visual
-                for visual in game.active_domains
-                if not (
-                    visual.kind == dom.spec.domain_id
-                    and getattr(visual, "owner_id", "") == dom.owner_id
-                )
-            ]
-        if game is not None and hasattr(game, "roster"):
-            owner = game.roster.actors.get(dom.owner_id)
-            if owner is not None:
-                owner.domain_burnout = max(float(getattr(owner, "domain_burnout", 0.0)), float(dom.spec.burnout_seconds))
-                self._emit(game, f"术式熔断！{owner.preset.upper().replace('_', ' ')} 领域崩解后陷入 {owner.domain_burnout:.1f}s 术式熔断（无法使用固有术式）！")
-        if self.clash is not None and dom.owner_id in (self.clash.domain_a_owner, self.clash.domain_b_owner):
-            other_id = (
-                self.clash.domain_b_owner
-                if dom.owner_id == self.clash.domain_a_owner
-                else self.clash.domain_a_owner
-            )
-            other = self.active.get(other_id)
-            if other is not None:
-                other.clashing = False
-            self.clash = None
+        self._remove_visual(game, dom)
+        self._shell_event_at = {pair: t for pair, t in self._shell_event_at.items() if dom.owner_id not in pair}
+        self._opening_credits = {pair: t for pair, t in self._opening_credits.items() if dom.owner_id not in pair}
+        owner = self._actors(game).get(dom.owner_id)
+        if owner is not None:
+            owner.domain_burnout = max(float(getattr(owner, "domain_burnout", 0.0)), dom.spec.burnout_seconds)
+        self._record("collapse", at, dom.owner_id, target=winner, point=point or dom.center, reason=reason)
         vre = getattr(game, "vector_rule_engine", None)
         if vre is not None and hasattr(vre, "record_rule"):
-            vre.record_rule("R78", f"领域结界破碎·碎片离心飞散 ({dom.spec.display_name})", outcome="domain", dom=2.2, elapsed=float(getattr(game, "elapsed", 0.0)), cooldown=0.2)
-        self._emit(game, reason)
+            vre.record_rule("R78", f"领域结界破碎·碎片离心飞散 ({dom.spec.display_name})",
+                            outcome="domain", dom=2.2, elapsed=at, cooldown=0.2)
+        self._emit(game, f"{dom.spec.display_name} 领域崩解：{reason}，术式熔断")
 
     def notify_owner_damaged(self, game, owner_id: str, damage: float):
-        """Taking damage directly shakes the caster's domain barrier (JJK canon!)."""
+        """Submitted health damage strains the caster, not their shell. Collapse is batched."""
         dom = self.active.get(owner_id)
-        if dom is None:
+        if dom is not None and math.isfinite(damage) and damage > 0.0:
+            dom.maintain_hp = max(0.0, dom.maintain_hp - float(damage))
+
+    def apply_shell_damage(self, owner_id, source_point, impact_point, damage) -> float:
+        """Apply a verified contact on a closed shell using the source side's resistance."""
+        dom = self.active.get(owner_id)
+        if dom is None or dom.spec.domain_type != "closed_barrier" or damage <= 0 or not math.isfinite(damage):
+            return 0.0
+        radius = dom.spec.radius
+        if not math.isclose(math.dist(dom.center, impact_point), radius, abs_tol=1e-5):
+            return 0.0
+        resistance = dom.spec.inner_resistance if _contains(dom, source_point) else dom.spec.outer_resistance
+        amount = min(dom.barrier_hp, damage / max(resistance, _EPSILON))
+        dom.barrier_hp -= amount
+        return amount
+
+    def _apply_sure_hit(self, game, dom, target, dt, at):
+        damage = dom.spec.sure_hit_dps * dt
+        before = target.hp
+        if dom.spec.sure_hit_effect == "info_overload":
+            target.vector_mode = "domain_void"
+            # Control is produced by exposure, not by skill identity or a fixed clash stun.
+            target.vector_control_remaining = max(float(getattr(target, "vector_control_remaining", 0.0)), dt)
+        elif dom.spec.sure_hit_effect == "ghost_suppression":
+            target.speed = max(0.55, target.speed * (0.96 ** (dt / _SURE_HIT_INTERVAL)))
+        if hasattr(target, "apply_damage"):
+            target.apply_damage(damage, poise_damage=damage * 0.5)
+        elif hasattr(target, "apply_hp_damage"):
+            target.apply_hp_damage(damage)
+        else:
+            target.hp = max(0.0, target.hp - damage)
+        applied = max(0.0, before - target.hp)
+        if applied > _EPSILON or dom.spec.sure_hit_effect == "info_overload":
+            dom.last_contact_at[target.identifier] = at
+        self.notify_owner_damaged(game, target.identifier, applied)
+
+    def _resolve_losses(self, game, at, losses, pairs):
+        if not losses:
             return
-        dom.barrier_hp -= float(damage) * (0.55 if dom.clashing else 1.15)
-        if self.clash is not None:
-            shift = min(0.10, float(damage) / 720.0)
-            if owner_id == self.clash.domain_a_owner:
-                self.clash.balance -= shift
-            elif owner_id == self.clash.domain_b_owner:
-                self.clash.balance += shift
-        if dom.barrier_hp <= 0.0:
-            self._collapse_domain(game, dom, f"{dom.spec.domain_id.upper().replace('_', ' ')} 因施法者重伤而崩解！(术式熔断)")
+        rivals = {oid: set() for oid in losses}
+        for a, b in pairs:
+            if a.owner_id in losses:
+                rivals[a.owner_id].add(b.owner_id)
+            if b.owner_id in losses:
+                rivals[b.owner_id].add(a.owner_id)
+        for oid, (cause, point) in sorted(losses.items()):
+            dom = self.active[oid]
+            simultaneous = sorted(rivals[oid] & losses.keys())
+            winner = None if simultaneous else next(iter(sorted(rivals[oid])), None)
+            self._collapse_domain(game, dom, "mutual" if simultaneous else cause, at, winner=winner, point=point)
+
+    def _collect_losses(self, actors, shell_contacts):
+        losses = {}
+        for oid, dom in self.active.items():
+            actor = actors.get(oid)
+            if actor is None or not actor.alive:
+                losses[oid] = ("owner_down", None)
+            elif dom.maintain_hp <= _EPSILON:
+                losses[oid] = ("caster_broken", None)
+            elif dom.spec.domain_type == "closed_barrier" and dom.barrier_hp <= _EPSILON:
+                losses[oid] = ("shell_broken", shell_contacts.get(oid))
+            elif dom.remaining <= _EPSILON:
+                losses[oid] = ("expired", None)
+        return losses
 
     def update(self, game, dt: float):
-        """Step domain burnout timers, active clashes, sure-hit effects, and Shrine Dust-Fuel -> Fuga."""
         if dt <= 0.0:
             return
         import boss_ai
 
-        # 1) Decay domain burnout on all actors
-        actors = list(game.roster.actors.values()) if (game is not None and hasattr(game, "roster")) else []
-        by_id = {a.identifier: a for a in actors}
-        for a in actors:
-            a._domain_rct_active = False
-            bo = float(getattr(a, "domain_burnout", 0.0))
-            if bo > 0.0:
-                a.domain_burnout = max(0.0, bo - dt)
+        if not self.active:
+            self._sim_time = max(self._sim_time + dt, float(getattr(game, "elapsed", 0.0)))
+        else:
+            self._sim_time = max(self._sim_time + dt, float(getattr(game, "elapsed", 0.0)),
+                                 max(d.opened_at for d in self.active.values()))
+        at = self._sim_time
+        by_id = self._actors(game)
+        actors = sorted(by_id.values(), key=lambda a: a.identifier)
+        for actor in actors:
+            actor._domain_rct_active = False
+            if getattr(actor, "domain_burnout", 0.0) > 0.0:
+                actor.domain_burnout = max(0.0, actor.domain_burnout - dt)
+        if not self.active:
+            return
 
-        # 2) Expire dead-owner or timed-out domains
-        for oid, dom in list(self.active.items()):
-            owner = by_id.get(oid)
-            # Reality Marbles experience extra World Counter-Force (世界抑止力) drain!
+        pairs = self._choose_pairs()
+        contacts = {}
+        active_step = {}
+        for dom in self.active.values():
             decay = 1.25 if dom.spec.domain_type == "reality_marble" else 1.0
+            active_step[dom.owner_id] = min(dt, max(0.0, dom.remaining / decay))
             dom.remaining -= dt * decay
-            if owner is None or not owner.alive:
-                self._collapse_domain(game, dom, f"{dom.spec.domain_id.upper().replace('_', ' ')} 随施法者倒下而消散。")
-            elif dom.remaining <= 0.0:
-                self._collapse_domain(game, dom, f"{dom.spec.domain_id.upper().replace('_', ' ')} 持续时间结束。")
-
-        # 3) Judge active Domain Clash (Tug-of-War + Open vs Closed Barrier Exterior Shatter!)
-        if self.clash is not None:
-            dom_a = self.active.get(self.clash.domain_a_owner)
-            dom_b = self.active.get(self.clash.domain_b_owner)
-            if dom_a is None or dom_b is None:
-                self.clash = None
-            else:
-                self.clash.elapsed += dt
-                # Refinement & tier drift
-                rate = (
-                    (dom_a.spec.refinement - dom_b.spec.refinement) * 0.012
-                    + (dom_a.spec.tier - dom_b.spec.tier) * 0.14
-                )
-                # Open Barrier vs Closed Barrier (e.g., Malevolent Shrine slashing Unlimited Void from outside!)
-                if dom_a.spec.domain_type == "open_barrier" and dom_b.spec.domain_type == "closed_barrier":
-                    dom_b.barrier_hp -= 24.0 * dt
-                    rate += 0.045
-                elif dom_b.spec.domain_type == "open_barrier" and dom_a.spec.domain_type == "closed_barrier":
-                    dom_a.barrier_hp -= 24.0 * dt
-                    rate -= 0.045
-                self.clash.balance = max(-1.0, min(1.0, self.clash.balance + rate * dt))
-
-                if dom_b.barrier_hp <= 0.0 or self.clash.balance >= 1.0:
-                    self._collapse_domain(game, dom_b, f"领域对拼胜负已分！{dom_a.spec.display_name} 击碎了 {dom_b.spec.display_name}！")
-                elif dom_a.barrier_hp <= 0.0 or self.clash.balance <= -1.0:
-                    self._collapse_domain(game, dom_a, f"领域对拼胜负已分！{dom_b.spec.display_name} 击碎了 {dom_a.spec.display_name}！")
-
-        # 4) Execute Uncontested Sure-Hit Effects (while clashing, sure-hits cancel out!)
-        for oid, dom in list(self.active.items()):
-            if dom.clashing:
+        for a, b in pairs:
+            outer, shell = (a, b) if a.spec.domain_type == "open_barrier" else (b, a)
+            if outer.spec.domain_type != "open_barrier" or shell.spec.domain_type != "closed_barrier":
                 continue
-            dom.tick_accum += dt
-            if dom.tick_accum < 0.65:
-                continue
-            dom.tick_accum = 0.0
-            owner = by_id.get(oid)
-            if owner is None or not owner.alive:
-                continue
+            fraction, point = _covered_shell(outer, shell)
+            quality = outer.spec.refinement / max(shell.spec.refinement, 1.0)
+            contact_dt = min(active_step[outer.owner_id], active_step[shell.owner_id])
+            damage = outer.spec.shell_pressure_dps * fraction * contact_dt * quality
+            if damage > _EPSILON:
+                shell.barrier_hp = max(0.0, shell.barrier_hp - damage / max(shell.spec.outer_resistance, _EPSILON))
+                contacts[shell.owner_id] = point
+                pair = outer.owner_id, shell.owner_id
+                if at - self._shell_event_at.get(pair, -math.inf) >= 0.35:
+                    self._shell_event_at[pair] = at
+                    self._record("shell_hit", at, outer.owner_id, target=shell.owner_id, point=point, reason="exterior_coverage")
 
-            # Environment shredding & Shrine Dust-Fuel accumulation (only when NOT clashing!)
-            if dom.spec.sure_hit_effect == "endless_slash" and game is not None:
-                hits = scene_destruction.destroy(game, "shred", dom.center, min(dom.spec.radius * 0.55, 14.0), strength=1.35)
-                dom.dust_fuel += 22.0 + min(30.0, hits * 0.15)
-
-            # Apply Sure-Hit to all hostile actors inside radius
+        # Stage hits against the fields valid at the beginning of the step, then
+        # resolve every shell/caster loss together. Existing cancellation cannot
+        # retroactively become damage on the same step that a rival collapses.
+        domains = sorted(self.active.values(), key=lambda d: d.owner_id)
+        live_at_start = {
+            d.owner_id for d in domains if (d.owner_id in by_id and by_id[d.owner_id].alive)
+            and d.maintain_hp > _EPSILON and active_step[d.owner_id] > _EPSILON
+        }
+        pulses = []
+        for dom in domains:
+            elapsed = min(active_step[dom.owner_id], max(0.0, at - dom.applied_until))
+            start = at - elapsed
+            dom.applied_until = at
+            if dom.owner_id not in live_at_start or elapsed <= _EPSILON:
+                continue
             for target in actors:
-                if target is owner or not target.alive:
+                if not target.alive or target.identifier == dom.owner_id or not getattr(target, "roster_visible", True):
                     continue
                 if not boss_ai.are_factions_hostile(dom.faction, getattr(target, "faction", "hostile")):
                     continue
-                dist = math.hypot(target.anchor[0] - dom.center[0], target.anchor[1] - dom.center[2])
-                if dist > dom.spec.radius:
+                point = _actor_point(target)
+                if not _contains(dom, point) or any(self._competitors(dom, rival) and _contains(rival, point) for rival in domains):
                     continue
-                dmg = dom.spec.sure_hit_dps * 0.65
-                if dom.spec.sure_hit_effect == "info_overload":
-                    # Unlimited Void's damage/rule pressure is authoritative here. Hard control
-                    # is granted only once by the explicit 0.01s clash winner above.
-                    target.vector_mode = "domain_void"
-                    target.vector_control_remaining = max(
-                        float(getattr(target, "vector_control_remaining", 0.0)),
-                        0.18,
-                    )
-                elif dom.spec.sure_hit_effect == "ghost_suppression":
-                    target.speed = max(0.55, target.speed * 0.96)
-                if hasattr(target, "apply_damage"):
-                    target.apply_damage(dmg, poise_damage=dmg * 0.5)
-                else:
-                    target.hp = max(0.0, target.hp - dmg)
+                already_paid = self._opening_credits.pop((dom.owner_id, target.identifier), start)
+                exposure = min(elapsed, max(0.0, at - max(already_paid, start)))
+                if exposure > _EPSILON:
+                    pulses.append((dom, target, exposure))
 
-            # Canonical Chapter 259: Uncontested Open-Barrier Shrine + full Dust Fuel -> Thermobaric Fuga!
-            if (
-                dom.spec.sure_hit_effect == "endless_slash"
-                and not dom.fuga_detonated
-                and dom.dust_fuel >= 100.0
-            ):
-                dom.fuga_detonated = True
-                if game is not None:
-                    scene_destruction.queue_wave(game, "erase", dom.center, min(dom.spec.radius * 0.65, 18.0), strength=2.0, speed=30.0)
-                for target in actors:
-                    if target is owner or not target.alive:
-                        continue
-                    if not boss_ai.are_factions_hostile(dom.faction, getattr(target, "faction", "hostile")):
-                        continue
-                    dist = math.hypot(target.anchor[0] - dom.center[0], target.anchor[1] - dom.center[2])
-                    if dist <= dom.spec.radius:
-                        # Thermobaric Fuga obliterates unadapted Mahoraga & deals huge AoE damage!
-                        burst = 360.0 if target.preset == "mahoraga" and "fire" not in target.adaptation_immune else 175.0
-                        if hasattr(target, "apply_damage"):
-                            target.apply_damage(burst, poise_damage=200.0)
-                        else:
-                            target.hp = max(0.0, target.hp - burst)
-                sound_fx.play("fuga")
-                self._emit(game, f"灶·开 (THERMOBARIC FUGA)！{dom.spec.domain_id.upper().replace('_', ' ')} 引爆漫天建筑粉尘产生温压核爆！")
-
-        # Gojo's max-output reverse cursed technique belongs to the authoritative
-        # domain duel rules, not the legacy ASCII field ticker.
+        for dom, target, exposure in pulses:
+            self._apply_sure_hit(game, dom, target, exposure, at)
+        self._resolve_losses(game, at, self._collect_losses(by_id, contacts), pairs)
+        self._refresh_clash(game, at)
+        for dom in self.active.values():
+            if dom.clashing or dom.spec.sure_hit_effect != "endless_slash":
+                continue
+            dom.tick_accum += dt
+            if dom.tick_accum + _EPSILON >= _SURE_HIT_INTERVAL:
+                dom.tick_accum %= _SURE_HIT_INTERVAL
+                self._step_shrine(game, dom, actors, at)
+        self._resolve_losses(game, at, self._collect_losses(by_id, contacts), self._choose_pairs())
+        self._refresh_clash(game, at)
         if self.active:
             for actor in actors:
-                if actor.preset != "gojo_satoru" or not actor.alive:
-                    continue
-                actor._domain_rct_active = True
-                actor.hp = min(
-                    actor.max_hp,
-                    actor.hp + GOJO_DOMAIN_RCT_PER_SECOND * dt,
-                )
+                if actor.preset == "gojo_satoru" and actor.alive:
+                    actor._domain_rct_active = True
+                    actor.hp = min(actor.max_hp, actor.hp + GOJO_DOMAIN_RCT_PER_SECOND * dt)
+
+    def _step_shrine(self, game, dom, actors, at):
+        import boss_ai
+
+        if getattr(game, "rasterizer", None) is None:
+            return
+        hits = scene_destruction.destroy(game, "shred", dom.center, min(dom.spec.radius * 0.55, 14.0),
+                                         strength=1.35)
+        dom.dust_fuel += 22.0 + min(30.0, hits * 0.15)
+        if dom.fuga_detonated or dom.dust_fuel < 100.0:
+            return
+        dom.fuga_detonated = True
+        scene_destruction.queue_wave(game, "erase", dom.center, min(dom.spec.radius * 0.65, 18.0), strength=2.0, speed=30.0)
+        for target in actors:
+            if (target.alive and target.identifier != dom.owner_id
+                    and boss_ai.are_factions_hostile(dom.faction, getattr(target, "faction", "hostile"))
+                    and _contains(dom, _actor_point(target))):
+                burst = 360.0 if target.preset == "mahoraga" and "fire" not in target.adaptation_immune else 175.0
+                before = target.hp
+                if hasattr(target, "apply_damage"):
+                    target.apply_damage(burst, poise_damage=200.0)
+                elif hasattr(target, "apply_hp_damage"):
+                    target.apply_hp_damage(burst)
+                else:
+                    target.hp = max(0.0, target.hp - burst)
+                self.notify_owner_damaged(game, target.identifier, max(0.0, before - target.hp))
+        sound_fx.play("fuga")
+        self._emit(game, f"灶·开 (THERMOBARIC FUGA)！{dom.spec.display_name} 引爆建筑粉尘！")
 
     def hud_status(self) -> str:
         """Concise status string for WorldGame HUD."""

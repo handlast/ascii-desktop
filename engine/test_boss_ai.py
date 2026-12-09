@@ -220,14 +220,14 @@ class UniversalBossAITest(unittest.TestCase):
                 game.close()
 
 
-    def test_vision_range_ambush_snipe_and_focus_fire_weakest(self):
+    def test_vision_range_cautious_gojo_and_focus_fire_weakest(self):
         import shinjuku_duel
         with tempfile.TemporaryDirectory(prefix="tactical-ai-") as td:
             game = world_game.WorldGame(96, 32, backend="raster", runtime_dir=Path(td), scene_id="shibuya_crossing")
             try:
                 game.world.boss.roster_visible = False
                 game.world.boss.dead = True
-                # Place Gojo (vision 92m, snipe 84m) 76m away from Sukuna (vision 70m) -> Gojo sees Sukuna, Sukuna does NOT see Gojo yet!
+                # Place Gojo (vision 92m) 76m away from Sukuna (vision 70m) -> Gojo sees Sukuna, Sukuna does NOT see Gojo yet!
                 sp_g = world_runtime.basic_spawn(shinjuku_duel.GOJO_PRESET, anchor=(-38.0, 0.0), hp=1800.0, faction="team_a")
                 sp_s = world_runtime.basic_spawn(shinjuku_duel.SUKUNA_PRESET, anchor=(38.0, 0.0), hp=1850.0, faction="team_b")
                 gojo = game.roster._create_dynamic_actor(sp_g)
@@ -237,17 +237,18 @@ class UniversalBossAITest(unittest.TestCase):
                 game.roster.actors[gojo.identifier] = gojo
                 game.roster.actors[sukuna.identifier] = sukuna
 
-                # Sukuna cannot detect Gojo at 76m (> 70m vision) before being sniped
+                # Sukuna cannot detect Gojo at 76m (> 70m vision) before receiving combat aggro
                 self.assertIsNone(boss_ai._select_target(game, sukuna, [gojo, sukuna]))
                 self.assertIs(boss_ai._select_target(game, gojo, [gojo, sukuna]), sukuna)
 
-                # Step -> Gojo launches opening Hollow Purple ambush snipe, alerting Sukuna!
+                # This named preset no longer ignores its earned-opening gate.
                 evs = []
                 for _ in range(50):
                     evs.extend(boss_ai.step_all(game, 0.05))
-                self.assertTrue(any("ambush_snipe:hollow_purple" in e for e in evs), evs)
-                self.assertLess(sukuna.hp, 1850.0)
-                # After being hit, Sukuna immediately locks aggro onto Gojo even at long range!
+                self.assertFalse(any("purple" in e for e in evs), evs)
+                # Attack aggro still permits a target outside ordinary vision.
+                gojo.anchor, sukuna.anchor = (-38.0, 0.0), (38.0, 0.0)
+                boss_ai.register_aggro(sukuna, gojo.identifier, 185.0)
                 self.assertIs(boss_ai._select_target(game, sukuna, [gojo, sukuna]), gojo)
 
                 # Focus-fire test: spawn fragile healer Agito beside Sukuna -> Gojo prioritizes Agito!

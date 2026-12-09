@@ -98,6 +98,7 @@ class ArenaBridge:
         self._start_game(scene_id)
 
     def _start_game(self, scene_id: str):
+        domain_sequence = self.game.domain_manager.event_sequence if self.game is not None else 0
         self.close()
         self.scene_id = scene_id
         self._runtime = tempfile.TemporaryDirectory(
@@ -112,6 +113,7 @@ class ArenaBridge:
             scene_id=scene_id,
             duel_preset="shinjuku",
         )
+        self.game.domain_manager.event_sequence = domain_sequence
         self.game.battle_phase = 1
         self.game.battle_phase_label = "PHASE 1: OPENING CLASH"
         self.game.time_scale = 1.0
@@ -481,8 +483,12 @@ class ArenaBridge:
             percent = int(max(0, min(100, round((manager.clash.balance + 1.0) * 50.0))))
         domains = []
         for instance in manager.active.values():
-            is_a = manager.clash is not None and manager.clash.domain_a_owner == instance.owner_id
-            side = "A" if is_a else ("B" if manager.clash is not None else "")
+            side = ""
+            if manager.clash is not None:
+                if manager.clash.domain_a_owner == instance.owner_id:
+                    side = "A"
+                elif manager.clash.domain_b_owner == instance.owner_id:
+                    side = "B"
             clash_percent = percent if side != "B" else 100 - percent
             domains.append(
                 {
@@ -492,7 +498,13 @@ class ArenaBridge:
                     "center": [round(float(v), 3) for v in instance.center],
                     "radius": round(float(instance.spec.radius), 2),
                     "remaining": round(float(instance.remaining), 3),
-                    "clash_percent": clash_percent if manager.clash is not None else 100,
+                    "clash_percent": clash_percent if side else 100,
+                    "barrier_hp": round(float(instance.barrier_hp), 3),
+                    "max_barrier_hp": round(float(instance.max_barrier_hp), 3),
+                    "maintain_hp": round(float(instance.maintain_hp), 3),
+                    "max_maintain_hp": round(float(instance.max_maintain_hp), 3),
+                    "clashing": instance.clashing,
+                    "form": instance.spec.form,
                     "side": side,
                     "dust_fuel": round(float(instance.dust_fuel), 1),
                 }
@@ -584,6 +596,7 @@ class ArenaBridge:
                 for arc in self.game.combat_feel.slash_arcs
             ],
             "domains": self._serialize_domains(),
+            "domain_events": list(manager.domain_events),
             "shock_rings": [
                 {
                     "center": [round(float(v), 3) for v in ring.center],
@@ -692,29 +705,44 @@ class ArenaBridge:
 
     def _clear_domains(self):
         manager = self.game.domain_manager
-        manager.active.clear()
-        manager.clash = None
+        manager.reset()
         self.game.active_domains.clear()
         for actor in self.game.roster.actors.values():
             actor.domain_burnout = 0.0
             actor.domain_clashed = False
 
-    def _open_domain(self, actor, skill: str, timing_edge=0.0):
-        if actor is None:
+    def _open_domain(self, actor, skill: str, timing_edge=0.0, *, form="standard"):
+        # timing_edge remains a compatible argument for old animation producers.
+        spec = domain_engine.get_actor_domain_spec(actor) if actor is not None else None
+        if spec is None or spec.domain_id != skill:
             return None
-        actor.domain_burnout = 0.0
-        return self.game.domain_manager.expand(
-            self.game,
-            actor,
-            timing_edge=timing_edge,
-        )
+        return self.game.domain_manager.expand(self.game, actor, spec, form=form)
 
-    def _cast_domain_war(self):
+    def _cast_domain_war(self, *, form="standard", restage=False):
         gojo = self._duelist(shinjuku_duel.GOJO_PRESET)
         sukuna = self._duelist(shinjuku_duel.SUKUNA_PRESET)
+        if gojo is None or sukuna is None:
+            return False
+        closed = domain_engine.with_barrier_form(domain_engine.get_actor_domain_spec(gojo), form)
+        opened = domain_engine.get_actor_domain_spec(sukuna)
+        if math.dist(domain_engine._actor_point(gojo), domain_engine._actor_point(sukuna)) >= closed.radius + opened.radius:
+            if not restage:
+                return False
+            # A deliberate demo can stage contestants, without faking a rule
+            # outcome, erasing terrain damage or resetting their actual HP.
+            cx, cz = self.game.world.shrine
+            for actor, ax in ((gojo, cx - 7.0), (sukuna, cx + 7.0)):
+                boss_ai._move_actor(self.game, actor, ax - actor.anchor[0], cz - actor.anchor[1],
+                                    allow_wall_pass=True)
+                actor.base_y = self.game.collision.ground_height(*actor.anchor)
+                actor._jump_vy = 0.0
+                actor._rooftop_box_id = None
+                actor._rooftop_cd = max(float(getattr(actor, "_rooftop_cd", 0.0)), 2.0)
         self._clear_domains()
+        # This is a scripted round start, not an advantage: both casts share
+        # the actual game elapsed time; insertion order is not a tie breaker.
         shrine = self._open_domain(sukuna, "malevolent_shrine")
-        void = self._open_domain(gojo, "unlimited_void", timing_edge=0.01)
+        void = self._open_domain(gojo, "unlimited_void", form=form)
         return bool(shrine and void)
 
     def _nearest_building(self):
@@ -725,9 +753,20 @@ class ArenaBridge:
             key=lambda item: _distance((item["pos"][0], item["pos"][2]), center),
         )
 
-    def _spawn_skill(self, actor, skill: str):
+    def _world_slash_ready(self, actor):
+        return (
+            actor is not None
+            and actor.preset == shinjuku_duel.SUKUNA_PRESET
+            and shinjuku_duel.world_slash_ready(actor, self._opponent(actor))
+        )
+
+    def _spawn_skill(self, actor, skill: str, *, aim=None):
+        if actor is None:
+            return False
         opponent = self._opponent(actor)
         if opponent is None:
+            return False
+        if skill == "world_cutting_slash" and not self._world_slash_ready(actor):
             return False
         profile = boss_ai.SKILL_DAMAGE_PROFILE.get(
             skill,
@@ -740,12 +779,13 @@ class ArenaBridge:
                 actor.faction,
                 skill,
                 boss_ai._actor_pos(actor),
-                boss_ai._actor_pos(opponent),
+                aim if skill == "world_cutting_slash" and aim is not None else boss_ai._actor_pos(opponent),
                 power=base_damage,
                 dest_mode=mode,
                 dest_radius=radius,
                 strength=strength,
             )
+            shinjuku_duel.record_completed_duel_skill(actor, opponent, skill)
             return True
         boss_ai._apply_damage_to_actor(
             self.game,
@@ -754,6 +794,7 @@ class ArenaBridge:
             skill,
             boss_ai.resolve_profile(actor),
         )
+        shinjuku_duel.record_completed_duel_skill(actor, opponent, skill)
         return True
 
     def apply_command(self, command: dict):
@@ -770,20 +811,27 @@ class ArenaBridge:
             if scene_id not in ALLOWED_SCENES:
                 raise ValueError("unsupported scene_id")
             return self.reset(scene_id)
+        if kind == "domain_clash":
+            form = str(command.get("form", "standard"))
+            ok = self._cast_domain_war(form=form, restage=command.get("restage") is True)
+            return {"ok": ok, "form": form, **({} if ok else {"reason": "no_domain_overlap"})}
         if kind == "cast_skill":
-            actor = self._actor(str(command.get("actor_id", ""))) or self._duelist(
-                shinjuku_duel.GOJO_PRESET
-            )
             skill = str(command.get("skill", ""))
+            owner_id = str(command.get("actor_id", ""))
+            sukuna_skill = skill in ("malevolent_shrine", "dismantle", "cleave", "world_cutting_slash")
+            preset = shinjuku_duel.SUKUNA_PRESET if sukuna_skill else shinjuku_duel.GOJO_PRESET
+            actor = self._actor(owner_id) if owner_id else self._duelist(preset)
+            if skill in ("dismantle", "cleave", "world_cutting_slash") and (
+                actor is None or actor.preset != shinjuku_duel.SUKUNA_PRESET
+            ):
+                return {"ok": False, "skill": skill, "reason": "wrong_caster"}
+            if skill == "world_cutting_slash":
+                if not self._world_slash_ready(actor):
+                    return {"ok": False, "skill": skill, "reason": "world_slash_locked"}
+                return {"ok": self.director.start_chant(self, actor, skill), "skill": skill}
             if skill in DOMAIN_SKILLS:
-                if skill == "unlimited_void":
-                    self._clear_domains()
-                    ok = self._open_domain(actor, skill, timing_edge=0.01) is not None
-                    if ok:
-                        self.game._set_message("五条悟 · 领域展开「无量空处」— 无限情报灌入!", 3.2)
-                else:
-                    ok = self._open_domain(actor, skill) is not None
-                return {"ok": ok, "skill": skill}
+                instance = self._open_domain(actor, skill, form=str(command.get("form", "standard")))
+                return {"ok": instance is not None, "skill": skill}
             if skill == "black_hole":
                 building = self._nearest_building()
                 self.game.cast_black_hole(
@@ -873,6 +921,8 @@ class ArenaBridge:
                             "reason": "ct_burnout",
                             "burnout_remaining": round(burnout_left, 2),
                         }
+                    if skill == "world_cutting_slash" and not self._world_slash_ready(actor):
+                        return {"ok": False, "reason": "world_slash_locked"}
                     if skill in anime_director.CHANT_LIBRARY:
                         self.director.start_chant(self, actor, skill)
                     elif skill == "black_flash":
@@ -987,7 +1037,11 @@ class ArenaBridge:
         raise ValueError("unknown command")
 
     def apply_prompt(self, prompt: str):
-        live_compiled = self.vector_compiler.compile_and_dispatch(self, prompt)
+        text = prompt.lower()
+        explicit_domain = ("domain clash" in text
+                           or ("领域" in text and any(word in text for word in ("对拼", "对冲", "对波"))))
+        # Explicit domain rules are resolved by DomainManager, not vector-projectile algebra.
+        live_compiled = None if explicit_domain else self.vector_compiler.compile_and_dispatch(self, prompt)
         if live_compiled is not None and live_compiled.get("handled"):
             return {
                 "ok": True,
@@ -997,7 +1051,7 @@ class ArenaBridge:
                 "effects": [live_compiled["compiled"]],
             }
         compiled = prompt_rule_compiler.compile_prompt(
-            prompt,
+            f"{prompt} domain clash" if explicit_domain and "对波" not in text and "domain clash" not in text else prompt,
             llm_provider=RULE_LLM_PROVIDER,
         )
         default_actor = self._duelist(shinjuku_duel.GOJO_PRESET)
@@ -1062,15 +1116,12 @@ class ArenaBridge:
             elif kind == "cast_skill":
                 skill = action["skill"]
                 if skill in DOMAIN_SKILLS:
-                    if skill == "unlimited_void":
-                        self._clear_domains()
-                        self._open_domain(self._duelist(shinjuku_duel.SUKUNA_PRESET), "malevolent_shrine")
-                        ok = self._open_domain(actor, skill, timing_edge=0.01) is not None
-                    else:
-                        ok = self._open_domain(actor, skill) is not None
+                    ok = self._open_domain(actor, skill) is not None
+                elif skill == "world_cutting_slash" and not self._world_slash_ready(actor):
+                    ok = False
+                elif skill in anime_director.CHANT_LIBRARY:
+                    ok = self.director.start_chant(self, actor, skill)
                 else:
-                    if skill in anime_director.CHANT_LIBRARY:
-                        self.director.start_chant(self, actor, skill)
                     ok = self._spawn_skill(actor, skill)
                 effects.append({"type": kind, "skill": skill, "ok": ok})
             elif kind == "force_phase":

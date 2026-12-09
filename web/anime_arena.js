@@ -30,6 +30,12 @@ const ui = {
   domainMeter: $("#domain-meter"),
   domainA: $("#domain-a"),
   domainB: $("#domain-b"),
+  domainStrength: $("#domain-strength"),
+  domainDemo: $("#domain-demo"),
+  domainBars: {
+    unlimited_void: { name: "无量", label: $("#void-form"), barrier: $("#void-barrier"), maintain: $("#void-maintain") },
+    malevolent_shrine: { name: "御厨子", label: $("#shrine-form"), barrier: $("#shrine-barrier"), maintain: $("#shrine-maintain") },
+  },
   gojoHealth: $("#gojo-health"),
   gojoDelay: $("#gojo-delay"),
   gojoHp: $("#gojo-hp"),
@@ -47,6 +53,8 @@ const ui = {
   reset: $("#reset-btn"),
   scene: $("#scene-select"),
   prompt: $("#prompt-form"),
+  promptDock: $("#prompt-dock"),
+  promptToggle: $("#prompt-toggle-btn"),
   promptInput: $("#prompt-input"),
   message: $("#message-pill"),
   winner: $("#winner-banner"),
@@ -56,7 +64,6 @@ const ui = {
   ruleLog: $("#rule-log"),
   ruleProvider: $("#rule-provider"),
   ruleJson: $("#rule-json"),
-  playerHint: $("#player-hint"),
   dropVeil: $("#drop-veil"),
 };
 
@@ -125,9 +132,9 @@ const fpsUi = (() => {
   btn.className = "utility-button";
   btn.type = "button";
   btn.title = "P：进入/退出第一视角结印操控";
-  btn.innerHTML = "<kbd>P</kbd><span>第一视角</span><b>FPS</b>";
+  btn.innerHTML = "<kbd>P</kbd><span>第一视角</span>";
   const utilPanel = document.querySelector(".utility-panel");
-  if (utilPanel) utilPanel.prepend(btn);
+  utilPanel.prepend(btn);
 
   return { cross, bar, btn };
 })();
@@ -196,7 +203,6 @@ const buildings = new Map();
 const projectiles = new Map();
 const blackHoles = new Map();
 const domains = new Map();
-const shockRings = new Map();
 const slashEffects = new Map();
 const ghosts = [];
 const lightning = [];
@@ -213,6 +219,7 @@ let currentScene = "shibuya_crossing";
 let currentPhase = 1;
 let lastMessage = "";
 let lastImpactKey = "";
+let lastStateTick = 0;
 let lastImpactKind = "";
 let hitstopUntil = 0;
 let cameraShake = 0;
@@ -1155,8 +1162,8 @@ function syncGlbArenaShells(description) {
       glbArenaShells.set(item.id, shell);
     }
     const integrity = Number(item.integrity ?? 1.0);
-    // Show sculpted 3D GLB architectural facade while intact; seamlessly hand off to VEC1 vector collapse once damaged!
-    shell.visible = integrity >= 0.86;
+    shell.userData.intact = integrity >= 0.86;
+    shell.visible = shell.userData.intact && !(vectorMode && vectorRenderer.hasReceivedFrame);
   }
   for (const [id, shell] of glbArenaShells) {
     if (!activeIds.has(id)) {
@@ -1179,7 +1186,7 @@ function updateBuildings(description) {
   for (const item of description) {
     const root = buildings.get(item.id);
     if (!root) continue;
-    root.visible = true;
+    root.visible = !glbArenaShells.get(item.id)?.visible;
     const integrity = Math.max(0.08, item.integrity);
     const targetScale = 0.10 + integrity * 0.90;
     const mesh = root.userData.mesh;
@@ -1280,12 +1287,25 @@ function syncRigidBlocks(blocks) {
   }
 }
 
+const projectileAxis = new THREE.Vector3(0, 0, 1);
+const projectileDirection = new THREE.Vector3();
+const TRAIL_SAMPLES = 24;
+
+function removeProjectile(projectile) {
+  scene.remove(projectile.group, projectile.trail);
+  projectile.group.traverse((child) => {
+    child.geometry?.dispose();
+    child.material?.dispose();
+  });
+  projectile.trail.geometry.dispose();
+  projectile.trail.material.dispose();
+}
+
 function syncProjectiles(items) {
   const wanted = new Set(items.map((item) => item.id));
   for (const [id, object] of projectiles) {
-    if (id === "rigidBlocks") continue;
     if (!wanted.has(id)) {
-      scene.remove(object.group);
+      removeProjectile(object);
       projectiles.delete(id);
     }
   }
@@ -1294,53 +1314,45 @@ function syncProjectiles(items) {
     if (!object) {
       object = makeProjectile(item);
       projectiles.set(item.id, object);
-      scene.add(object.group);
+      scene.add(object.group, object.trail);
     }
     object.group.position.set(...item.pos);
-    const positions = [];
-    for (const point of item.trail) positions.push(new THREE.Vector3(...point));
-    positions.push(new THREE.Vector3(...item.pos));
-    object.trail.geometry.setFromPoints(positions);
-    object.core.rotation.y += 0.22;
-    object.core.rotation.x += 0.09;
+    projectileDirection.set(...item.velocity);
+    if (projectileDirection.lengthSq() > 0.01) {
+      object.group.quaternion.setFromUnitVectors(projectileAxis, projectileDirection.normalize());
+    }
+    const samples = item.trail.slice(-(TRAIL_SAMPLES - 1));
+    samples.push(item.pos);
+    for (let i = 0; i < samples.length; i += 1) object.trailPoints.setXYZ(i, ...samples[i]);
+    object.trailPoints.needsUpdate = true;
+    object.trail.geometry.setDrawRange(0, samples.length);
   }
 }
 
 function makeProjectile(item) {
   const group = new THREE.Group();
-  const color = new THREE.Color(item.color);
+  const pale = new THREE.Color(item.color).lerp(new THREE.Color("#fff0fc"), 0.44);
   const core = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(item.radius * 0.85, 2),
-    new THREE.MeshBasicMaterial({
-      color: color.clone().multiplyScalar(1.15),
-      transparent: true,
-      opacity: 0.95,
-    }),
+    new THREE.IcosahedronGeometry(item.radius * 0.60, 1),
+    new THREE.MeshBasicMaterial({ color: pale }),
   );
-  const shell = new THREE.Mesh(
-    new THREE.SphereGeometry(item.radius * 1.25, 14, 10),
-    new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0.16,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
+  core.scale.set(0.62, 0.62, 1.38);
+  group.add(core);
+  const contour = new THREE.Mesh(
+    new THREE.TorusGeometry(item.radius * 0.47, item.radius * 0.065, 4, 18),
+    new THREE.MeshBasicMaterial({ color: item.color }),
   );
-  const halo = new THREE.Object3D();
-  const light = new THREE.Object3D();
-  const trail = new THREE.Line(
-    new THREE.BufferGeometry(),
-    new THREE.LineBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0.34,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
-  group.add(core, shell);
-  scene.add(trail);
-  return { group, core, shell, halo, trail, light };
+  contour.position.z = -item.radius * 0.28;
+  group.add(contour);
+  const trailPoints = new THREE.BufferAttribute(new Float32Array(TRAIL_SAMPLES * 3), 3);
+  trailPoints.setUsage(THREE.DynamicDrawUsage);
+  const trailGeometry = new THREE.BufferGeometry();
+  trailGeometry.setAttribute("position", trailPoints);
+  const trail = new THREE.Line(trailGeometry, new THREE.LineBasicMaterial({
+    color: item.color, transparent: true, opacity: 0.68, depthWrite: false,
+  }));
+  trail.frustumCulled = false;
+  return { group, trail, trailPoints };
 }
 
 function slashSignature(arc) {
@@ -1445,46 +1457,6 @@ function makeSlashEffect(item) {
     }
   }
   return { group, created: performance.now(), kind: "sukuna_slash" };
-}
-
-function syncShockRings(items) {
-  for (const [key, ring] of shockRings) {
-    ring.life -= 0.016;
-    const ratio = Math.max(0, ring.life / ring.maxLife);
-    ring.mesh.scale.setScalar(1 + (1 - ratio) * 1.45);
-    ring.mesh.material.opacity = ratio * 0.28;
-    if (ring.life <= 0) {
-      scene.remove(ring.mesh);
-      shockRings.delete(key);
-    }
-  }
-  for (const item of items) {
-    if ((item.max_radius || 0) < 6.5) continue;
-    const key = `${item.center.join(",")}|${item.max_radius}`;
-    if (shockRings.has(key)) continue;
-    if (shockRings.size >= 2) {
-      const oldestKey = shockRings.keys().next().value;
-      const oldest = shockRings.get(oldestKey);
-      if (oldest) scene.remove(oldest.mesh);
-      shockRings.delete(oldestKey);
-    }
-    const mesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.95, 1.0, 48),
-      new THREE.MeshBasicMaterial({
-        color: new THREE.Color(item.color),
-        transparent: true,
-        opacity: 0.28,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    mesh.rotation.x = -Math.PI * 0.5;
-    mesh.position.set(item.center[0], item.center[1] + 0.08, item.center[2]);
-    mesh.scale.setScalar(item.max_radius * 0.24);
-    scene.add(mesh);
-    shockRings.set(key, { mesh, life: Math.min(0.45, item.duration), maxLife: Math.min(0.45, item.duration), maxRadius: item.max_radius });
-  }
 }
 
 function syncBlackHoles(items) {
@@ -1628,16 +1600,27 @@ function makeDomain(item) {
   return group;
 }
 
-function syncDomains(items) {
-  const freshDomain = domainClashVfx.sync(items);
+function syncDomains(items, events, actors) {
+  const authoritative = Array.isArray(events);
+  const wasClashing = domainClashVfx.wasClashing;
+  const clashPoint = authoritative ? events.findLast((event) => event.kind === "clash_start")?.point : null;
+  const freshDomain = domainClashVfx.sync(items, { authoritative, clashPoint });
+  if (authoritative) {
+    fxDirector.syncDomainEvents(events, items, actors);
+  } else if (domainClashVfx.wasClashing && !wasClashing) {
+    const seam = domainClashVfx.clashWallGroup.position;
+    const voidDomain = items.find(({ id }) => id === "unlimited_void");
+    const shrineDomain = items.find(({ id }) => id === "malevolent_shrine");
+    const axis = new THREE.Vector3(...shrineDomain.center).sub(new THREE.Vector3(...voidDomain.center));
+    fxDirector.impacts.play([seam.x, seam.y + 3, seam.z], {
+      axis, radius: 8, color: "#61e7ff", opposite: "#ff718f", kind: "domain-clash",
+    });
+  }
   if (freshDomain) {
     if (cameraMode === "cinematic") {
       cinematicDomainUntil = performance.now() + 3400;
     }
     triggerImpact("domain");
-    if (items.length >= 2) {
-      triggerSpeedLines(0.55);
-    }
   }
 }
 
@@ -1648,26 +1631,22 @@ function triggerImpact(kind) {
   const now = performance.now();
   lastImpactKind = kind;
   const blackFlash = kind === "black_flash";
-  hitstopUntil = now + (blackFlash ? 110 : 70);
-  cameraShake = Math.max(cameraShake, blackFlash ? 0.36 : 0.16);
-  cinematicImpactUntil = now + 220;
-  if (now - lastImpactOverlayAt >= 3500) {
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  hitstopUntil = now + (blackFlash ? 72 : 42);
+  if (!reducedMotion) cameraShake = Math.max(cameraShake, blackFlash ? 0.23 : 0.10);
+  cinematicImpactUntil = now + 150;
+  if (blackFlash && !reducedMotion && now - lastImpactOverlayAt >= 3500) {
     lastImpactOverlayAt = now;
-    ui.impact.className = `impact-frame ${blackFlash ? "black-flash" : kind}`;
-    ui.impact.querySelector(".impact-word").textContent = blackFlash
-      ? "BLACK FLASH"
-      : kind === "domain"
-        ? "DOMAIN"
-        : "WORLD CUT";
+    ui.impact.className = "impact-frame black-flash";
     void ui.impact.offsetWidth;
     ui.impact.classList.add("fire");
   }
-  // V21: Single-pass MAPPA B&W Impact Frame (75-85ms) + Radial RGB Split + Zoom Blur
-  impactFlashTimer = blackFlash ? 0.088 : (kind === "world" ? 0.082 : 0.055);
-  chromaTimer = blackFlash ? 0.34 : (kind === "world" ? 0.30 : 0.22);
   if (blackFlash) {
+    if (!reducedMotion) {
+      impactFlashTimer = 0.038;
+      chromaTimer = 0.12;
+    }
     spawnBlackFlashLightning();
-    triggerSpeedLines(0.24);
   }
 }
 
@@ -1758,13 +1737,14 @@ function updateFloatingTexts(items) {
       node.dataset.key = key;
       node.dataset.until = String(performance.now() + item.remaining * 1000);
       node.dataset.world = item.pos.join(",");
+      node.dataset.lift = /矢量对冲|VECTOR (CANCEL|FUSION|DEFLECT)/i.test(item.text) ? "3.1" : "0.8";
       floatingLayer.append(node);
       if (/BLACK FLASH/i.test(item.text)) triggerImpact("black_flash");
     }
   }
   for (const node of floatingLayer.children) {
     const [x, y, z] = node.dataset.world.split(",").map(Number);
-    const projected = new THREE.Vector3(x, y + 0.8, z).project(camera);
+    const projected = new THREE.Vector3(x, y + Number(node.dataset.lift), z).project(camera);
     const visible = projected.z < 1 && Math.abs(projected.x) < 1.25 && Math.abs(projected.y) < 1.25;
     node.style.opacity = visible ? "1" : "0";
     node.style.transform = `translate(-50%, -50%) translate(${(projected.x * 0.5 + 0.5) * innerWidth}px, ${(-projected.y * 0.5 + 0.5) * innerHeight}px)`;
@@ -1790,7 +1770,8 @@ function setCameraMode(mode) {
   const isFps = cameraMode === "player";
   document.body.classList.toggle("fps-mode", isFps);
   fpsHands.setVisible(isFps);
-  if (fpsUi.btn) fpsUi.btn.classList.toggle("active", isFps);
+  fpsUi.btn.classList.toggle("active", isFps);
+  fpsUi.btn.setAttribute("aria-pressed", String(isFps));
   if (isFps) {
     const controlled = state?.actors?.find((a) => a.id === playerActorId)
       ?? state?.actors?.find((a) => a.preset === "gojo_satoru")
@@ -1814,51 +1795,6 @@ function setCameraMode(mode) {
   }
   if (ui.fixedCam) ui.fixedCam.classList.toggle("active", cameraMode === "fixed");
   ui.camera.classList.toggle("active", cameraMode !== "cinematic");
-  // Free camera fly with Arrow keys + Q/E in orbit or fixed mode
-  if (cameraMode === "orbit" || cameraMode === "fixed") {
-    const flySpeed = 28.0 * dt;
-    const forward = new THREE.Vector3();
-    camera.getWorldDirection(forward);
-    forward.y = 0;
-    if (forward.lengthSq() > 1e-4) forward.normalize();
-    const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-    const delta = new THREE.Vector3();
-    if (pressedKeys.has("arrowup")) delta.addScaledVector(forward, flySpeed);
-    if (pressedKeys.has("arrowdown")) delta.addScaledVector(forward, -flySpeed);
-    if (pressedKeys.has("arrowright")) delta.addScaledVector(right, flySpeed);
-    if (pressedKeys.has("arrowleft")) delta.addScaledVector(right, -flySpeed);
-    if (pressedKeys.has("e")) delta.y += flySpeed * 0.8;
-    if (pressedKeys.has("q")) delta.y -= flySpeed * 0.8;
-    if (delta.lengthSq() > 0) {
-      camera.position.add(delta);
-      camera.position.y = Math.max(1.8, camera.position.y);
-      controls.target.add(delta);
-    }
-    camera.position.y = Math.max(0.45, camera.position.y);
-    controls.update();
-    return;
-  }
-  const activeChant = state?.director?.chant;
-  if (cameraMode === "cinematic" && activeChant && !activeChant.released) {
-    const casterPos = new THREE.Vector3(...activeChant.origin);
-    const targetPos = new THREE.Vector3(...activeChant.target);
-    const lookDir = targetPos.clone().sub(casterPos);
-    lookDir.y = 0;
-    if (lookDir.lengthSq() < 0.01) lookDir.set(0, 0, -1);
-    lookDir.normalize();
-    const side = new THREE.Vector3(-lookDir.z, 0, lookDir.x);
-    const orbitAngle = (activeChant.progress ?? 0) * 0.85;
-    const heroCam = casterPos.clone()
-      .addScaledVector(lookDir, 15.5 * Math.cos(orbitAngle))
-      .addScaledVector(side, 11.5 * Math.sin(orbitAngle + 0.55))
-      .add(new THREE.Vector3(0, -1.8, 0));
-    heroCam.y = Math.max(4.5, heroCam.y);
-    camera.position.lerp(heroCam, 1 - Math.exp(-6.5 * dt));
-    controls.target.lerp(casterPos, 1 - Math.exp(-8.5 * dt));
-    camera.lookAt(controls.target);
-    controls.update();
-    return;
-  }
   if (cameraMode === "player") {
     const gojo = state?.actors?.find((actor) => actor.preset === "gojo_satoru");
     playerActorId = gojo?.id ?? playerActorId;
@@ -1970,6 +1906,27 @@ function updateCamera(dt) {
       controls.update();
       return;
     }
+    const activeChant = state?.director?.chant;
+    if (cameraMode === "cinematic" && activeChant && !activeChant.released) {
+      const casterPos = new THREE.Vector3(...activeChant.origin);
+      const targetPos = new THREE.Vector3(...activeChant.target);
+      const lookDir = targetPos.clone().sub(casterPos);
+      lookDir.y = 0;
+      if (lookDir.lengthSq() < 0.01) lookDir.set(0, 0, -1);
+      lookDir.normalize();
+      const side = new THREE.Vector3(-lookDir.z, 0, lookDir.x);
+      const orbitAngle = (activeChant.progress ?? 0) * 0.85;
+      const heroCam = casterPos.clone()
+        .addScaledVector(lookDir, 15.5 * Math.cos(orbitAngle))
+        .addScaledVector(side, 11.5 * Math.sin(orbitAngle + 0.55))
+        .add(new THREE.Vector3(0, -1.8, 0));
+      heroCam.y = Math.max(4.5, heroCam.y);
+      camera.position.lerp(heroCam, 1 - Math.exp(-6.5 * dt));
+      controls.target.lerp(casterPos, 1 - Math.exp(-8.5 * dt));
+      camera.lookAt(controls.target);
+      controls.update();
+      return;
+    }
     const handled = cinematicRig.update(dt, state, {
       cameraMode,
       now,
@@ -1989,9 +1946,11 @@ function updateHud(nextState) {
   updateFighterUi(sukuna, ui.sukunaHealth, ui.sukunaDelay, ui.sukunaHp, ui.sukunaTags, true);
   currentPhase = nextState.battle_phase;
   ui.phaseValue.textContent = String(currentPhase);
-  ui.phaseLabel.textContent = nextState.battle_phase_label;
+  ui.phaseLabel.textContent = nextState.battle_phase_label.replace(/^PHASE \d+:?\s*/i, "");
   ui.phaseRail.forEach((item, index) => item.classList.toggle("active", index < currentPhase));
-  if (nextState.domains.length >= 2) {
+  const domains = nextState.domains;
+  const explicitClash = domains.some(({ clashing }) => typeof clashing === "boolean");
+  if (domains.length >= 2 && (!explicitClash || domains.some(({ clashing }) => clashing))) {
     const first = nextState.domains.find((domain) => domain.side === "A") ?? nextState.domains[0];
     const second = nextState.domains.find((domain) => domain.side === "B") ?? nextState.domains[1];
     ui.domainMeter.hidden = false;
@@ -2001,6 +1960,8 @@ function updateHud(nextState) {
   } else {
     ui.domainMeter.hidden = true;
   }
+  ui.domainDemo.hidden = !Array.isArray(nextState.domain_events);
+  updateDomainStrength(domains);
   ui.slowmo.classList.toggle("active", nextState.time_scale < 0.99);
   ui.time.textContent = `${Number(nextState.time_scale).toFixed(2)}×`;
   document.body.classList.toggle("slowmo", nextState.time_scale < 0.99);
@@ -2011,7 +1972,12 @@ function updateHud(nextState) {
     } else if (/DOMAIN CLASH|BREAK|击碎|破防/i.test(lastMessage)) {
       triggerImpact("domain");
     }
-    ui.message.textContent = lastMessage;
+    const confirmedClash = lastMessage.includes("矢量对波抵消演示")
+      ? [...(nextState.vector_rules?.recent ?? [])].reverse().find(({ outcome }) => (
+        ["cancelled", "fused_singularity", "deflected", "a_wins", "b_wins"].includes(outcome)
+      ))
+      : null;
+    ui.message.textContent = confirmedClash?.text ?? lastMessage;
     ui.message.classList.add("visible");
     clearTimeout(messageTimer);
     messageTimer = setTimeout(() => ui.message.classList.remove("visible"), 3200);
@@ -2029,6 +1995,32 @@ function updateHud(nextState) {
       triggerImpact(nextState.impact_flash.kind);
     }
   }
+}
+
+const DOMAIN_FORM_LABELS = { standard: "标准", compact: "紧凑", inverted: "反转" };
+
+function updateDomainStrength(domains) {
+  let hasStrength = false;
+  for (const [id, { name, label, barrier, maintain }] of Object.entries(ui.domainBars)) {
+    const domain = domains.find((item) => item.id === id);
+    const form = DOMAIN_FORM_LABELS[domain?.form];
+    label.textContent = form ? `${name}·${form}` : name;
+    for (const [meter, value, max] of [
+      [barrier, domain?.barrier_hp, domain?.max_barrier_hp],
+      [maintain, domain?.maintain_hp, domain?.max_maintain_hp],
+    ]) {
+      const available = Number.isFinite(value) && Number.isFinite(max) && max > 0;
+      meter.hidden = !available;
+      if (!available) continue;
+      hasStrength = true;
+      meter.max = max;
+      meter.value = THREE.MathUtils.clamp(value, 0, max);
+      meter.title = `${Math.ceil(meter.value)} / ${Math.ceil(max)}`;
+      meter.setAttribute("aria-valuetext", meter.title);
+    }
+  }
+  ui.domainStrength.hidden = !hasStrength;
+  document.body.classList.toggle("domain-hud-active", hasStrength);
 }
 
 function updateFighterUi(actor, bar, delay, text, tags, reverse = false) {
@@ -2054,8 +2046,11 @@ function syncRenderModeVisibility() {
     envEnabled: vectorCityActive,
     actorsEnabled: false,
   });
-  for (const root of buildings.values()) {
-    root.visible = !vectorCityActive;
+  for (const shell of glbArenaShells.values()) {
+    shell.visible = !vectorCityActive && shell.userData.intact;
+  }
+  for (const [id, root] of buildings) {
+    root.visible = !vectorCityActive && !glbArenaShells.get(id)?.visible;
   }
   if (projectiles.rigidBlocks) {
     for (const mesh of projectiles.rigidBlocks.values()) {
@@ -2077,10 +2072,6 @@ function toggleVectorMode() {
     ui.vectorModeLabel.textContent = vectorMode ? "向量引擎" : "简模对照";
   }
   syncRenderModeVisibility();
-  if (payload.director) {
-    fxDirector.sync(payload.director);
-    animeAudio.consumeCues(payload.director.audio_cues);
-  }
   showToast(vectorMode ? "向量引擎：日漫赛璐珞体素 + 真实建筑破坏" : "已切换至程序化简模对照");
 }
 
@@ -2094,7 +2085,7 @@ function connectWebSocket() {
   socket.binaryType = "arraybuffer";
   socket.addEventListener("open", () => {
     ui.socketDot.classList.add("online");
-    ui.socketStatus.textContent = "规则引擎在线 · 60Hz";
+    ui.socketStatus.textContent = "规则引擎在线";
   });
   socket.addEventListener("message", (event) => {
     if (event.data instanceof ArrayBuffer) {
@@ -2110,10 +2101,11 @@ function connectWebSocket() {
       return;
     }
     if (payload.type === "ack") {
-      showToast(payload.message || "术式注入成功");
-      if (payload.rule) {
+      showToast(payload.message || payload.summary || "术式注入成功");
+      const rule = payload.rule ?? payload.program;
+      if (rule) {
         ui.ruleProvider.textContent = String(payload.provider ?? "LOCAL").toUpperCase();
-        ui.ruleJson.textContent = JSON.stringify(payload.rule, null, 2);
+        ui.ruleJson.textContent = JSON.stringify(rule, null, 2);
         ui.ruleLog.classList.add("live");
         clearTimeout(ui.ruleLog._hideTimer);
         ui.ruleLog._hideTimer = setTimeout(
@@ -2150,50 +2142,14 @@ function send(command) {
 }
 
 
-// --- Live 100-Rule Vector Engine Telemetry HUD (bottom-left, clean & non-intrusive) ---
+function setPromptDock(open) {
+  ui.promptDock.hidden = !open;
+  ui.promptToggle.setAttribute("aria-expanded", String(open));
+  if (open) ui.promptInput.focus();
+}
+
 const vectorRuleHud = (() => {
-  const box = document.createElement("div");
-  box.id = "vector-rule-hud";
-  box.style.cssText = [
-    "position:fixed", "left:12px", "bottom:10px", "width:286px",
-    "background:rgba(10,14,24,0.58)", "backdrop-filter:blur(5px)",
-    "border:1px solid rgba(92,232,255,0.24)", "border-radius:8px",
-    "padding:6px 9px", "color:#e2f1ff", "font:11px/1.38 ui-monospace,Consolas,monospace",
-    "pointer-events:none", "z-index:25", "opacity:0.84",
-  ].join(";");
-  // V21: Clean Player Puppet Control toggle (zero command-console clutter on screen!)
-  const puppetBtn = document.createElement("button");
-  puppetBtn.id = "prompt-toggle-btn";
-  puppetBtn.type = "button";
-  puppetBtn.textContent = "🎮 操控人偶 [P]";
-  puppetBtn.addEventListener("click", () => {
-    setCameraMode(cameraMode === "player" ? "cinematic" : "player");
-    puppetBtn.textContent = cameraMode === "player" ? "🎬 退出操控 [P]" : "🎮 操控人偶 [P]";
-  });
-  document.body.appendChild(puppetBtn);
-  window.addEventListener("keydown", (ev) => {
-    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
-    if (ev.key === "p" || ev.key === "P") {
-      setTimeout(() => {
-        puppetBtn.textContent = cameraMode === "player" ? "🎬 退出操控 [P]" : "🎮 操控人偶 [P]";
-      }, 0);
-    } else if (ev.key === "h" || ev.key === "H") {
-      document.body.classList.toggle("cinema-clean");
-    } else if (ev.key === "x" || ev.key === "X") {
-      window.__vectorXRay = !window.__vectorXRay;
-      if (scene.fog) scene.fog.density = window.__vectorXRay ? 0.0005 : 0.0032;
-      scene.background = new THREE.Color(window.__vectorXRay ? 0x02050d : 0x091122);
-      showToast(window.__vectorXRay ? "⚡ 向量力场透视模式已开启 (X)" : "已切回日漫三渲二渲染 (X)");
-    }
-  });
-  box.innerHTML = `<div class="vr-head" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-weight:700;color:#66e8ff;letter-spacing:0.3px;">
-    <span>⚡ 向量规则引擎 (100 Rules)</span>
-    <span class="vr-count" style="color:#ffd870;font-size:11px;">激活 0/100</span>
-  </div>
-  <div class="vr-list" style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:#cfe4f7;">
-    <div style="opacity:0.65;">等待矢量交锋触发...</div>
-  </div>`;
-  document.body.appendChild(box);
+  const box = $("#vector-rule-hud");
   let lastSig = "";
   return {
     update(vr) {
@@ -2207,38 +2163,38 @@ const vectorRuleHud = (() => {
         const simdTxt = vr.last_simd_ms > 0 ? ` · SIMD ${vr.last_simd_ms.toFixed(2)}ms` : ''; headCount.textContent = `激活 ${vr.active_rules || 0}/${vr.total_rules || 100} · ${vr.total_triggers || 0}次${simdTxt}`;
       }
       const list = box.querySelector(".vr-list");
-      if (list && recent.length > 0) {
-        list.innerHTML = recent.map((ev) => {
-          const badgeCol = ev.outcome === "cancelled" || ev.outcome === "fusion"
-            ? "#d88aff"
-            : ev.outcome === "collapse"
-              ? "#ffb84d"
-              : ev.outcome === "domain"
-                ? "#ff5c8a"
-                : "#5ce8ff";
-          return `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-            <span style="color:${badgeCol};font-weight:700;">[${ev.rule}]</span> ${ev.text}
-          </div>`;
-        }).join("");
-      }
+      const entries = recent.map((event) => {
+        const row = document.createElement("div");
+        const badge = document.createElement("b");
+        badge.textContent = `[${event.rule}]`;
+        badge.dataset.outcome = event.outcome;
+        row.append(badge, ` ${event.text}`);
+        return row;
+      });
+      list.replaceChildren(...(entries.length ? entries : ["等待矢量交锋触发"]));
     },
   };
 })();
 
 function applyState(payload) {
-  if (payload.scene_id !== currentScene) {
+  const reset = payload.tick < lastStateTick;
+  lastStateTick = payload.tick;
+  if (reset || payload.scene_id !== currentScene) {
     currentScene = payload.scene_id;
+    ui.scene.value = currentScene;
     for (const [preset, model] of actors) {
       scene.remove(model.root);
       actors.delete(preset);
     }
     domainClashVfx.clear();
-    for (const object of projectiles.values()) scene.remove(object.group);
+    for (const object of projectiles.values()) removeProjectile(object);
+    for (const mesh of projectiles.rigidBlocks?.values() ?? []) scene.remove(mesh);
+    projectiles.rigidBlocks?.clear();
     projectiles.clear();
     for (const object of blackHoles.values()) scene.remove(object.group);
     blackHoles.clear();
-    for (const ring of shockRings.values()) scene.remove(ring.mesh);
-    shockRings.clear();
+    fxDirector.clear();
+    domainClashVfx.clear();
     for (const effect of slashEffects.values()) scene.remove(effect.group);
     slashEffects.clear();
     floatingLayer.replaceChildren();
@@ -2255,8 +2211,9 @@ function applyState(payload) {
   syncProjectiles(payload.projectiles);
   syncBlackHoles(payload.black_holes);
   syncSlashArcs(payload.slash_arcs);
-  syncShockRings(payload.shock_rings);
-  syncDomains(payload.domains);
+  fxDirector.sync(payload);
+  animeAudio.consumeCues(payload.director?.audio_cues ?? []);
+  syncDomains(payload.domains, payload.domain_events, payload.actors);
   syncRenderModeVisibility();
   updateFloatingTexts(payload.floating_texts);
   updateHud(payload);
@@ -2319,16 +2276,6 @@ function animate() {
       slashEffects.delete(key);
     }
   }
-  for (const [key, ring] of shockRings) {
-    ring.life -= dt;
-    const ratio = Math.max(0, ring.life / ring.maxLife);
-    ring.mesh.scale.setScalar(0.25 + (1 - ratio) * 2.8);
-    ring.mesh.material.opacity = ratio * 0.28;
-    if (ring.life <= 0) {
-      scene.remove(ring.mesh);
-      shockRings.delete(key);
-    }
-  }
   domainClashVfx.update(dt);
   for (const field of blackHoles.values()) {
     field.disk.rotation.z += 0.018;
@@ -2349,7 +2296,7 @@ function animate() {
   if (cinemaPass?.uniforms) {
     if (impactFlashTimer > 0) {
       impactFlashTimer = Math.max(0, impactFlashTimer - dt);
-      cinemaPass.uniforms.uImpact.value = impactFlashTimer > 0 ? 0.88 : 0.0;
+      cinemaPass.uniforms.uImpact.value = impactFlashTimer > 0 ? 0.40 : 0.0;
     } else {
       cinemaPass.uniforms.uImpact.value = 0.0;
     }
@@ -2385,9 +2332,28 @@ function bindUi() {
     renderer.setSize(innerWidth, innerHeight, false);
     composer.setSize(innerWidth, innerHeight);
   });
+  ui.promptToggle.addEventListener("click", () => setPromptDock(ui.promptDock.hidden));
   window.addEventListener("keydown", (event) => {
-    if (event.target instanceof HTMLInputElement) return;
+    if (event.key === "Escape" && !ui.promptDock.hidden) {
+      setPromptDock(false);
+      ui.promptToggle.focus();
+      return;
+    }
+    if (event.target.closest("input, textarea, select")) return;
+    if (event.key.toLowerCase() === "h") {
+      const clean = document.body.classList.toggle("cinema-clean");
+      if (clean) setPromptDock(false);
+    } else if (event.key.toLowerCase() === "x") {
+      window.__vectorXRay = !window.__vectorXRay;
+      scene.fog.density = window.__vectorXRay ? 0.0005 : 0.0045;
+      scene.background.setHex(window.__vectorXRay ? 0x02050d : 0x03050c);
+      showToast(window.__vectorXRay ? "向量透视模式" : "日漫三渲二渲染");
+    }
+  });
+  window.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
+    if (event.target.closest("input, textarea, select")
+      || (key === " " && event.target.closest("button, summary"))) return;
     if (["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
       pressedKeys.add(key);
       event.preventDefault();
@@ -2527,13 +2493,28 @@ function bindUi() {
     event.preventDefault();
     const prompt = ui.promptInput.value.trim();
     if (!prompt) return;
-    send({ type: "prompt_rule", prompt });
-    ui.promptInput.value = "";
+    if (send({ type: "prompt_rule", prompt })) {
+      ui.promptInput.value = "";
+      setPromptDock(false);
+      ui.promptToggle.focus();
+    }
   });
   document.querySelectorAll("[data-prompt]").forEach((button) => {
     button.addEventListener("click", () => {
-      send({ type: "prompt_rule", prompt: button.dataset.prompt });
+      const command = { type: "prompt_rule", prompt: button.dataset.prompt };
+      if (button.dataset.restage === "true") command.restage = true;
+      if (send(command)) {
+        setPromptDock(false);
+        ui.promptToggle.focus();
+      }
     });
+  });
+  ui.domainDemo.addEventListener("click", (event) => {
+    const form = event.target.closest("[data-domain-form]")?.dataset.domainForm;
+    if (form && send({ type: "domain_clash", form, restage: true })) {
+      setPromptDock(false);
+      ui.promptToggle.focus();
+    }
   });
   controls.addEventListener("start", () => {
     if (cameraMode === "cinematic") setCameraMode("orbit");
@@ -2621,6 +2602,7 @@ window.__ANIME_ARENA__ = {
       cameraMode,
       playerActorId,
       lastImpactKind,
+      effects: fxDirector.diagnostics,
       vectorMode,
       vectorEngine: vectorRenderer.getStats(),
       modelIO: {
@@ -2635,6 +2617,9 @@ window.__ANIME_ARENA__ = {
       pixelRatio: renderer.getPixelRatio(),
       webgl: !!renderer.getContext(),
     };
+  },
+  rigSpec(preset) {
+    return combatRigs.get(preset)?.rigBinding?.describe() ?? null;
   },
   triggerImpact,
   send,

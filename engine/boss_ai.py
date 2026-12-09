@@ -28,6 +28,8 @@ import universal_combat_rules
 
 
 CUSTOM_SKILL_PICKERS: dict = {}
+CONTEXT_SKILL_PICKERS: dict = {}
+CONFIRMED_HIT_OBSERVERS: dict = {}
 CUSTOM_CAST_HOOKS: dict = {}
 
 VALID_FACTIONS = ("hostile", "team_a", "team_b", "team_c", "rogue", "ally")
@@ -325,8 +327,13 @@ def _select_target(game, actor, all_actors: list):
     return best_target
 
 
-def _pick_skill(actor, target, profile: AIProfile) -> str:
-    """Smart tactical skill selection: honors registered custom pickers & adapts around immunities."""
+def _pick_skill(actor, target, profile: AIProfile, *, game=None) -> str:
+    """Honor contextual policies, including an intentional hold, before generic ranking."""
+    contextual = CONTEXT_SKILL_PICKERS.get(getattr(actor, "preset", ""))
+    if contextual is not None:
+        chosen = contextual(actor, target, profile, game=game)
+        if chosen is not None:
+            return chosen
     picker = CUSTOM_SKILL_PICKERS.get(getattr(actor, "preset", ""))
     if picker is not None:
         chosen = picker(actor, target, profile)
@@ -500,6 +507,9 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
     attacker._combo_step = int(getattr(attacker, '_combo_step', 0)) + 1
     if actual > 0.0:
         target._recoil_timer = 0.22
+        observer = CONFIRMED_HIT_OBSERVERS.get(getattr(attacker, "preset", ""))
+        if observer is not None:
+            observer(game, attacker, target, skill_name, actual)
     dm = getattr(game, "domain_manager", None)
     if dm is not None and actual > 0.0:
         dm.notify_owner_damaged(game, target.identifier, actual)
@@ -511,7 +521,8 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
     dx, dz = tx - ax, tz - az
     dist = max(0.25, math.hypot(dx, dz))
     ux_kb, uz_kb = dx / dist, dz / dist
-    is_mega_launch = applied >= 52.0 or skill_name in ("black_flash", "reversal_red", "hollow_purple", "unlimited_purple", "fuga_flame", "world_cutting_slash")
+    blue_pull = skill_name == "lapse_blue" and getattr(attacker, "preset", "") == "gojo_satoru"
+    is_mega_launch = not blue_pull and (applied >= 52.0 or skill_name in ("black_flash", "reversal_red", "hollow_purple", "unlimited_purple", "fuga_flame", "world_cutting_slash"))
     if is_mega_launch:
         coll = getattr(game, "collision", None)
         boxes = getattr(coll, "boxes", None) or getattr(coll, "colliders", None) or []
@@ -542,7 +553,10 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
         target._slam_penetrations = 0
     else:
         kb = profile.knockback_power * 1.15
-    target.knockback_vel = [ux_kb * kb, uz_kb * kb]
+    if blue_pull:
+        kb = -min(kb, 3.8 * dist)
+    if not blue_pull or actual > 0.0:
+        target.knockback_vel = [ux_kb * kb, uz_kb * kb]
 
     # Trigger real universal environment destruction at impact point!
     scene_destruction.destroy(game, dest_mode, (tx, max(1.0, ty * 0.5), tz), dest_r, strength=dest_str)
@@ -1039,9 +1053,27 @@ def step_all(game, dt: float) -> list[str]:
             continue
 
         actor.ai_target_id = target.identifier
+        # Domain defense takes priority over optional movement. The named web
+        # duel preserves its Phase 1 wind-up before a proactive opening cast.
+        if dm is not None and dm.can_expand(actor):
+            dist_to_target = math.dist(actor.anchor, target.anchor)
+            opening_allowed = (not getattr(game, "duel_preset", None)
+                               or int(getattr(game, "battle_phase", 2)) >= 2)
+            can_open = (opening_allowed and domain_engine.get_actor_domain_spec(target) is not None
+                        and int(getattr(actor, "ai_cast_count", 0)) <= 4 and dist_to_target <= 32.0)
+            if dm.overlaps_hostile_field(actor) or can_open:
+                inst = dm.expand(game, actor)
+                if inst is not None:
+                    actor.ai_telegraph = 0.0
+                    actor.ai_pending_skill = ""
+                    actor.ai_cooldown = max(actor.ai_cooldown, 0.9)
+                    events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
+                    continue
         if _try_evade_incoming_projectiles(game, actor, dt, events):
             continue
         profile = resolve_profile(actor)
+        contextual_style = actor.preset in CONTEXT_SKILL_PICKERS
+        presses_forward = actor.preset == "ryomen_sukuna" and contextual_style
         actor.ai_cooldown = max(0.0, float(getattr(actor, "ai_cooldown", 0.0)) - dt)
         actor._vow_cd = max(0.0, float(getattr(actor, "_vow_cd", 0.0)) - dt)
 
@@ -1057,9 +1089,38 @@ def step_all(game, dt: float) -> list[str]:
         # Telegraph -> Execute state machine
         tele = float(getattr(actor, "ai_telegraph", 0.0))
 
+        now = float(getattr(game, "elapsed", 0.0))
+        slash_time = max(
+            float(getattr(target, "ai_telegraph", 0.0)) if getattr(target, "ai_pending_skill", "") == "world_cutting_slash" else 0.0,
+            float(getattr(target, "_duel_manual_slash_until", 0.0)) - now,
+        )
+        world_slash_cue = (
+            actor.preset == "gojo_satoru" and target.preset == "ryomen_sukuna"
+            and slash_time > 0.0 and getattr(target, "_duel_slash_target_id", "") == actor.identifier
+        )
+        if world_slash_cue and tele <= 0.0 and float(getattr(actor, "domain_burnout", 0.0)) <= 0.0:
+            remaining = slash_time
+            if remaining >= 0.16 and now >= float(getattr(actor, "_blue_evade_ready_at", 0.0)):
+                from shinjuku_duel import blue_evade_destination
+                collision = getattr(game, "collision", None)
+                blocked = getattr(collision, "blocked", lambda x, z: False)
+                aim = getattr(target, "_duel_slash_vector", (0.0, 0.0, 0.0))
+                destination = blue_evade_destination(actor.anchor, target.anchor, (aim[0], aim[2]), blocked)
+                if destination is not None:
+                    before = _actor_pos(actor)
+                    resolve_actor_motion(game, actor, *destination, allow_wall_pass=False)
+                    if math.dist((before[0], before[2]), actor.anchor) >= 8.0:
+                        actor._blue_evade_ready_at = now + 5.0
+                        actor._dodge_timer = 0.32
+                        actor.ai_cooldown = max(actor.ai_cooldown, 0.28)
+                        if feel is not None:
+                            feel.spawn_afterimage(before, color="#48c6ff", duration=0.32)
+                        events.append(f"{actor.identifier}:blue_evade:{target.identifier}")
+                        continue
+
         # Mandatory Tactical Counter-Reading: if opponent is winding up a peer-tier attack,
         # read the threat and commit to a real counter (Evade / Parry / Guard-Counter) instead of blind spam!
-        if tele <= 0.0 and float(getattr(target, "ai_telegraph", 0.0)) > 0.0:
+        if not world_slash_cue and tele <= 0.0 and float(getattr(target, "ai_telegraph", 0.0)) > 0.0:
             inc_skill = str(getattr(target, "ai_pending_skill", ""))
             if inc_skill:
                 ctr = tactical_combat.plan_tactical_counter(actor, target, inc_skill, dist)
@@ -1089,17 +1150,51 @@ def step_all(game, dt: float) -> list[str]:
             tele = max(0.0, tele - dt)
             actor.ai_telegraph = tele
             if tele <= 0.0:
-                skill = getattr(actor, "ai_pending_skill", "") or _pick_skill(actor, target, profile)
-                if feel is not None and skill in combat_feel.PROJECTILE_VISUALS and dist >= 16.0:
+                skill = getattr(actor, "ai_pending_skill", "") or _pick_skill(actor, target, profile, game=game)
+                if not skill:
+                    continue
+                if contextual_style and skill in (
+                    "arcane_impact", "spatial_slash", "cleave", "black_flash",
+                    "domain_amplification", "agito_serpent_lash",
+                ) and math.dist(_actor_pos(actor), _actor_pos(target)) > 14.0:
+                    actor.ai_pending_skill = ""
+                    actor.ai_cooldown = 0.35
+                    events.append(f"{actor.identifier}:melee_out_of_reach:{skill}")
+                    continue
+                spec = domain_engine.get_actor_domain_spec(actor)
+                if dm is not None and spec is not None and skill == spec.domain_id:
+                    inst = dm.expand(game, actor, spec)
+                    actor.ai_cooldown = profile.attack_cooldown
+                    actor.ai_pending_skill = ""
+                    if inst is not None:
+                        actor.ai_cast_count = int(getattr(actor, "ai_cast_count", 0)) + 1
+                        events.append(f"{actor.identifier}:domain_expand:{skill}")
+                    continue
+                locked_world_slash = (
+                    actor.preset == "ryomen_sukuna" and target.preset == "gojo_satoru"
+                    and skill == "world_cutting_slash"
+                )
+                if locked_world_slash:
+                    from shinjuku_duel import world_slash_ready
+                    if feel is None or not world_slash_ready(actor, target) or getattr(actor, "_duel_slash_target_id", "") != target.identifier:
+                        actor.ai_pending_skill = ""
+                        actor.ai_cooldown = 0.35
+                        continue
+                if feel is not None and skill in combat_feel.PROJECTILE_VISUALS and (dist >= 16.0 or locked_world_slash):
                     base_dmg, _dt, dest_mode, dest_r, dest_str = SKILL_DAMAGE_PROFILE.get(
                         skill, (48.0, "impact", "blast", 5.5, 1.15)
                     )
+                    origin = _actor_pos(actor)
+                    aim = _actor_pos(target)
+                    if locked_world_slash:
+                        # Aim was captured before the tell. No reacquisition after Blue moves.
+                        aim = tuple(x + d for x, d in zip(origin, actor._duel_slash_vector))
                     feel.spawn_projectile(
                         actor.identifier,
                         getattr(actor, "faction", "hostile"),
                         skill,
-                        _actor_pos(actor),
-                        _actor_pos(target),
+                        origin,
+                        aim,
                         power=base_dmg,
                         dest_mode=dest_mode,
                         dest_radius=dest_r,
@@ -1115,11 +1210,15 @@ def step_all(game, dt: float) -> list[str]:
                     actor.ai_cooldown = profile.attack_cooldown
                     actor.ai_pending_skill = ""
                     events.append(f"{actor.identifier}:{skill}:{target.identifier}:{dmg:.0f}")
+                if actor.preset == "ryomen_sukuna" and target.preset == "gojo_satoru":
+                    from shinjuku_duel import record_completed_duel_skill
+                    record_completed_duel_skill(actor, target, skill)
             continue
 
         # 1) Opening Long-Range Ambush Snipe (e.g. Gojo 200% Hollow Purple from beyond enemy vision!)
         if (
             profile.snipe_skill
+            and (not contextual_style or float(getattr(actor, "domain_burnout", 0.0)) <= 0.0)
             and not getattr(actor, "_opening_snipe_used", False)
             and actor.ai_cooldown <= 0.0
             and 24.0 <= dist <= profile.snipe_range
@@ -1135,15 +1234,16 @@ def step_all(game, dt: float) -> list[str]:
         actor._dash_cd = max(0.0, float(getattr(actor, "_dash_cd", 0.0)) - dt)
         has_ranged = bool(profile.ranged_skills)
 
-        if _try_rooftop_kiting_tactic(game, actor, target, dist, dt, events):
+        if not contextual_style and _try_rooftop_kiting_tactic(game, actor, target, dist, dt, events):
             continue
-        _try_building_combat_tactic(game, actor, target, dist, dt, events)
+        if not contextual_style or (presses_forward and int(getattr(game, "battle_phase", 2)) >= 2):
+            _try_building_combat_tactic(game, actor, target, dist, dt, events)
         blocked_wall = False
         sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
-        if has_ranged and dist < profile.preferred_range * 0.72:
+        if has_ranged and not presses_forward and dist < profile.preferred_range * 0.72:
             # Self-preservation kiting: backpedal away from melee rush while poking from safety!
             blocked_wall = _move_actor(game, actor, -ux * speed * 0.92 * dt, -uz * speed * 0.92 * dt)
-        elif not has_ranged and profile.has_gap_closer and dist > profile.preferred_range + 4.5 and actor._dash_cd <= 0.0:
+        elif (not has_ranged or presses_forward) and profile.has_gap_closer and dist > profile.preferred_range + 4.5 and actor._dash_cd <= 0.0:
             # Pure melee gap-closer dash: burst lunge across the arena to punish kiting!
             dash_step = min(dist - profile.preferred_range * 0.6, 10.5)
             blocked_wall = _move_actor(game, actor, ux * dash_step, uz * dash_step)
@@ -1170,15 +1270,22 @@ def step_all(game, dt: float) -> list[str]:
         if len(_combatants) >= 2:
             _min_ratio = min(a.hp / max(1.0, a.max_hp) for a in _combatants)
             _has_summons = any(a.preset in ("mahoraga", "merged_beast_agito") for a in _combatants)
+            _duelist = next((a for a in _combatants if a.preset == "ryomen_sukuna"), None)
+            _allied_summons = {a.preset for a in _combatants if _duelist is not None and a.faction == _duelist.faction}
+            _three_on_one = {"mahoraga", "merged_beast_agito"}.issubset(_allied_summons) and any(
+                a.preset == "gojo_satoru" and a.faction != _duelist.faction for a in _combatants
+            )
             _elapsed_t = float(getattr(game, "elapsed", 0.0))
             if _min_ratio <= 0.35:
                 _phase, _plabel = 4, "PHASE 4: FINAL CLIMAX"
             elif _has_summons or _min_ratio <= 0.62:
-                _phase, _plabel = 3, "PHASE 3: TEN SHADOWS 3v1"
+                _phase, _plabel = 3, "PHASE 3: TEN SHADOWS 3v1" if _three_on_one else "PHASE 3: TACTICAL PRESSURE"
             elif _min_ratio <= 0.86 or _elapsed_t >= 4.2 or not getattr(game, "duel_preset", None):
                 _phase, _plabel = 2, "PHASE 2: DOMAIN WARFARE"
             else:
                 _phase, _plabel = 1, "PHASE 1: OPENING CLASH"
+            if _phase == 3 and int(getattr(game, "battle_phase", 0)) == 3:
+                game.battle_phase_label = _plabel
             if _phase > int(getattr(game, "battle_phase", 0)):
                 game.battle_phase = _phase
                 game.battle_phase_label = _plabel
@@ -1186,32 +1293,14 @@ def step_all(game, dt: float) -> list[str]:
                     game._set_message(f"=== {_plabel} ===", 3.0)
         _cur_phase = int(getattr(game, "battle_phase", 2))
 
-        # 3) Universal Priority Domain Clash (unlocks in Phase 2+, or immediately to counter an enemy domain!)
-        if dm is not None and dm.can_expand(actor):
-            enemy_dom_active = any(
-                are_factions_hostile(getattr(actor, "faction", "hostile"), d.faction)
-                for d in dm.active.values()
-            )
-            target_has_domain = domain_engine.get_actor_domain_spec(target) is not None
-            if enemy_dom_active or (_cur_phase >= 2 and target_has_domain and int(getattr(actor, "ai_cast_count", 0)) <= 4 and dist <= 32.0):
-                timing_edge = (
-                    0.01
-                    if actor.preset == "gojo_satoru"
-                    and target.preset == "ryomen_sukuna"
-                    else 0.0
-                )
-                inst = dm.expand(game, actor, timing_edge=timing_edge)
-                if inst is not None:
-                    actor.ai_cooldown = max(actor.ai_cooldown, 0.9)
-                    events.append(f"{actor.identifier}:domain_expand:{inst.spec.domain_id}")
-                    continue
-
         # 4) Skill selection: prefer ranged poke when kiting at distance!
         max_cast_dist = max(profile.preferred_range + 14.0, profile.snipe_range * 0.65 if has_ranged else 18.0)
         if actor.ai_cooldown <= 0.0 and dist <= max_cast_dist:
-            picked = _pick_skill(actor, target, profile)
+            picked = _pick_skill(actor, target, profile, game=game)
+            if not picked:
+                continue
             if (
-                has_ranged
+                not contextual_style and has_ranged
                 and dist > profile.preferred_range * 1.15
                 and picked not in ("summon_mahoraga", "summon_agito", "unlimited_purple", "world_cutting_slash")
                 and picked not in profile.ranged_skills
@@ -1221,6 +1310,9 @@ def step_all(game, dt: float) -> list[str]:
                 _basic_pool = [s for s in profile.skills if s not in ("hollow_purple", "unlimited_purple", "fuga_flame", "world_cutting_slash", "malevolent_shrine", "unlimited_void")]
                 if _basic_pool:
                     picked = _basic_pool[int(getattr(actor, "ai_cast_count", 0)) % len(_basic_pool)]
+            if actor.preset == "ryomen_sukuna" and target.preset == "gojo_satoru" and picked == "world_cutting_slash":
+                actor._duel_slash_target_id = target.identifier
+                actor._duel_slash_vector = tuple(b - a for a, b in zip(_actor_pos(actor), _actor_pos(target)))
             actor.ai_pending_skill = picked
             actor.ai_telegraph = profile.telegraph_time
 

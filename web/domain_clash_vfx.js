@@ -776,13 +776,13 @@ export class DomainClashVfx {
     }
   }
 
-  sync(items) {
+  sync(items, { authoritative = false, clashPoint = null } = {}) {
     const list = Array.isArray(items) ? items : [];
     const wanted = new Set(list.map((item) => `${item.owner}:${item.id}`));
 
     for (const [key, obj] of this.domains) {
       if (!wanted.has(key)) {
-        this._spawnShatterBurst(obj.position, obj.userData.kind === "unlimited_void");
+        if (!authoritative) this._spawnShatterBurst(obj.position, obj.userData.kind === "unlimited_void");
         this.root.remove(obj);
         this.domains.delete(key);
       }
@@ -801,11 +801,23 @@ export class DomainClashVfx {
       const dom = this.domains.get(key);
       dom.userData.rawCenter = item.center;
       dom.userData.clashPercent = Number(item.clash_percent ?? 50);
+      if (authoritative) dom.position.set(...item.center);
+      if (dom.userData.domeMat && Number.isFinite(item.radius) && item.radius > 0) {
+        dom.userData.radiusScale = item.radius / 22.5;
+        if (dom.userData.form !== item.form) {
+          const inverted = item.form === "inverted";
+          dom.userData.domeMat.uniforms.uEdgeColor.value.setHex(inverted ? 0xa39aff : 0x52e8ff);
+          dom.userData.domeMat.uniforms.uCrackColor.value.setHex(inverted ? 0xff80d2 : 0xff2a55);
+          dom.userData.form = item.form;
+        }
+      }
     }
 
     const voidDom = [...this.domains.values()].find((d) => d.userData.kind === "unlimited_void");
     const shrineDom = [...this.domains.values()].find((d) => d.userData.kind === "malevolent_shrine");
-    const isClashing = Boolean(voidDom && shrineDom);
+    const explicitClash = list.some(({ clashing }) => typeof clashing === "boolean");
+    const isClashing = Boolean(voidDom && shrineDom)
+      && (!explicitClash || list.some(({ clashing }) => clashing === true));
 
     if (isClashing) {
       const vc = voidDom.userData.rawCenter || [-8, 0, 0];
@@ -823,15 +835,21 @@ export class DomainClashVfx {
         dz /= dist;
       }
 
-      const sep = Math.max(16.0, dist * 0.5 + 9.0);
-      voidDom.position.set(midX - dx * sep, 0, midZ - dz * sep);
-      shrineDom.position.set(midX + dx * sep, 0, midZ + dz * sep);
+      if (!authoritative) {
+        const sep = Math.max(16.0, dist * 0.5 + 9.0);
+        voidDom.position.set(midX - dx * sep, 0, midZ - dz * sep);
+        shrineDom.position.set(midX + dx * sep, 0, midZ + dz * sep);
+      }
       shrineDom.rotation.y = Math.atan2(-dx, -dz);
 
       const voidPct = Math.max(5, Math.min(95, voidDom.userData.clashPercent ?? 50));
       const balance = voidPct / 100.0;
       const slide = (balance - 0.5) * 18.0;
-      this.clashWallGroup.position.set(midX + dx * slide, 0, midZ + dz * slide);
+      if (Array.isArray(clashPoint) && clashPoint.length === 3 && clashPoint.every(Number.isFinite)) {
+        this.clashWallGroup.position.set(...clashPoint);
+      } else {
+        this.clashWallGroup.position.set(midX + dx * slide, 0, midZ + dz * slide);
+      }
       this.clashWallGroup.rotation.y = Math.atan2(dx, dz) + Math.PI * 0.5;
       this.clashWallGroup.visible = true;
 
@@ -841,7 +859,7 @@ export class DomainClashVfx {
       }
 
       if (!this.wasClashing) {
-        this.clashBannerTimer = 2.4;
+        this.clashBannerTimer = 0.85;
         if (this.bannerEl) this.bannerEl.classList.add("active");
       }
     } else {
@@ -871,7 +889,7 @@ export class DomainClashVfx {
         // Crisp anime pop-in expansion over 0.55s
         const popT = Math.min(1.0, dom.userData.spawnAge / 0.55);
         const eased = 1.0 - Math.pow(1.0 - popT, 3);
-        dom.scale.setScalar(0.12 + 0.88 * eased);
+        dom.scale.setScalar((0.12 + 0.88 * eased) * (dom.userData.radiusScale ?? 1));
 
         dom.userData.domeMat.uniforms.uTime.value = this.elapsed;
         dom.userData.diskMat.uniforms.uTime.value = this.elapsed;

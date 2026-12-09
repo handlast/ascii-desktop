@@ -210,6 +210,7 @@ class ActiveChant:
     origin: tuple[float, float, float] = (0.0, 3.0, 0.0)
     target_pos: tuple[float, float, float] = (0.0, 3.0, 0.0)
     base_y_saved: float = 0.0
+    aim_delta: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -279,18 +280,9 @@ class AnimeBattleDirector:
         self._seq_id = 0
         self._cue_id = 0
         self._exchange_cooldown = 0.45
-        self._exchange_index = 0
-        self._attacker_turn = 0  # 0 = gojo, 1 = sukuna
-        self._chant_rotation = [
-            ("gojo", "lapse_blue"),
-            ("sukuna", "world_cutting_slash"),
-            ("gojo", "reversal_red"),
-            ("sukuna", "fuga_flame"),
-            ("gojo", "unlimited_purple"),
-            ("sukuna", "malevolent_shrine"),
-            ("gojo", "unlimited_void"),
-        ]
-        self._chant_index = 0
+        self._observed_chant: dict | None = None
+        self._observed_key: tuple | None = None
+        self._observed_total = 0.0
 
     def reset(self):
         self.active_chant = None
@@ -301,9 +293,9 @@ class AnimeBattleDirector:
         self.limitless_orbs.clear()
         self.audio_cues.clear()
         self._exchange_cooldown = 0.45
-        self._exchange_index = 0
-        self._attacker_turn = 0
-        self._chant_index = 0
+        self._observed_chant = None
+        self._observed_key = None
+        self._observed_total = 0.0
 
     def _state_for(self, actor_id: str) -> ActorActionState:
         st = self.actor_actions.get(actor_id)
@@ -360,12 +352,16 @@ class AnimeBattleDirector:
         spec = CHANT_LIBRARY.get(skill)
         if spec is None or actor is None or not actor.alive:
             return False
-        self.active_combo = None
         if target is None:
             target = bridge._opponent(actor)
+        if skill == "world_cutting_slash" and (
+            target is None or not target.alive or not shinjuku_duel.world_slash_ready(actor, target)
+        ):
+            return False
+        self.active_combo = None
 
         # Rapid backstep dash to clean chanting distance (18m) if too close
-        if target is not None:
+        if target is not None and skill != "world_cutting_slash":
             dx = actor.anchor[0] - target.anchor[0]
             dz = actor.anchor[1] - target.anchor[1]
             dist = math.hypot(dx, dz) or 1.0
@@ -387,6 +383,12 @@ class AnimeBattleDirector:
 
         self._seq_id += 1
         total_time = spec.beat_interval * len(spec.beats)
+        aim_delta = None
+        if skill == "world_cutting_slash":
+            aim_delta = tuple(b - a for a, b in zip(boss_ai._actor_pos(actor), boss_ai._actor_pos(target)))
+            actor._duel_slash_target_id = target.identifier
+            actor._duel_slash_vector = aim_delta
+            actor._duel_manual_slash_until = float(getattr(bridge.game, "elapsed", 0.0)) + total_time
         self.active_chant = ActiveChant(
             chant_id=self._seq_id,
             spec=spec,
@@ -401,6 +403,7 @@ class AnimeBattleDirector:
             origin=origin,
             target_pos=tpos,
             base_y_saved=float(actor.base_y),
+            aim_delta=aim_delta,
         )
         self._set_action(actor.identifier, spec.cast_action, total_time + 0.8, airborne=True)
         if target is not None:
@@ -671,11 +674,24 @@ class AnimeBattleDirector:
         actor = bridge._actor(chant.caster_id)
         target = bridge._actor(chant.target_id) or (bridge._opponent(actor) if actor else None)
         spec = chant.spec
+        locked_slash = spec.skill == "world_cutting_slash"
+        if locked_slash:
+            if actor is None or not actor.alive:
+                return
+            actor._duel_manual_slash_until = 0.0
+            if (chant.aim_delta is None or target is None or not target.alive
+                    or target.identifier != chant.target_id or not shinjuku_duel.world_slash_ready(actor, target)):
+                return
+            chant.origin = boss_ai._actor_pos(actor)
+            chant.target_pos = tuple(a + d for a, d in zip(chant.origin, chant.aim_delta))
+            if not bridge._spawn_skill(actor, spec.skill, aim=chant.target_pos):
+                return
 
         if actor is not None:
-            chant.origin = (float(actor.anchor[0]), float(actor.base_y) + 2.4, float(actor.anchor[1]))
+            if not locked_slash:
+                chant.origin = (float(actor.anchor[0]), float(actor.base_y) + 2.4, float(actor.anchor[1]))
             self._set_action(actor.identifier, f"{spec.cast_action}_release", 1.35, airborne=True)
-        if target is not None:
+        if target is not None and not locked_slash:
             chant.target_pos = (float(target.anchor[0]), float(target.base_y) + 2.4, float(target.anchor[1]))
             self._set_action(target.identifier, "hit_heavy", 0.75, hit_flash=0.35)
 
@@ -695,10 +711,7 @@ class AnimeBattleDirector:
         )
 
         if spec.skill in ("unlimited_void", "malevolent_shrine"):
-            if spec.skill == "unlimited_void":
-                bridge._open_domain(actor, spec.skill, timing_edge=0.01)
-            else:
-                bridge._open_domain(actor, spec.skill)
+            bridge._open_domain(actor, spec.skill)
             if hasattr(bridge.game, "destruct_environment"):
                 try:
                     bridge.game.destruct_environment(
@@ -714,7 +727,7 @@ class AnimeBattleDirector:
             bridge._spawn_rule_actor("mahoraga", "sukuna")
             self._emit_cue("wheel_clank", color=spec.color)
         else:
-            if actor is not None:
+            if actor is not None and not locked_slash:
                 bridge._spawn_skill(actor, spec.skill)
                 if actor.preset == shinjuku_duel.GOJO_PRESET and spec.skill in (
                     "lapse_blue", "reversal_red", "unlimited_purple", "hollow_purple"
@@ -756,12 +769,13 @@ class AnimeBattleDirector:
                     pass
             self._emit_cue("technique_release", vfx=spec.vfx_kind, color=spec.color)
 
-        bridge.game.combat_feel.spawn_shock_ring(
-            chant.target_pos,
-            max_radius=spec.destroy_radius * 1.3,
-            color=spec.color,
-            duration=0.60,
-        )
+        if not locked_slash:
+            bridge.game.combat_feel.spawn_shock_ring(
+                chant.target_pos,
+                max_radius=spec.destroy_radius * 1.3,
+                color=spec.color,
+                duration=0.60,
+            )
         bridge.game._set_message(f"{chant.caster_name} · {spec.title_cn}!", 2.8)
 
     def _spawn_limitless_orb(self, bridge, actor, target, skill: str):
@@ -970,33 +984,57 @@ class AnimeBattleDirector:
 
         self.limitless_orbs = [o for o in survivors if o["remaining"] > 0.0] + spawned_fusion
 
-    def _step_unlimited_void_surehit(self, bridge, dt: float):
-        """Canon Unlimited Void sure-hit: floods all hostiles with infinite information -> total paralysis!"""
-        manager = bridge.game.domain_manager
-        void_active = any(
-            inst.spec.domain_id == "unlimited_void" for inst in manager.active.values()
-        )
-        shrine_active = any(
-            inst.spec.domain_id == "malevolent_shrine" for inst in manager.active.values()
-        )
-        if not void_active or shrine_active:
-            return
-        gojo = bridge._duelist(shinjuku_duel.GOJO_PRESET)
-        if gojo is None or not gojo.alive:
-            return
-        for other in bridge.game.roster.actors.values():
-            if not other.alive or not other.roster_visible:
+    def _observe_engine_windup(self, bridge):
+        """Mirror an announced AI action; do not cast, move, or award a hit."""
+        chosen = None
+        actors = bridge.game.roster.actors.values()
+        for actor in actors:
+            if not actor.alive or not actor.roster_visible or getattr(actor, "_player_controlled", False):
                 continue
-            if not other.faction != gojo.faction:
+            skill = str(getattr(actor, "ai_pending_skill", ""))
+            spec = CHANT_LIBRARY.get(skill)
+            remaining = float(getattr(actor, "ai_telegraph", 0.0))
+            if spec is None or remaining <= 0.0:
                 continue
-            # Total cognitive paralysis (brain overload freeze) + steady mental damage
-            other.time_lock_remaining = max(float(other.time_lock_remaining), 0.55)
-            other.freeze_remaining = max(float(other.freeze_remaining), 0.55)
-            other.stagger_remaining = max(float(other.stagger_remaining), 0.55)
-            other.ai_telegraph = 0.0
-            other.ai_pending_skill = ""
-            other.hp = max(1.0, float(other.hp) - 26.0 * dt)
-            self._set_action(other.identifier, "stun", 0.55, hit_flash=0.12)
+            key = (actor.identifier, skill, int(getattr(actor, "ai_cast_count", 0)))
+            # Keep the visible wind-up stable when both players wind up at once.
+            if chosen is None or key == self._observed_key:
+                chosen = (actor, spec, remaining, key)
+        if chosen is None:
+            self._observed_chant = None
+            self._observed_key = None
+            return
+        actor, spec, remaining, key = chosen
+        if key != self._observed_key:
+            self._observed_key = key
+            self._observed_total = max(0.01, remaining)
+            self._emit_cue("chant_beat", beat=0, total=len(spec.beats), color=spec.color, skill=spec.skill)
+        progress = min(1.0, max(0.0, 1.0 - remaining / self._observed_total))
+        beat = min(len(spec.beats) - 1, int(progress * len(spec.beats)))
+        target = bridge._actor(getattr(actor, "ai_target_id", "")) or bridge._opponent(actor)
+        origin = [round(v, 3) for v in boss_ai._actor_pos(actor)]
+        target_pos = [round(v, 3) for v in boss_ai._actor_pos(target)] if target is not None else origin
+        self._observed_chant = {
+            "id": f"ai-windup:{key[0]}:{key[2]}:{spec.skill}",
+            "skill": spec.skill,
+            "cast_action": spec.cast_action,
+            "caster_id": actor.identifier,
+            "caster_preset": actor.preset,
+            "caster_name": self._actor_name(actor.preset),
+            "title_cn": spec.title_cn,
+            "title_jp": spec.title_jp,
+            "beats": list(spec.beats),
+            "beat_index": beat,
+            "current_beat": spec.beats[beat],
+            "progress": round(progress, 3),
+            "released": False,
+            "color": spec.color,
+            "accent": spec.accent,
+            "vfx_kind": spec.vfx_kind,
+            "origin": origin,
+            "target_pos": target_pos,
+            "target": target_pos,
+        }
 
     def _step_gojo_limitless_and_rct(self, bridge, dt: float):
         """Canon Gojo survivability: Full-Output RCT under Shrine, 3v1 Infinity mitigation,
@@ -1053,8 +1091,8 @@ class AnimeBattleDirector:
                 _ma.base_y = 0.0
                 _ma._jump_vy = 0.0
         self._step_gojo_limitless_and_rct(bridge, dt)
-        self._step_unlimited_void_surehit(bridge, dt)
         self._step_limitless_orbs(bridge, dt)
+        self._observe_engine_windup(bridge)
         # Advance per-actor action timers
         for st in self.actor_actions.values():
             st.elapsed += dt
@@ -1086,7 +1124,10 @@ class AnimeBattleDirector:
 
             chant.elapsed += dt
             chant.origin = (float(actor.anchor[0]), float(actor.base_y) + 2.4, float(actor.anchor[1]))
-            if target is not None and target.alive:
+            if chant.aim_delta is not None:
+                chant.origin = boss_ai._actor_pos(actor)
+                chant.target_pos = tuple(a + d for a, d in zip(chant.origin, chant.aim_delta))
+            elif target is not None and target.alive:
                 chant.target_pos = (float(target.anchor[0]), float(target.base_y) + 2.4, float(target.anchor[1]))
 
             if not chant.released:
@@ -1127,38 +1168,11 @@ class AnimeBattleDirector:
             self._step_combo(bridge, dt)
             return
 
-        # 3. Schedule next kinetic beat: alternate [High-Speed Dash + 4-Hit 平A Combo] and [Chanted Signature Skill]!
-        self._exchange_cooldown -= dt
-        if self._exchange_cooldown > 0.0:
-            return
-
-        gojo = bridge._duelist(shinjuku_duel.GOJO_PRESET)
-        sukuna = bridge._duelist(shinjuku_duel.SUKUNA_PRESET)
-        if gojo is None or sukuna is None:
-            return
-
-        self._exchange_index += 1
-        # Every 2nd exchange is a full chanted signature technique; others are high-speed 平A martial-arts combos!
-        if self._exchange_index % 2 == 0:
-            who, skill = self._chant_rotation[self._chant_index % len(self._chant_rotation)]
-            self._chant_index += 1
-            caster = gojo if who == "gojo" else sukuna
-            target = sukuna if who == "gojo" else gojo
-            if not getattr(caster, "_player_controlled", False):
-                self.start_chant(bridge, caster, skill, target)
-            else:
-                self._exchange_cooldown = 1.2
-        else:
-            attacker = gojo if (self._attacker_turn % 2 == 0) else sukuna
-            defender = sukuna if attacker is gojo else gojo
-            self._attacker_turn += 1
-            if not getattr(attacker, "_player_controlled", False):
-                self._start_combo_exchange(bridge, attacker, defender)
-            else:
-                self._exchange_cooldown = 1.0
+        # Autonomous action selection belongs to the combat engine. The browser
+        # director observes real wind-ups rather than scheduling a second fight.
 
     def serialize(self) -> dict:
-        chant_data = None
+        chant_data = self._observed_chant
         if self.active_chant is not None:
             c = self.active_chant
             s = c.spec

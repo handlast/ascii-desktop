@@ -140,11 +140,12 @@ class UniversalDomainEngineTest(unittest.TestCase):
                 self.assertEqual(sukuna.hp, hp_before)
                 self.assertEqual(sukuna.time_lock_remaining, 0.0)
 
-                shrine = game.domain_manager.expand(game, sukuna)
-                self.assertIsNotNone(shrine)
+                void = game.domain_manager.expand(game, gojo)
+                self.assertIsNotNone(void)
                 for _ in range(12):
                     game.domain_manager.update(game, 0.1)
-                self.assertEqual(gojo.time_lock_remaining, 0.0)
+                self.assertGreater(hp_before, sukuna.hp)
+                self.assertEqual(sukuna.time_lock_remaining, 0.0)
 
                 gojo.hp = gojo.max_hp * 0.6
                 hp_before_rct = gojo.hp
@@ -152,19 +153,16 @@ class UniversalDomainEngineTest(unittest.TestCase):
                 self.assertGreater(gojo.hp, hp_before_rct)
                 self.assertTrue(gojo._domain_rct_active)
 
-                void = game.domain_manager.expand(
-                    game,
-                    gojo,
-                    timing_edge=0.01,
-                )
-                self.assertIsNotNone(void)
-                self.assertAlmostEqual(
-                    sukuna.time_lock_remaining,
-                    domain_engine.VOID_CLASH_STUN_SECONDS,
-                )
-                sukuna.time_lock_remaining = 0.0
-                self.assertFalse(game.domain_manager._apply_void_clash_stun(game, sukuna))
+                # A real 6 ms unopposed tail awards one short sure-hit exposure.
+                # The obsolete timing_edge value cannot force a fixed stun.
+                game.elapsed = game.domain_manager._sim_time + 0.006
+                hp_before = sukuna.hp
+                shrine = game.domain_manager.expand(game, sukuna, timing_edge=0.01)
+                self.assertIsNotNone(shrine)
+                self.assertAlmostEqual(hp_before - sukuna.hp, 48.0 * 0.006)
                 self.assertEqual(sukuna.time_lock_remaining, 0.0)
+                hit, = [e for e in game.domain_manager.domain_events if e["kind"] == "opening_hit"]
+                self.assertEqual((hit["owner"], hit["target"]), (gojo.identifier, sukuna.identifier))
             finally:
                 game.close()
 

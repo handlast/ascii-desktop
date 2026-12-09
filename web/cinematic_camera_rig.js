@@ -260,7 +260,15 @@ export class CinematicCameraRig {
       desiredDist = Math.max(9.2, desiredDist * 0.55);
       desiredHeight = 2.6;
     } else {
-      this.targetFov = this.baseFov + THREE.MathUtils.clamp((sep - 12) * 0.25, 0, 7);
+      const aspect = this.camera.aspect;
+      this.targetFov = aspect < 0.85 ? 66
+        : this.baseFov + THREE.MathUtils.clamp((sep - 12) * 0.25, 0, 7);
+      const halfWidthPerMetre = Math.tan(THREE.MathUtils.degToRad(this.targetFov * 0.5)) * aspect;
+      const framingDistance = (sep * 0.5 + 3) / Math.max(0.36, halfWidthPerMetre * 0.9);
+      desiredDist = Math.max(desiredDist, Math.min(135, framingDistance));
+      desiredHeight += aspect < 0.85
+        ? Math.min(21, (desiredDist - 13.5) * 0.24)
+        : Math.min(10, (desiredDist - 13.5) * 0.12);
     }
 
     this._vDesired

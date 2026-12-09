@@ -25,6 +25,7 @@ class WebBridgeTest(unittest.TestCase):
                 "black_holes",
                 "slash_arcs",
                 "domains",
+                "domain_events",
                 "shock_rings",
                 "impact_flash",
             ):
@@ -56,7 +57,86 @@ class WebBridgeTest(unittest.TestCase):
         finally:
             bridge.close()
 
-    def test_prompt_rule_injects_domain_time_and_black_hole(self):
+    def test_manual_world_slash_uses_completed_sukuna_casts_only(self):
+        bridge = web_bridge.ArenaBridge()
+        try:
+            gojo = bridge._duelist("gojo_satoru")
+            sukuna = bridge._duelist("ryomen_sukuna")
+            def cast(skill, **extra):
+                return bridge.apply_command({"type": "cast_skill", "skill": skill, **extra})
+            self.assertEqual(cast("world_cutting_slash")["reason"], "world_slash_locked")
+            self.assertEqual(cast("dismantle", actor_id=gojo.identifier)["reason"], "wrong_caster")
+            for _ in range(3):
+                self.assertTrue(cast("dismantle")["ok"])
+            self.assertTrue(cast("cleave")["ok"])
+            self.assertEqual(cast("world_cutting_slash")["reason"], "world_slash_locked")
+            self.assertTrue(cast("cleave")["ok"])
+            self.assertEqual(sukuna._duel_slash_progress, (gojo.identifier, 3, 2))
+            self.assertTrue(cast("world_cutting_slash")["ok"])
+        finally:
+            bridge.close()
+
+    def test_direct_domain_casts_and_snapshot_resources(self):
+        bridge = web_bridge.ArenaBridge()
+        try:
+            gojo = bridge._duelist("gojo_satoru")
+            sukuna = bridge._duelist("ryomen_sukuna")
+            self.assertFalse(bridge.apply_command({
+                "type": "cast_skill", "skill": "malevolent_shrine", "actor_id": gojo.identifier,
+            })["ok"])
+            self.assertTrue(bridge.apply_command({
+                "type": "cast_skill", "skill": "unlimited_void", "form": "inverted",
+            })["ok"])
+            self.assertTrue(bridge.apply_command({"type": "cast_skill", "skill": "malevolent_shrine"})["ok"])
+            self.assertEqual({e["kind"] for e in bridge.public_state()["domain_events"]}, {"clash_start"})
+            bridge.advance(0.05)
+            snapshot = bridge.public_state()
+            by_id = {d["id"]: d for d in snapshot["domains"]}
+            void = by_id["unlimited_void"]
+            self.assertEqual(void["form"], "inverted")
+            self.assertTrue(void["clashing"])
+            self.assertEqual(void["maintain_hp"], void["max_maintain_hp"])
+            self.assertLess(void["barrier_hp"], void["max_barrier_hp"])
+            shell, = [e for e in snapshot["domain_events"] if e["kind"] == "shell_hit"]
+            self.assertEqual((shell["owner"], shell["target"]), (sukuna.identifier, gojo.identifier))
+            self.assertEqual(len(shell["point"]), 3)
+
+            manager = bridge.game.domain_manager
+            shrine = manager.active[sukuna.identifier]
+            hp_before, sustain_before = sukuna.hp, shrine.maintain_hp
+            self.assertTrue(bridge.apply_command({"type": "cast_skill", "actor_id": gojo.identifier,
+                                                  "skill": "black_flash"})["ok"])
+            self.assertLess(sukuna.hp, hp_before)
+            self.assertLess(shrine.maintain_hp, sustain_before)
+            self.assertEqual(shrine.barrier_hp, shrine.max_barrier_hp)
+            manager.notify_owner_damaged(bridge.game, sukuna.identifier, 500.0)
+            bridge.advance(0.05)
+            self.assertFalse(bridge.apply_command({
+                "type": "cast_skill", "skill": "malevolent_shrine",
+            })["ok"])
+            # A fresh start has both actors in geometric reach; event IDs still
+            # advance over a reset on the same WebSocket session.
+            bridge.reset()
+            gojo = bridge._duelist("gojo_satoru")
+            sukuna = bridge._duelist("ryomen_sukuna")
+            gojo.anchor = (-80.0, -4.0)
+            sukuna.anchor = (80.0, -4.0)
+            self.assertEqual(bridge.apply_command({"type": "domain_clash", "form": "compact"})["reason"],
+                             "no_domain_overlap")
+            self.assertEqual(gojo.anchor, (-80.0, -4.0))
+            self.assertTrue(bridge.apply_command({"type": "domain_clash", "form": "compact",
+                                                  "restage": True})["ok"])
+            self.assertEqual(gojo.anchor, (-7.0, -4.0))
+            self.assertEqual(sukuna.anchor, (7.0, -4.0))
+            latest = bridge.public_state()
+            by_id = {d["id"]: d for d in latest["domains"]}
+            self.assertLess(by_id["unlimited_void"]["radius"], void["radius"])
+            self.assertGreater(latest["domain_events"][-1]["seq"], shell["seq"])
+            self.assertEqual([e["kind"] for e in latest["domain_events"]], ["clash_start"])
+        finally:
+            bridge.close()
+
+    def test_explicit_domain_prompt_is_not_intercepted_as_a_projectile(self):
         bridge = web_bridge.ArenaBridge()
         try:
             clash = bridge.apply_prompt("开启 0.25x 领域对波")
@@ -73,6 +153,12 @@ class WebBridgeTest(unittest.TestCase):
                 {"unlimited_void", "malevolent_shrine"},
             )
 
+        finally:
+            bridge.close()
+
+    def test_prompt_rule_injects_domain_time_and_black_hole(self):
+        bridge = web_bridge.ArenaBridge()
+        try:
             black_hole = bridge.apply_prompt("召唤黑洞吞噬大楼")
             self.assertIn(
                 {

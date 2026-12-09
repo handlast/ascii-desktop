@@ -58,20 +58,21 @@ const FILL_FRAGMENT = /* glsl */ `
     float ndotl = dot(N, uKeyDir);
 
     // MAPPA / BMX_Racer Chromatic Cel-Shading: hue-shifted nocturnal violet shadows (never muddy gray!)
-    vec3 shadowCol = mix(vColor * vec3(0.42, 0.44, 0.68), vec3(0.11, 0.09, 0.24), 0.42);
-    vec3 midCol = vColor * vec3(0.92, 0.94, 1.04);
-    vec3 highCol = vColor * vec3(1.16, 1.18, 1.24);
+    vec3 surface = mix(vColor * vColor, vColor, 0.38);
+    vec3 shadowCol = mix(surface * vec3(0.31, 0.39, 0.60), vec3(0.025, 0.028, 0.065), 0.35);
+    vec3 midCol = surface * vec3(0.65, 0.74, 0.92);
+    vec3 highCol = surface * vec3(0.82, 0.91, 1.04);
     vec3 lit = ndotl > 0.46 ? highCol : (ndotl > 0.02 ? midCol : shadowCol);
 
     // Height-based Shibuya Neon Street Bounce Light (magenta-cyan urban glow on lower floors & road)
     float streetGlow = exp(-max(0.0, vWorldPos.y) * 0.055);
-    vec3 bounceCol = mix(vec3(0.28, 0.14, 0.36), vec3(0.10, 0.34, 0.48), step(0.0, vWorldPos.x));
-    lit += bounceCol * streetGlow * 0.34;
+    vec3 bounceCol = mix(vec3(0.17, 0.08, 0.25), vec3(0.055, 0.18, 0.26), smoothstep(-14.0, 14.0, vWorldPos.x));
+    lit += bounceCol * streetGlow * 0.24;
 
     // Wet-asphalt moonlight specular sheen on road tiles + crisp stepped Fresnel rim on buildings
     float rim = pow(1.0 - max(dot(N, V), 0.0), 2.4);
     float rimStep = smoothstep(0.42, 0.62, rim);
-    lit += uRimColor * rimStep * (N.y > 0.85 ? 0.28 : 0.48);
+    lit += uRimColor * rimStep * (N.y > 0.85 ? 0.12 : 0.27);
 
     // Auto-boost bright neon windows / cursed-energy voxels cleanly
     float maxC = max(vColor.r, max(vColor.g, vColor.b));
@@ -84,7 +85,7 @@ const FILL_FRAGMENT = /* glsl */ `
     float dist = length(cameraPosition - vWorldPos);
     float rawFog = smoothstep(uFogNear * 0.85, uFogFar * 1.15, dist);
     float steppedFog = mix(rawFog, floor(rawFog * 4.0) / 4.0, 0.45);
-    vec3 fogTint = mix(vec3(0.14, 0.11, 0.25), uFogColor, 0.45);
+    vec3 fogTint = mix(vec3(0.042, 0.056, 0.105), uFogColor, 0.35);
     vec3 finalColor = mix(lit, fogTint, steppedFog * 0.82);
 
     gl_FragColor = vec4(finalColor, 1.0);

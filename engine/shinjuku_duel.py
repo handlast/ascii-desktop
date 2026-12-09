@@ -1,10 +1,10 @@
 """Canonical Shinjuku Showdown 3v1 characters, Smooth-SDF sculpts & balanced combat mechanics:
 - Gojo Satoru (五条悟): 1800 HP, Infinity passive (-80% non-piercing), Lapse Blue (3.2x vs Agito),
-  Reversal Red, Black Flash (+95 HP RCT & +25% next-cast zone), Unlimited Void (0.01s Domain Clash),
+  Reversal Red, Black Flash (+95 HP RCT & +25% next-cast zone), Unlimited Void (authoritative domain timing),
   Unlimited Hollow Purple (165 dmg AoE erasure).
 - Ryomen Sukuna (两面宿傩): 1850 HP, Domain Amplification (pierces Infinity), Dismantle, Cleave,
-  Malevolent Shrine (Domain Clash), Ten Shadows: Summon Mahoraga (<70% HP) & Summon Merged Beast
-  Agito (<55% HP) for canonical 3v1, Fuga Flame, World-Cutting Slash (<38% HP or after adaptation).
+  Malevolent Shrine (Domain Clash), Ten Shadows: Summon Mahoraga (<42% HP) & Summon Merged Beast
+  Agito (<36% HP) for 3v1, Fuga Flame, World-Cutting Slash (built up through Dismantle/Cleave in this duel).
 - Merged Beast Agito (嵌合兽·颚吐): 720 HP, Smooth-SDF Nue wings + Great Serpent tail + Round Deer
   antlers, Round Deer RCT healing (+55 self / +45 ally), Nue Lightning, Serpent Lash.
 """
@@ -312,16 +312,14 @@ GOJO_AI_PROFILE = boss_ai.AIProfile(
     ),
     knockback_power=24.0,
     vision_range=92.0,
-    snipe_skill="hollow_purple",
-    snipe_range=84.0,
-    ranged_skills=("lapse_blue", "reversal_red", "hollow_purple"),
+    ranged_skills=("lapse_blue", "reversal_red"),
     has_gap_closer=True,
     dash_cooldown=2.8,
 )
 
 SUKUNA_AI_PROFILE = boss_ai.AIProfile(
     archetype="ryomen_sukuna",
-    preferred_range=16.0,
+    preferred_range=9.5,
     move_speed=16.0,
     attack_cooldown=2.65,
     telegraph_time=0.78,
@@ -357,6 +355,20 @@ AGITO_AI_PROFILE = boss_ai.AIProfile(
         "agito_deer_rct",
     ),
     knockback_power=14.0,
+    ranged_skills=("agito_nue_lightning",),
+)
+
+MAHORAGA_AI_PROFILE = boss_ai.AIProfile(
+    archetype="mahoraga",
+    preferred_range=7.5,
+    move_speed=10.2,
+    attack_cooldown=1.65,
+    telegraph_time=0.40,
+    skills=("arcane_impact", "spatial_slash"),
+    knockback_power=22.0,
+    vision_range=55.0,
+    has_gap_closer=True,
+    dash_cooldown=2.4,
 )
 
 SHINJUKU_SKILLS = {
@@ -385,60 +397,199 @@ INNATE_CT_SKILLS = {
 }
 
 
-def _shinjuku_pick_skill(actor, target, profile: boss_ai.AIProfile) -> str | None:
-    """Canonical Shinjuku progression: 1v1 Domain Clashes -> CT Burnout CQC -> Endgame 1v3 Summons!"""
+def _skill_ready(actor, skill: str, now: float, interval: float) -> bool:
+    last = getattr(actor, "_duel_last_intent", {})
+    return now - last.get(skill, -math.inf) >= interval
+
+
+WORLD_SLASH_REQUIREMENTS = (3, 2)  # completed Dismantle (解), Cleave (捌)
+
+
+def world_slash_ready(actor, target) -> bool:
+    if getattr(actor, "preset", "") != SUKUNA_PRESET:
+        return False
+    if getattr(target, "preset", "") != GOJO_PRESET:
+        return bool(getattr(actor, "_world_slash_unlocked", False))
+    target_id, dismantles, cleaves = getattr(actor, "_duel_slash_progress", ("", 0, 0))
+    min_dismantles, min_cleaves = WORLD_SLASH_REQUIREMENTS
+    return target_id == target.identifier and dismantles >= min_dismantles and cleaves >= min_cleaves
+
+
+def record_completed_duel_skill(actor, target, skill: str):
+    """Count a legal resolved action/launch once, even if it misses or is blocked."""
+    if actor.preset != SUKUNA_PRESET or getattr(target, "preset", "") != GOJO_PRESET:
+        return
+    if skill not in ("dismantle", "cleave"):
+        return
+    target_id, dismantles, cleaves = getattr(actor, "_duel_slash_progress", ("", 0, 0))
+    if target_id != target.identifier:
+        dismantles = cleaves = 0
+    min_dismantles, min_cleaves = WORLD_SLASH_REQUIREMENTS
+    actor._duel_slash_progress = (
+        target.identifier,
+        min(min_dismantles, dismantles + (skill == "dismantle")),
+        min(min_cleaves, cleaves + (skill == "cleave")),
+    )
+
+
+def blue_evade_destination(gojo_pos, slash_origin, slash_delta, blocked):
+    """Find a real collision-free sidestep out of the incoming strike's lane."""
+    dx, dz = slash_delta
+    norm = math.hypot(dx, dz)
+    if norm <= 0.001:
+        return None
+    dx, dz = dx / norm, dz / norm
+    x, z = gojo_pos
+    sx, sz = slash_origin
+    along = (x - sx) * dx + (z - sz) * dz
+    side = -(x - sx) * dz + (z - sz) * dx
+    if along < 0.0 or abs(side) > 6.0:
+        return None
+    first = 1.0 if side >= 0.0 else -1.0
+    for sign in (first, -first):
+        steps = [(-dz * sign * d, dx * sign * d) for d in (2.0, 4.0, 6.0, 8.0, 10.0)]
+        if abs(side + sign * 10.0) <= 7.0:
+            continue
+        if not any(blocked(x + mx, z + mz) for mx, mz in steps):
+            mx, mz = steps[-1]
+            return x + mx, z + mz
+    return None
+
+
+def _record_shinjuku_hit(game, attacker, target, skill: str, damage: float):
+    """Remember confirmed contact only; a launched projectile that never hits is not a setup."""
+    if attacker.preset != GOJO_PRESET or damage <= 0.0:
+        return
+    now = float(getattr(game, "elapsed", 0.0))
+    target_id = target.identifier
+    if skill == "lapse_blue":
+        attacker._duel_blue_hit = (target_id, now)
+    if skill == "reversal_red":
+        blue_target, blue_at = getattr(attacker, "_duel_blue_hit", ("", -math.inf))
+        if blue_target == target_id and 0.0 <= now - blue_at <= 8.0:
+            attacker._duel_purple_opening = (target_id, now + 5.0)
+
+
+def _duel_style_skill(actor, target, *, now: float, phase: int = 2, wounded_ally: bool = False) -> str | None:
+    """Choose a named fighter's next action from shared, authoritative battle state.
+
+    Empty string means keep moving/wait for a legal opening rather than falling
+    through to the generic damage ranking. None leaves unrelated presets alone.
+    """
+    dist = math.dist(boss_ai._actor_pos(actor), boss_ai._actor_pos(target))
+    melee = dist <= 11.5
     hp_ratio = actor.hp / max(1.0, actor.max_hp)
-    cast_n = int(getattr(actor, "ai_cast_count", 0))
-    burnout = float(getattr(actor, "domain_burnout", 0.0))
+    burnout = float(getattr(actor, "domain_burnout", 0.0)) > 0.0
+    vulnerable = (
+        float(getattr(target, "_tactical_recovery_open", 0.0)) > 0.0
+        or float(getattr(target, "stagger_remaining", 0.0)) > 0.0
+        or float(getattr(target, "time_lock_remaining", 0.0)) > 0.0
+    )
+    punish = float(getattr(actor, "_tactical_punish_buff", 0.0)) > 0.0
+    immune = getattr(target, "adaptation_immune", set())
 
     if actor.preset == GOJO_PRESET:
-        # Post-Domain CT Burnout: cannot cast Limitless CT; fight with Black Flash CQC!
-        if burnout > 0.0:
-            return "black_flash"
-        # Canonical Chapter 234: Gojo prioritizes Maximum Output Lapse Blue to burst down Agito!
-        if getattr(target, "preset", "") == AGITO_PRESET:
+        if burnout:
+            return "black_flash" if melee else ""
+        if getattr(target, "preset", "") == AGITO_PRESET and "gravity" not in immune:
             return "lapse_blue"
-        if cast_n == 0:
-            return "lapse_blue"
-        if cast_n == 1:
-            return "reversal_red"
-        if cast_n == 2 and not getattr(actor, "domain_clashed", False):
-            return "unlimited_void"
-        if hp_ratio < 0.58 and cast_n % 4 == 0:
+        target_id, until = getattr(actor, "_duel_purple_opening", ("", -math.inf))
+        blue_target, blue_at = getattr(actor, "_duel_blue_hit", ("", -math.inf))
+        confirmed_setup = target_id == target.identifier and now <= until
+        punish_setup = punish and vulnerable and blue_target == target.identifier and 0.0 <= now - blue_at <= 5.0
+        if (
+            phase >= 2 and 12.0 <= dist <= 42.0 and "void" not in immune
+            and (confirmed_setup or punish_setup)
+            and _skill_ready(actor, "unlimited_purple", now, 12.0)
+        ):
             return "unlimited_purple"
-        if cast_n % 3 == 1:
+        if melee and (vulnerable or punish) and hp_ratio < 0.78 and "impact" not in immune:
             return "black_flash"
-        return ("lapse_blue", "reversal_red", "unlimited_void")[cast_n % 3]
+        if (
+            (dist <= 16.0 or (blue_target == target.identifier and 0.0 <= now - blue_at <= 8.0 and dist <= 30.0))
+            and "force" not in immune and _skill_ready(actor, "reversal_red", now, 3.8)
+        ):
+            return "reversal_red"
+        if "gravity" not in immune:
+            return "lapse_blue"
+        if "force" not in immune:
+            return "reversal_red"
+        return "black_flash" if melee and "impact" not in immune else ""
 
     if actor.preset == SUKUNA_PRESET:
-        # Post-Domain CT Burnout: cannot cast Shrine/Cleave/Fuga; alternate Domain Amplification & Black Flash CQC!
-        if burnout > 0.0:
-            return "black_flash" if cast_n % 2 == 1 else "domain_amplification"
-        if cast_n == 0:
-            return "dismantle"
-        if cast_n == 1:
-            return "malevolent_shrine"
-        # Endgame Climax (<42% HP): summon Mahoraga
-        if hp_ratio < 0.42 and not getattr(actor, "_mahoraga_summoned", False):
+        if burnout:
+            if not melee:
+                return ""
+            if hp_ratio < 0.85 and (vulnerable or punish):
+                return "black_flash"
+            return "domain_amplification"
+        mahoraga_summoned = bool(getattr(actor, "_mahoraga_summoned", False))
+        if phase >= 2 and hp_ratio < 0.42 and not mahoraga_summoned:
             return "summon_mahoraga"
-        # Endgame Climax (<36% HP): summon Merged Beast Agito
-        if hp_ratio < 0.36 and not getattr(actor, "_agito_summoned", False):
+        if phase >= 2 and hp_ratio < 0.36 and mahoraga_summoned and not getattr(actor, "_agito_summoned", False):
             return "summon_agito"
-        # Finale (<28% HP or World Slash unlocked): weave World-Cutting Slash every 3rd cast
-        if (hp_ratio < 0.28 or getattr(actor, "_world_slash_unlocked", False)) and cast_n % 3 == 0:
+        if (
+            phase >= 2 and world_slash_ready(actor, target)
+            and (vulnerable or punish or not melee)
+            and "world_slash" not in immune and _skill_ready(actor, "world_cutting_slash", now, 9.0)
+        ):
             return "world_cutting_slash"
-        # Canonical Sukuna Black Flash CQC woven into rotation
-        if cast_n % 4 == 2:
-            return "black_flash"
-        return ("domain_amplification", "dismantle", "cleave", "fuga_flame", "malevolent_shrine")[cast_n % 5]
+        if melee:
+            if punish and hp_ratio < 0.82 and "impact" not in immune:
+                return "black_flash"
+            if getattr(target, "preset", "") == GOJO_PRESET and "pierce" not in immune:
+                if not vulnerable and _skill_ready(actor, "domain_amplification", now, 7.0):
+                    return "domain_amplification"
+            if "slash" not in immune:
+                return "cleave"
+            return "black_flash" if "impact" not in immune else ""
+        if phase >= 2 and "slash" in immune and "fire" not in immune and _skill_ready(actor, "fuga_flame", now, 9.0):
+            return "fuga_flame"
+        return "dismantle" if "slash" not in immune else ""
+
+    if actor.preset == "mahoraga":
+        if not melee:
+            return ""
+        adapted = bool(getattr(actor, "adaptation_immune", ())) or any(
+            turns >= 2 for turns in getattr(actor, "adaptation_stacks", {}).values()
+        )
+        return "spatial_slash" if adapted or vulnerable or "impact" in immune else "arcane_impact"
 
     if actor.preset == AGITO_PRESET:
-        # Round Deer RCT support every 2nd turn or when wounded
-        if hp_ratio < 0.75 or cast_n % 2 == 1:
+        if (hp_ratio < 0.72 or wounded_ally) and _skill_ready(actor, "agito_deer_rct", now, 4.2):
             return "agito_deer_rct"
-        return "agito_nue_lightning" if cast_n % 4 == 0 else "agito_serpent_lash"
+        if melee and "impact" not in immune:
+            return "agito_serpent_lash"
+        return "agito_nue_lightning" if "lightning" not in immune else ""
 
     return None
+
+
+def _shinjuku_pick_skill(actor, target, profile: boss_ai.AIProfile, *, game=None) -> str | None:
+    now = float(getattr(game, "elapsed", 0.0))
+    history = getattr(actor, "_duel_last_intent", {})
+    # Web restart replaces actors. A clock rollback on another caller also
+    # discards old actions without growing a per-target history.
+    if now < float(getattr(actor, "_duel_style_at", now)):
+        history = {}
+        actor._duel_last_intent = history
+        actor._duel_blue_hit = ("", -math.inf)
+        actor._duel_purple_opening = ("", -math.inf)
+    actor._duel_style_at = now
+    wounded_ally = False
+    if actor.preset == AGITO_PRESET and game is not None:
+        wounded_ally = any(
+            other is not actor and other.alive and getattr(other, "roster_visible", True)
+            and not boss_ai.are_factions_hostile(actor.faction, other.faction)
+            and math.dist(boss_ai._actor_pos(actor), boss_ai._actor_pos(other)) <= 32.0
+            and other.hp / max(1.0, float(other.max_hp)) < 0.68
+            for other in game.roster.actors.values()
+        )
+    chosen = _duel_style_skill(actor, target, now=now, phase=int(getattr(game, "battle_phase", 2)), wounded_ally=wounded_ally)
+    if chosen:
+        history[chosen] = now
+        actor._duel_last_intent = history  # bounded by the finite set of named skills
+    return chosen
 
 
 def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) -> tuple[float, str]:
@@ -470,16 +621,6 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
         base_dmg *= 3.2
         msg = "MAXIMUM OUTPUT: LAPSE BLUE! 五条悟最大输出「苍」直击嵌合兽·颚吐！"
 
-    # 3) Domain Clash: Unlimited Void vs Malevolent Shrine
-    if skill_name in ("unlimited_void", "malevolent_shrine"):
-        if getattr(target, "preset", "") in (GOJO_PRESET, SUKUNA_PRESET):
-            attacker.domain_clashed = True
-            target.domain_clashed = True
-            if skill_name == "unlimited_void":
-                msg = "DOMAIN CLASH! UNLIMITED VOID HIT 0.01s FASTER!"
-            else:
-                msg = "DOMAIN CLASH! MALEVOLENT SHRINE SHATTERED THE BARRIER!"
-
     # 4) Canonical Black Flash (BOTH Gojo AND Sukuna!) -> RCT Output Recovery + 120% Zone + Burnout Cut
     if skill_name == "black_flash" and attacker.preset in (GOJO_PRESET, SUKUNA_PRESET):
         heal_amt = 55.0 if attacker.preset == GOJO_PRESET else 65.0
@@ -508,7 +649,7 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
                             other.dead = True
         msg = "UNLIMITED HOLLOW PURPLE! 无限制虚式「茈」引爆新宿！"
 
-    # 6) Sukuna's Ten Shadows -> Summon Mahoraga (<70% HP) inheriting Sukuna's pre-spun adaptation burden!
+    # 6) Sukuna's Ten Shadows -> Summon Mahoraga (<42% HP) inheriting Sukuna's pre-spun adaptation burden!
     if attacker.preset == SUKUNA_PRESET and skill_name == "summon_mahoraga" and not getattr(attacker, "_mahoraga_summoned", False):
         attacker._mahoraga_summoned = True
         ax, az = attacker.anchor
@@ -529,7 +670,7 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
             game.roster.actors[maho.identifier] = maho
             msg = "TEN SHADOWS! 宿傩继承法轮适应进度，召唤「八握剑异戒神将·魔虚罗」入场！"
 
-    # 7) Sukuna's Ten Shadows -> Summon Merged Beast Agito (<55% HP) for 3v1!
+    # 7) Sukuna's Ten Shadows -> Summon Merged Beast Agito (<36% HP) for 3v1!
     if attacker.preset == SUKUNA_PRESET and skill_name == "summon_agito" and not getattr(attacker, "_agito_summoned", False):
         attacker._agito_summoned = True
         ax, az = attacker.anchor
@@ -582,10 +723,14 @@ def register_shinjuku_bosses():
     boss_ai.ARCHETYPE_PROFILES["gojo_satoru"] = GOJO_AI_PROFILE
     boss_ai.ARCHETYPE_PROFILES["ryomen_sukuna"] = SUKUNA_AI_PROFILE
     boss_ai.ARCHETYPE_PROFILES["merged_beast_agito"] = AGITO_AI_PROFILE
+    boss_ai.ARCHETYPE_PROFILES["mahoraga"] = MAHORAGA_AI_PROFILE
+    boss_ai.PRESET_DEFAULT_ARCHETYPE["mahoraga"] = "mahoraga"
     boss_ai.PRESET_DEFAULT_ARCHETYPE[GOJO_PRESET] = "gojo_satoru"
     boss_ai.PRESET_DEFAULT_ARCHETYPE[SUKUNA_PRESET] = "ryomen_sukuna"
     boss_ai.PRESET_DEFAULT_ARCHETYPE[AGITO_PRESET] = "merged_beast_agito"
     boss_ai.SKILL_DAMAGE_PROFILE.update(SHINJUKU_SKILLS)
+    for preset in (GOJO_PRESET, SUKUNA_PRESET, AGITO_PRESET, "mahoraga"):
+        boss_ai.CONTEXT_SKILL_PICKERS[preset] = _shinjuku_pick_skill
     for preset in (GOJO_PRESET, SUKUNA_PRESET, AGITO_PRESET):
-        boss_ai.CUSTOM_SKILL_PICKERS[preset] = _shinjuku_pick_skill
         boss_ai.CUSTOM_CAST_HOOKS[preset] = _shinjuku_on_cast
+    boss_ai.CONFIRMED_HIT_OBSERVERS[GOJO_PRESET] = _record_shinjuku_hit

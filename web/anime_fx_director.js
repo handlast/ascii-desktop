@@ -1,5 +1,29 @@
 import { createEnergyFlowMaterial, createSlashRibbonMaterial } from "/anime_shaders.js";
 import * as THREE from "three";
+import { ImpactFx } from "/impact_fx.js";
+
+const BEAM_KINDS = new Set(["purple_beam", "fuga_flame", "red_blast", "blue_vortex", "world_slash"]);
+
+const DOMAIN_EFFECTS = {
+  clash_start: { radius: 7.8, duration: 0.72 },
+  shell_hit: { radius: 3.8, duration: 0.48 },
+  opening_hit: { radius: 3.1, duration: 0.52 },
+  collapse: { radius: 8.6, duration: 0.76 },
+};
+const VOID_COLOR = "#61e7ff";
+const SHRINE_COLOR = "#ff718f";
+
+function isPoint(point) {
+  return Array.isArray(point) && point.length === 3 && point.every(Number.isFinite);
+}
+
+function disposeEffect(root, group) {
+  root.remove(group);
+  group.traverse((child) => {
+    child.geometry?.dispose();
+    child.material?.dispose();
+  });
+}
 
 /**
  * 3D Anime Chanting VFX + Manga Cut-In Overlay Director.
@@ -13,6 +37,10 @@ export class AnimeFxDirector {
     this.root = new THREE.Group();
     this.root.name = "anime-fx-director";
     this.scene.add(this.root);
+    this.impacts = new ImpactFx(this.root);
+    this.domainOwners = new Map();
+    this.lastDomainSeq = 0;
+    this.domainEventsPlayed = 0;
 
     this.chantGroup = new THREE.Group();
     this.chantGroup.visible = false;
@@ -192,11 +220,6 @@ export class AnimeFxDirector {
   }
 
   _buildOverlayDom() {
-    this.letterboxTop = document.createElement("div");
-    this.letterboxTop.className = "anime-letterbox top";
-    this.letterboxBottom = document.createElement("div");
-    this.letterboxBottom.className = "anime-letterbox bottom";
-
     this.chantOverlay = document.createElement("div");
     this.chantOverlay.className = "anime-chant-overlay";
     this.chantOverlay.innerHTML = `
@@ -210,7 +233,7 @@ export class AnimeFxDirector {
         <strong class="climax-cn"></strong>
       </div>
     `;
-    document.body.append(this.letterboxTop, this.letterboxBottom, this.chantOverlay);
+    document.body.append(this.chantOverlay);
     this.elJp = this.chantOverlay.querySelector(".chant-jp");
     this.elCaster = this.chantOverlay.querySelector(".chant-caster");
     this.elBeats = this.chantOverlay.querySelector(".chant-beats-stack");
@@ -219,27 +242,25 @@ export class AnimeFxDirector {
     this.elClimaxCn = this.chantOverlay.querySelector(".climax-cn");
   }
 
-  sync(directorState) {
+  sync(payload) {
+    const directorState = payload.director;
+    this.impacts.sync(payload);
     if (!directorState) return;
     this.activeChant = directorState.chant || null;
     this._syncChantVisuals(this.activeChant);
     this._syncDashTrails(directorState.dash_trails || []);
-    this._syncSignatureBeams(directorState.signature_beams || []);
+    this._syncSignatureBeams((directorState.signature_beams || []).filter((beam) => BEAM_KINDS.has(beam.kind)));
     this._syncLimitlessOrbs(directorState.limitless_orbs || []);
   }
 
   _syncChantVisuals(chant) {
     if (!chant) {
       this.chantGroup.visible = false;
-      this.letterboxTop.classList.remove("active");
-      this.letterboxBottom.classList.remove("active");
       this.chantOverlay.classList.remove("active", "released");
       this.lastChantKey = "";
       return;
     }
 
-    this.letterboxTop.classList.add("active");
-    this.letterboxBottom.classList.add("active");
     this.chantOverlay.classList.add("active");
     this.chantOverlay.classList.toggle("released", Boolean(chant.released));
     this.chantOverlay.style.setProperty("--chant-color", chant.color);
@@ -267,11 +288,13 @@ export class AnimeFxDirector {
     this.blueOrb.visible = isPurple;
     this.redOrb.visible = isPurple;
     if (isPurple) {
-      const spread = Math.max(0.12, (1.0 - p) * 3.4);
+      const spread = 2.8 * Math.pow(1 - p, 1.4) + 0.12;
       const angle = p * Math.PI * 4.5;
       this.blueOrb.position.set(Math.cos(angle) * spread, 2.4, Math.sin(angle) * spread + 2.1);
       this.redOrb.position.set(-Math.cos(angle) * spread, 2.4, -Math.sin(angle) * spread + 2.1);
-      const orbScale = 1.25 + p * 1.15;
+      const orbScale = 0.88 + p * 0.82;
+      this.blueOrb.material.opacity = 0.76 + p * 0.18;
+      this.redOrb.material.opacity = 0.76 + p * 0.18;
       this.blueOrb.scale.setScalar(orbScale);
       this.redOrb.scale.setScalar(orbScale);
     }
@@ -339,7 +362,7 @@ export class AnimeFxDirector {
     const wanted = new Set(trails.map((t) => t.id));
     for (const [id, mesh] of this.trailMeshes) {
       if (!wanted.has(id)) {
-        this.root.remove(mesh);
+        disposeEffect(this.root, mesh);
         mesh.geometry.dispose();
         mesh.material.dispose();
         this.trailMeshes.delete(id);
@@ -375,27 +398,35 @@ export class AnimeFxDirector {
   }
 
   _syncSignatureBeams(beams) {
-    const wanted = new Set(beams.map((b) => b.id));
+    const wanted = new Set(beams.map((beam) => `${beam.kind}:${beam.id}`));
     for (const [id, group] of this.beamMeshes) {
       if (!wanted.has(id)) {
-        this.root.remove(group);
+        disposeEffect(this.root, group);
         this.beamMeshes.delete(id);
       }
     }
     for (const beam of beams) {
-      let group = this.beamMeshes.get(beam.id);
+      const key = `${beam.kind}:${beam.id}`;
+      let group = this.beamMeshes.get(key);
       if (!group) {
         group = this._createBeamMesh(beam);
         this.root.add(group);
-        this.beamMeshes.set(beam.id, group);
+        this.beamMeshes.set(key, group);
       }
       const ratio = Math.max(0, beam.remaining / Math.max(0.05, beam.duration));
       const prog = 1.0 - ratio;
       const pulse = 0.9 + Math.sin(performance.now() * 0.04) * 0.1;
       if (beam.kind === "world_slash") {
-        // Dimensional slash sweeps swiftly from left-to-right and expands cleanly across space
-        const grow = 0.65 + Math.min(1.0, prog * 3.0) * 1.45;
-        group.scale.set(grow, 0.55 + ratio * 0.65, grow);
+        group.visible = prog >= 0.055;
+        const cut = THREE.MathUtils.smoothstep(prog, 0.055, 0.17);
+        const slip = THREE.MathUtils.smoothstep(prog, 0.22, 0.42);
+        group.scale.set(0.14 + cut * 0.86, 0.95, 1);
+        for (const [index, edge] of group.userData.cutEdges.entries()) {
+          const side = index ? 1 : -1;
+          edge.visible = slip > 0 && prog < 0.73;
+          edge.position.y = side * (0.14 + slip * 0.62);
+          edge.position.x = side * slip * 1.12;
+        }
       } else if (beam.kind === "fuga_flame" && group.userData.startPos && group.userData.endPos) {
         // Blazing Fire Arrow visibly streaks from Sukuna's bow straight through the target!
         const flyT = Math.min(1.15, prog * 1.85);
@@ -403,22 +434,28 @@ export class AnimeFxDirector {
         group.rotation.z = prog * Math.PI * 6.0;
         const s = 0.85 + Math.min(0.45, prog * 0.9);
         group.scale.set(s, s, 1.0);
-      } else if (beam.kind === "red_blast" && group.userData.startPos && group.userData.endPos) {
-        // Reversal Red shoots visibly from Gojo's finger with expanding Mach shock cone!
-        const flyT = Math.min(1.1, prog * 1.75);
-        group.position.lerpVectors(group.userData.startPos, group.userData.endPos, flyT);
-        const expand = 0.8 + prog * 1.1;
-        group.scale.set(expand, expand, 0.9 + prog * 0.5);
-      } else if (beam.kind === "blue_vortex" && group.userData.startPos && group.userData.endPos) {
-        // Lapse Blue singularity rushes onto target & implodes violently inward!
-        const flyT = Math.min(1.0, prog * 1.9);
-        group.position.lerpVectors(group.userData.startPos, group.userData.endPos, flyT);
-        group.rotation.y += 0.14;
-        const impl = ratio > 0.25 ? (0.85 + (1 - ratio) * 0.65) : (ratio / 0.25) * 1.3;
-        group.scale.setScalar(Math.max(0.15, impl));
+      } else if (beam.kind === "red_blast") {
+        const hold = THREE.MathUtils.smoothstep(prog, 0, 0.16);
+        const punch = THREE.MathUtils.smoothstep(prog, 0.16, 0.48);
+        group.position.lerpVectors(group.userData.startPos, group.userData.endPos, punch);
+        const { redCore, shockCone, ejecta } = group.userData;
+        redCore.scale.setScalar(1.08 - hold * 0.60 + punch * 0.68);
+        shockCone.visible = prog > 0.16 && prog < 0.78;
+        shockCone.scale.set(0.4 + punch * 1.8, 0.4 + punch * 1.8, 0.57 + punch * 0.7);
+        ejecta.visible = prog > 0.20 && prog < 0.82;
+        ejecta.scale.setScalar(0.16 + punch * 1.65);
+      } else if (beam.kind === "blue_vortex") {
+        const arrival = THREE.MathUtils.smoothstep(prog, 0, 0.36);
+        const implosion = THREE.MathUtils.smoothstep(prog, 0.37, 0.86);
+        group.position.lerpVectors(group.userData.startPos, group.userData.endPos, arrival);
+        const { blueCore, pull } = group.userData;
+        blueCore.scale.setScalar(Math.max(0.12, (0.55 + 0.45 * arrival) * (1 - implosion)));
+        pull.scale.setScalar(0.36 + (0.62 + 0.65 * arrival) * (1 - implosion));
+        pull.rotation.z = -prog * 8.2;
+        pull.rotation.x = 0.32 + 0.38 * prog;
       } else {
         // Hollow Purple twin-helix beam spins dynamically around its firing axis!
-        const thick = (0.45 + ratio * 0.85) * pulse;
+        const thick = (0.25 + Math.sqrt(ratio) * 0.78) * pulse;
         group.scale.set(thick, thick, 1.0);
         if (group.userData.helixGroup) {
           group.userData.helixGroup.rotation.z = prog * Math.PI * 5.0;
@@ -443,53 +480,33 @@ export class AnimeFxDirector {
     const start = new THREE.Vector3(...beam.origin);
     const target = new THREE.Vector3(...beam.target);
     const dir = target.clone().sub(start);
-    if (dir.lengthSq() < 0.01) dir.set(0, 0, -1);
+    const span = dir.length();
+    if (span < 0.01) dir.set(0, 0, -1);
     dir.normalize();
-    const length = 92.0;
+    const length = beam.kind === "purple_beam" ? THREE.MathUtils.clamp(span + 5.5, 9, 72) : 92;
     const end = start.clone().addScaledVector(dir, length);
 
     if (beam.kind === "world_slash") {
-      // Sculpted Dimensional Tear: razor-thin pitch-black spatial rift + crimson-white vacuum edge
-      const yaw = Math.atan2(dir.x, dir.z);
-      const voidRift = new THREE.Mesh(
-        new THREE.PlaneGeometry(46.0, 2.2),
-        createSlashRibbonMaterial({ coreColor: 0xffffff, edgeColor: 0xff1842, darkSlit: true, opacity: 0.96 }),
+      const cutLength = THREE.MathUtils.clamp(span * 0.86, 11, 42);
+      const rift = new THREE.Mesh(
+        new THREE.PlaneGeometry(cutLength, 0.52),
+        createSlashRibbonMaterial({ coreColor: 0xfff4f5, edgeColor: 0xff3457, darkSlit: true, opacity: 0.98 }),
       );
-      voidRift.userData.baseOpacity = 0.96;
-      voidRift.rotation.set(0.12, yaw, 0.08);
-      group.add(voidRift);
-
-      const edgeGlow = new THREE.Mesh(
-        new THREE.PlaneGeometry(44.0, 0.92),
-        new THREE.MeshBasicMaterial({
-          color: 0xff284d,
-          transparent: true,
-          opacity: 0.55,
-          side: THREE.DoubleSide,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      edgeGlow.userData.baseOpacity = 0.55;
-      edgeGlow.rotation.set(0.12, yaw, 0.08);
-      group.add(edgeGlow);
-
-      const crescent = new THREE.Mesh(
-        new THREE.RingGeometry(8.0, 18.5, 40, 1, -Math.PI * 0.28, Math.PI * 0.56),
-        new THREE.MeshBasicMaterial({
-          color: 0xffffff,
-          transparent: true,
-          opacity: 0.65,
-          side: THREE.DoubleSide,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      crescent.userData.baseOpacity = 0.65;
-      crescent.rotation.x = Math.PI * 0.48;
-      crescent.rotation.z = yaw - Math.PI * 0.5;
-      group.add(crescent);
+      rift.userData.baseOpacity = 0.98;
+      group.add(rift);
+      const cutEdges = [];
+      for (const [width, color] of [[cutLength * 0.83, 0xff4261], [cutLength * 0.93, 0xffe7ee]]) {
+        const edge = new THREE.Mesh(
+          new THREE.PlaneGeometry(width, 0.045),
+          new THREE.MeshBasicMaterial({ color, transparent: true, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        edge.userData.baseOpacity = 0.86;
+        cutEdges.push(edge);
+        group.add(edge);
+      }
+      group.userData.cutEdges = cutEdges;
       group.position.copy(target);
+      group.rotation.set(0.18, Math.atan2(-dir.z, dir.x), -0.10);
       return group;
     }
 
@@ -564,7 +581,7 @@ export class AnimeFxDirector {
     }
 
     if (beam.kind === "red_blast") {
-      // Sculpted Gojo Reversal Red: compressed white-crimson core + backward shock-repulsion cone
+      // A held, dense core releases into a conical kick and fast ejecta.
       const rCore = new THREE.Mesh(
         new THREE.SphereGeometry(1.15, 20, 16),
         new THREE.MeshBasicMaterial({
@@ -576,10 +593,10 @@ export class AnimeFxDirector {
         }),
       );
       rCore.userData.baseOpacity = 0.96;
-      rCore.position.z = 8.0;
+      rCore.position.z = 0.33;
       group.add(rCore);
 
-      const coneGeo = new THREE.ConeGeometry(4.2, 24.0, 20, 1, true);
+      const coneGeo = new THREE.ConeGeometry(2.6, 10.5, 16, 1, true);
       coneGeo.rotateX(-Math.PI * 0.5);
       const shockCone = new THREE.Mesh(
         coneGeo,
@@ -589,58 +606,58 @@ export class AnimeFxDirector {
       shockCone.position.z = -4.0;
       group.add(shockCone);
 
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(2.6, 0.08, 8, 32),
-        new THREE.MeshBasicMaterial({
-          color: 0xff4466,
-          transparent: true,
-          opacity: 0.72,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      ring.userData.baseOpacity = 0.72;
-      ring.position.z = 4.0;
-      group.add(ring);
-
-      group.userData.startPos = start.clone();
-      group.userData.endPos = target.clone().addScaledVector(dir, 10.0);
+      const points = [];
+      for (let index = 0; index < 9; index += 1) {
+        const theta = index * Math.PI * 2 / 9;
+        const x = Math.cos(theta), y = Math.sin(theta);
+        const reach = 2.65 + (index % 3) * 0.48;
+        points.push(x * 0.9, y * 0.9, 0.2, x * reach, y * reach, 0.75, x * 0.9 - y * 0.12, y * 0.9 + x * 0.12, 0.2);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+      const ejecta = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        color: 0xff647e, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+      }));
+      ejecta.userData.baseOpacity = 0.94;
+      group.add(ejecta);
+      Object.assign(group.userData, { redCore: rCore, shockCone, ejecta, startPos: start, endPos: target });
       group.position.copy(start);
       group.lookAt(end);
       return group;
     }
 
     if (beam.kind === "blue_vortex") {
-      // Sculpted Gojo Lapse Blue: opaque midnight-navy singularity core + dual cyan accretion rings!
-      const sCore = new THREE.Mesh(
-        new THREE.SphereGeometry(2.1, 24, 18),
-        new THREE.MeshBasicMaterial({ color: 0x031126 }),
+      const blueCore = new THREE.Mesh(
+        new THREE.SphereGeometry(1.45, 16, 12),
+        new THREE.MeshBasicMaterial({ color: 0x031126, transparent: true }),
       );
-      sCore.userData.baseOpacity = 1.0;
-      group.add(sCore);
-      for (const [rx, ry, rad] of [[Math.PI * 0.45, 0.2, 3.2], [-Math.PI * 0.35, 0.7, 4.1]]) {
-        const ring = new THREE.Mesh(
-          new THREE.TorusGeometry(rad, 0.11, 8, 40),
-          new THREE.MeshBasicMaterial({
-            color: 0x3ce8ff,
-            transparent: true,
-            opacity: 0.88,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          }),
+      blueCore.userData.baseOpacity = 1;
+      group.add(blueCore);
+      const pull = new THREE.Group();
+      for (let i = 0; i < 5; i += 1) {
+        const points = [];
+        for (let step = 0; step <= 12; step += 1) {
+          const t = step / 12;
+          const angle = i * Math.PI * 2 / 5 + t * 1.45;
+          const radius = 0.85 + 3.9 * Math.pow(1 - t, 1.3);
+          points.push(new THREE.Vector3(Math.cos(angle) * radius, Math.sin(angle) * radius, (1 - t) * (i % 2 ? -1.3 : 1.3)));
+        }
+        const streamline = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 15, 0.065, 4, false),
+          new THREE.MeshBasicMaterial({ color: i % 2 ? 0x648cff : 0x66eaff, transparent: true, depthWrite: false }),
         );
-        ring.userData.baseOpacity = 0.88;
-        ring.rotation.set(rx, ry, 0);
-        group.add(ring);
+        streamline.userData.baseOpacity = 0.90;
+        pull.add(streamline);
       }
-      group.userData.startPos = start.clone();
-      group.userData.endPos = target.clone();
+      group.add(pull);
+      Object.assign(group.userData, { blueCore, pull, startPos: start, endPos: target });
       group.position.copy(start);
+      group.lookAt(end);
       return group;
     }
 
     // Sculpted Gojo Hollow Purple: deep violet imaginary-mass core + braided Blue & Red twin helixes!
-    const coreGeo = new THREE.CylinderGeometry(beam.radius * 0.20, beam.radius * 0.24, length, 16, 1, true);
+    const coreGeo = new THREE.CylinderGeometry(beam.radius * 0.08, beam.radius * 0.18, length, 10, 1, true);
     coreGeo.rotateX(Math.PI * 0.5);
     const core = new THREE.Mesh(
       coreGeo,
@@ -656,7 +673,7 @@ export class AnimeFxDirector {
     core.userData.baseOpacity = 0.92;
     group.add(core);
 
-    const shellGeo = new THREE.CylinderGeometry(beam.radius * 0.44, beam.radius * 0.54, length, 20, 1, true);
+    const shellGeo = new THREE.CylinderGeometry(beam.radius * 0.25, beam.radius * 0.43, length, 16, 1, true);
     shellGeo.rotateX(Math.PI * 0.5);
     const shell = new THREE.Mesh(
       shellGeo,
@@ -670,14 +687,15 @@ export class AnimeFxDirector {
     for (const [phase, colHex] of [[0, 0x38d8ff], [Math.PI, 0xff2850]]) {
       const pts = [];
       const segs = 28;
-      const rad = beam.radius * 0.68;
+      const rad = beam.radius * 0.48;
       for (let i = 0; i <= segs; i += 1) {
         const t = i / segs;
         const ang = phase + t * Math.PI * 6.0;
-        pts.push(new THREE.Vector3(Math.cos(ang) * rad, Math.sin(ang) * rad, (t - 0.5) * length));
+        const taper = 0.36 + Math.sin(t * Math.PI) * 0.64;
+        pts.push(new THREE.Vector3(Math.cos(ang) * rad * taper, Math.sin(ang) * rad * taper, (t - 0.5) * length));
       }
       const helix = new THREE.Mesh(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 42, 0.22, 6, false),
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 32, 0.12, 5, false),
         new THREE.MeshBasicMaterial({
           color: colHex,
           transparent: true,
@@ -764,13 +782,69 @@ export class AnimeFxDirector {
     }
     for (const [id, entry] of this.orbMeshes) {
       if (!seen.has(id)) {
-        this.root.remove(entry.group);
+        disposeEffect(this.root, entry.group);
         this.orbMeshes.delete(id);
       }
     }
   }
 
+  syncDomainEvents(events, domains, actors) {
+    if (!Array.isArray(events)) return;
+    for (const domain of domains) this.domainOwners.set(domain.owner, domain.id);
+    const fresh = events
+      .filter((event) => Number.isSafeInteger(event?.seq) && event.seq > this.lastDomainSeq)
+      .sort((a, b) => a.seq - b.seq);
+    for (const event of fresh) {
+      if (event.seq <= this.lastDomainSeq) continue;
+      this.lastDomainSeq = event.seq;
+      const style = DOMAIN_EFFECTS[event.kind];
+      if (!Object.hasOwn(DOMAIN_EFFECTS, event.kind)) continue;
+      const owner = actors.find(({ id, preset }) => event.owner === id || event.owner === preset);
+      const target = actors.find(({ id, preset }) => event.target === id || event.target === preset);
+      const domain = domains.find(({ owner, id }) => event.owner === owner || event.owner === id);
+      const point = [event.point, domain?.center, owner?.pos].find(isPoint);
+      if (!point) continue;
+
+      const domainId = domain?.id ?? this.domainOwners.get(event.owner);
+      const voidSide = domainId === "unlimited_void" || owner?.preset === "gojo_satoru";
+      const shrineSide = domainId === "malevolent_shrine" || owner?.preset === "ryomen_sukuna";
+      const color = voidSide ? VOID_COLOR : shrineSide ? SHRINE_COLOR : "#cbb2f2";
+      const opposite = event.kind === "clash_start" || event.reason === "mutual"
+        ? (voidSide ? SHRINE_COLOR : VOID_COLOR) : color;
+      const axis = isPoint(owner?.pos) && isPoint(target?.pos)
+        ? new THREE.Vector3(...target.pos).sub(new THREE.Vector3(...owner.pos)) : null;
+      this.impacts.play(point, {
+        ...style, color, opposite, axis, kind: `domain-${event.kind}`,
+      });
+      this.domainEventsPlayed += 1;
+    }
+  }
+
+  clear() {
+    this.impacts.clear();
+    this.domainOwners.clear();
+    this.lastDomainSeq = 0;
+    this.domainEventsPlayed = 0;
+    this._syncChantVisuals(null);
+    this._syncDashTrails([]);
+    this._syncSignatureBeams([]);
+    this._syncLimitlessOrbs([]);
+  }
+
+  get diagnostics() {
+    return {
+      activeImpacts: this.impacts.activeCount,
+      lastDomainSeq: this.lastDomainSeq,
+      domainEventsPlayed: this.domainEventsPlayed,
+      impactKind: this.impacts.lastKind,
+      impactPhase: this.impacts.phase,
+      activeBeams: this.beamMeshes.size,
+      charging: this.chantGroup.visible,
+    };
+  }
+
   update(dt) {
+    this.impacts.update(dt);
     if (this.chantGroup.visible) {
       this.outerRing.rotation.z += dt * 3.2;
       this.innerRing.rotation.x += dt * 4.5;
