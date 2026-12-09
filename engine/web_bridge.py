@@ -11,7 +11,9 @@ import argparse
 import math
 import struct
 import tempfile
+import threading
 import time
+import webbrowser
 from collections import deque
 from pathlib import Path
 
@@ -26,10 +28,12 @@ import boss_ai
 import combat_feel
 import domain_engine
 import prompt_rule_compiler
+import scene_destruction
 import shinjuku_duel
 import tactical_combat
 import vector_rules_100
 import llm_vector_compiler
+import web_movement
 import world_game
 import world_runtime
 
@@ -101,9 +105,11 @@ class ArenaBridge:
         domain_sequence = self.game.domain_manager.event_sequence if self.game is not None else 0
         self.close()
         self.scene_id = scene_id
+        runtime_root = ROOT / "tmp"
+        runtime_root.mkdir(exist_ok=True)
         self._runtime = tempfile.TemporaryDirectory(
             prefix="anime-threejs-",
-            dir=str(ROOT / "tmp"),
+            dir=str(runtime_root),
         )
         self.game = world_game.WorldGame(
             120,
@@ -185,6 +191,8 @@ class ArenaBridge:
         rasterizer = self.game.rasterizer
         if rasterizer is None:
             self._vector_env_count = 0
+            self._vector_solid = np.zeros(0, dtype=bool)
+            self._vector_half_sizes = np.zeros(0, dtype=np.float32)
             self._vector_base_scale = np.zeros(0, dtype=np.uint8)
             self._last_sent_env_pos = np.zeros((0, 3), dtype=np.float32)
             self._last_sent_env_active = np.zeros(0, dtype=bool)
@@ -204,6 +212,18 @@ class ArenaBridge:
         self._vector_base_scale = np.clip(
             np.round((scales / ENV_MAX_SCALE) * 255.0), 1, 255
         ).astype(np.uint8)
+        # Match the quantized widths sent to VEC1. The ground remains
+        # walkable support rather than an extruded wall, and actor glyphs
+        # are not static obstacles.
+        self._vector_half_sizes = self._vector_base_scale.astype(np.float32) * (ENV_MAX_SCALE / 510.0)
+        self._vector_solid = np.fromiter(
+            (glyph.part not in scene_destruction.PROTECTED_PARTS
+             for glyph in self.game.world.entity.glyphs[:env_n]),
+            dtype=np.bool_, count=env_n,
+        )
+        for actor in self.game.roster.base_actors.values():
+            i = np.asarray(actor.glyph_indexes, dtype=np.intp)
+            self._vector_solid[i[i < env_n]] = False
         self._last_sent_env_pos = (
             rasterizer.positions[:env_n] + rasterizer.offsets[:env_n]
         ).astype(np.float32, copy=True)
@@ -353,6 +373,50 @@ class ArenaBridge:
         dz = opponent.anchor[1] - actor.anchor[1]
         return math.atan2(dx, dz)
 
+    def _player_direction(self, actor, command, forward, strafe):
+        camera_relative = command.get("yaw") is not None
+        yaw = (_finite(command["yaw"]) if camera_relative
+               else self._actor_yaw(actor, self._opponent(actor)))
+        sign = -1.0 if camera_relative else 1.0
+        sin, cos = math.sin(yaw), math.cos(yaw)
+        return sign * sin * forward + cos * strafe, sign * cos * forward - sin * strafe
+
+    def _player_sweep(self, actor):
+        return web_movement.PlayerSweep(
+            self.game, actor, self._vector_solid, self._vector_half_sizes,
+            world_game.PLAYER_RADIUS * max(1.0, float(actor.size)),
+        )
+
+    def _move_player(self, actor, dx, dz, *, slide=False):
+        start = tuple(map(float, actor.anchor))
+        bound = float(getattr(self.game.scene_blueprint, "extent", 110.0))
+        end = (max(-bound, min(bound, start[0] + dx)),
+               max(-bound, min(bound, start[1] + dz)))
+        landing, blocked = self._player_sweep(actor).resolve(start, end, slide=slide)
+        if math.dist(start, landing) > 1e-6:
+            actor.anchor = landing
+            rasterizer = self.game.rasterizer
+            if rasterizer is not None and len(actor.glyph_indexes):
+                idx = np.asarray(actor.glyph_indexes, dtype=np.intp)
+                idx = idx[idx < len(rasterizer.offsets)]
+                rasterizer.offsets[idx, 0] += landing[0] - start[0]
+                rasterizer.offsets[idx, 2] += landing[1] - start[1]
+        return blocked
+
+    def _player_blink(self, actor, command, forward, strafe):
+        mag = math.hypot(forward, strafe)
+        if mag < 0.01:
+            forward, strafe, mag = 1.0, 0.0, 1.0
+        vx, vz = self._player_direction(actor, command, forward / mag, strafe / mag)
+        old_pos = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
+        blocked = self._move_player(actor, vx * 11.5, vz * 11.5)
+        new_pos = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
+        if math.dist(old_pos, new_pos) > 0.05:
+            self.director._set_action(actor.identifier, "dash_in", 0.28, dashing=True)
+            self.director._spawn_dash_trail(actor, old_pos, new_pos)
+            self.director._emit_cue("shunpo", preset=actor.preset)
+        return blocked
+
     def _opponent(self, actor):
         candidates = [
             other
@@ -400,6 +464,19 @@ class ArenaBridge:
             if not actor.roster_visible or not actor.alive:
                 continue
             opponent = self._opponent(actor)
+            player_controlled = bool(getattr(actor, "_player_controlled", False))
+            pending_skill = str(getattr(actor, "ai_pending_skill", "") or "")
+            windup_remaining = _finite(getattr(actor, "ai_telegraph", 0.0))
+            # Per-actor observation only; the director's shared cinematic
+            # chant may show the opponent when both are casting.
+            skill_windup = None
+            if not player_controlled and pending_skill and windup_remaining > 0.0:
+                cast_count = int(getattr(actor, "ai_cast_count", 0))
+                skill_windup = {
+                    "id": f"{actor.identifier}:{cast_count}:{pending_skill}",
+                    "skill": pending_skill,
+                    "remaining": windup_remaining,
+                }
             actors.append(
                 {
                     "id": actor.identifier,
@@ -416,6 +493,8 @@ class ArenaBridge:
                     "scale": round(float(actor.size), 3),
                     "pose": self._actor_pose(actor),
                     "tags": self._actor_tags(actor),
+                    "player_controlled": player_controlled,
+                    "skill_windup": skill_windup,
                     "domain_burnout": round(float(getattr(actor, "domain_burnout", 0.0)), 2),
                     "tactical_state": str(getattr(actor, "_tactical_state", "neutral") or "neutral"),
                     "tactical_tag": str(getattr(actor, "_tactical_tag", "") or ""),
@@ -513,6 +592,8 @@ class ArenaBridge:
                     "center": [round(float(v), 3) for v in instance.center],
                     "radius": round(float(instance.spec.radius), 2),
                     "remaining": round(float(instance.remaining), 3),
+                    "opened_at": instance.opened_at,
+                    "age": round(max(0.0, self.game.elapsed - instance.opened_at), 3),
                     "clash_percent": clash_percent if side else 100,
                     "barrier_hp": round(float(instance.barrier_hp), 3),
                     "max_barrier_hp": round(float(instance.max_barrier_hp), 3),
@@ -527,15 +608,15 @@ class ArenaBridge:
         return domains
 
     def _impact_flash(self):
-        hitstop = float(self.game.combat_feel.hitstop_remaining)
+        feel = self.game.combat_feel
+        hitstop = float(feel.hitstop_remaining)
         if hitstop <= 0.0:
             return None
-        message = str(self.game.message)
-        black = "BLACK FLASH" in message.upper()
         return {
-            "kind": "black_flash" if black else "impact",
+            "seq": feel.hitstop_sequence,
+            "kind": feel.hitstop_kind,
             "remaining": round(hitstop, 3),
-            "duration": 0.12 if black else 0.08,
+            "duration": 0.12 if feel.hitstop_kind == "black_flash" else 0.08,
             "intensity": min(1.0, hitstop / 0.08),
         }
 
@@ -878,36 +959,12 @@ class ArenaBridge:
             forward = max(-1.0, min(1.0, _finite(command.get("forward", 0.0))))
             strafe = max(-1.0, min(1.0, _finite(command.get("strafe", 0.0))))
             dash_now = bool(command.get("dash", False))
-            if forward or strafe or dash_now:
-                opponent = self._opponent(actor)
-                if "yaw" in command and command.get("yaw") is not None:
-                    yaw = _finite(command.get("yaw"), 0.0)
-                else:
-                    yaw = self._actor_yaw(actor, opponent) if opponent is not None else 0.0
-                # Forward = (-sin(yaw), -cos(yaw)) in Three.js camera space; right = (cos(yaw), -sin(yaw))
-                if "yaw" in command and command.get("yaw") is not None:
-                    fx, fz = -math.sin(yaw), -math.cos(yaw)
-                    rx, rz = math.cos(yaw), -math.sin(yaw)
-                else:
-                    fx, fz = math.sin(yaw), math.cos(yaw)
-                    rx, rz = math.cos(yaw), -math.sin(yaw)
-                if dash_now:
-                    d_f = forward if (forward or strafe) else 1.0
-                    d_s = strafe
-                    mag = math.hypot(d_f, d_s) or 1.0
-                    step = 11.5
-                    dx = (fx * d_f + rx * d_s) / mag * step
-                    dz = (fz * d_f + rz * d_s) / mag * step
-                    self.director._set_action(actor.identifier, "dash_in", 0.25, dashing=True)
-                else:
-                    speed = 19.5
-                    dx = (fx * forward + rx * strafe) * speed / 60.0
-                    dz = (fz * forward + rz * strafe) * speed / 60.0
-                bound = float(getattr(self.game.scene_blueprint, "extent", 110.0))
-                actor.anchor = (
-                    max(-bound, min(bound, actor.anchor[0] + dx)),
-                    max(-bound, min(bound, actor.anchor[1] + dz)),
-                )
+            blocked = False
+            if dash_now:
+                blocked = self._player_blink(actor, command, forward, strafe)
+            elif forward or strafe:
+                vx, vz = self._player_direction(actor, command, forward, strafe)
+                blocked = self._move_player(actor, vx * 19.5 / 60.0, vz * 19.5 / 60.0, slide=True)
             if skill_key := str(command.get("skill_key", "")):
                 preset_skills = (
                     {
@@ -954,6 +1011,7 @@ class ArenaBridge:
                 "ok": True,
                 "actor": actor.identifier,
                 "pos": [actor.anchor[0], actor.anchor[1]],
+                "blocked": blocked,
             }
         if kind == "rct_ct_recovery":
             actor = self._actor(str(command.get("actor_id", ""))) or self._duelist(
@@ -978,25 +1036,34 @@ class ArenaBridge:
             opponent = self._opponent(actor)
             if opponent is None:
                 return {"ok": False, "reason": "no target"}
+            dx = opponent.anchor[0] - actor.anchor[0]
+            dz = opponent.anchor[1] - actor.anchor[1]
+            dist = math.hypot(dx, dz)
+            dy = abs(float(actor.base_y) - float(opponent.base_y))
+            if dy > 3.0:
+                return {"ok": False, "reason": "target_out_of_reach"}
+            dash_blocked = False
+            # The normal attack can close horizontal distance, not teleport
+            # through a wall or to an opponent on a different floor.
+            if dist > 3.5:
+                old_p = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
+                ratio = (dist - 2.4) / dist
+                dash_blocked = self._move_player(actor, dx * ratio, dz * ratio)
+                new_p = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
+                if math.dist(old_p, new_p) > 0.05:
+                    self.director._spawn_dash_trail(actor, old_p, new_p)
+                    self.director._emit_cue("shunpo", preset=actor.preset)
+            if _distance(actor.anchor, opponent.anchor) > 3.5:
+                return {"ok": False, "reason": "path_blocked" if dash_blocked else "target_out_of_reach"}
+            # A close opponent can still be separated by a thin wall.
+            _, obstructed = self._player_sweep(actor).resolve(actor.anchor, opponent.anchor)
+            if obstructed:
+                return {"ok": False, "reason": "path_blocked"}
+
             step = int(getattr(actor, "_player_combo_idx", 0)) % 4
             actor._player_combo_idx = (step + 1) % 4
             actions = ["combo_jab", "combo_hook", "combo_kick", "combo_launch"]
             act_name = actions[step]
-            dx = opponent.anchor[0] - actor.anchor[0]
-            dz = opponent.anchor[1] - actor.anchor[1]
-            dist = math.hypot(dx, dz) or 1.0
-            nx, nz = dx / dist, dz / dist
-            # Auto-dash into striking range if further than 3.5m!
-            if dist > 3.5:
-                old_p = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
-                bound = float(getattr(self.game.scene_blueprint, "extent", 110.0)) * 0.68
-                actor.anchor = (
-                    max(-bound, min(bound, opponent.anchor[0] - nx * 2.4)),
-                    max(-bound, min(bound, opponent.anchor[1] - nz * 2.4)),
-                )
-                new_p = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
-                self.director._spawn_dash_trail(actor, old_p, new_p)
-                self.director._emit_cue("shunpo", preset=actor.preset)
             self.director.active_combo = None
             self.director._set_action(actor.identifier, act_name, 0.30, dashing=(step == 2))
             self.director._set_action(
@@ -1031,26 +1098,10 @@ class ArenaBridge:
             )
             if actor is None:
                 raise ValueError("player actor unavailable")
-            opponent = self._opponent(actor)
-            forward = _finite(command.get("forward", 1.0))
-            strafe = _finite(command.get("strafe", 0.0))
-            if abs(forward) < 0.01 and abs(strafe) < 0.01:
-                forward = 1.0
-            yaw = self._actor_yaw(actor, opponent) if opponent is not None else 0.0
-            old_p = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
-            dash_dist = 11.5
-            dx = (math.sin(yaw) * forward + math.cos(yaw) * strafe) * dash_dist
-            dz = (math.cos(yaw) * forward - math.sin(yaw) * strafe) * dash_dist
-            bound = float(getattr(self.game.scene_blueprint, "extent", 110.0)) * 0.68
-            actor.anchor = (
-                max(-bound, min(bound, actor.anchor[0] + dx)),
-                max(-bound, min(bound, actor.anchor[1] + dz)),
-            )
-            new_p = (float(actor.anchor[0]), float(actor.base_y) + 1.8, float(actor.anchor[1]))
-            self.director._set_action(actor.identifier, "dash_in", 0.28, dashing=True)
-            self.director._spawn_dash_trail(actor, old_p, new_p)
-            self.director._emit_cue("shunpo", preset=actor.preset)
-            return {"ok": True, "pos": [actor.anchor[0], actor.anchor[1]]}
+            forward = max(-1.0, min(1.0, _finite(command.get("forward", 1.0))))
+            strafe = max(-1.0, min(1.0, _finite(command.get("strafe", 0.0))))
+            blocked = self._player_blink(actor, command, forward, strafe)
+            return {"ok": True, "pos": [actor.anchor[0], actor.anchor[1]], "blocked": blocked}
         raise ValueError("unknown command")
 
     def apply_prompt(self, prompt: str):
@@ -1238,18 +1289,48 @@ async def websocket_endpoint(websocket: WebSocket):
 app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
 
 
+def _open_arena_page(host: str, port: int):
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1" if host == "0.0.0.0" else "::1"
+    if ":" in host:
+        host = f"[{host}]"
+    url = f"http://{host}:{port}/"
+    try:
+        if webbrowser.open(url, new=2):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"Open this address in your browser: {url}", flush=True)
+
+
+class _BrowserLaunchServer(uvicorn.Server):
+    async def startup(self, sockets=None):
+        await super().startup(sockets=sockets)
+        # Open only after this process owns the bound socket. A busy port
+        # must not send the user to a different checkout's running server.
+        if self.started:
+            port = self.servers[0].sockets[0].getsockname()[1]
+            threading.Thread(
+                target=_open_arena_page, args=(self.config.host, port), daemon=True,
+            ).start()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Serve the anime Three.js arena")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open-browser", action="store_true",
+                        help="Open the Three.js game after this server has started.")
     args = parser.parse_args(argv)
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host=args.host,
         port=args.port,
         log_level="info",
         access_log=False,
     )
+    server_class = _BrowserLaunchServer if args.open_browser else uvicorn.Server
+    server_class(config).run()
 
 
 if __name__ == "__main__":

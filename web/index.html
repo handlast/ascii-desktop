@@ -67,7 +67,7 @@
 
   <footer class="bottom-hud">
     <nav class="utility-panel" aria-label="战场控制">
-      <button id="camera-btn" class="utility-button" type="button" title="C：切换电影运镜 / 固定视角 / 自由环绕 / 玩家控制">
+      <button id="camera-btn" class="utility-button" type="button" title="C：切换电影运镜 / 固定视角 / 自由环绕 / AI 第一视角 / 玩家控制">
         <kbd>C</kbd><span id="camera-mode-label">电影运镜</span>
       </button>
       <button id="fixed-cam-btn" class="utility-button" type="button" title="F：一键切换固定视角">
@@ -79,7 +79,7 @@
       <button id="slowmo-btn" class="utility-button" type="button" title="T：0.25x 子弹时间">
         <kbd>T</kbd><span>子弹时间</span>
       </button>
-      <button id="reset-btn" class="utility-button" type="button" title="R：重置战局">
+      <button id="reset-btn" class="utility-button" type="button" title="重置战局（非第一视角操控时可按 R）">
         <kbd>R</kbd><span>重置</span>
       </button>
       <select id="scene-select" aria-label="切换场景">
@@ -134,9 +134,6 @@
 
   <div class="message-pill" id="message-pill">ANIME ARENA ONLINE</div>
   <div class="winner-banner" id="winner-banner"><small>FINAL VERDICT</small><strong></strong></div>
-  <div class="impact-frame" id="impact-frame">
-    <div class="impact-word">BLACK FLASH</div>
-  </div>
   <div class="speed-lines" id="speed-lines"></div>
   <div id="world-slash-readout" aria-live="polite" hidden></div>
   <div class="toast" id="toast" role="status"></div>

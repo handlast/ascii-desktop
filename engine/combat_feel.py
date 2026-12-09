@@ -99,6 +99,8 @@ class CombatFeelEngine:
 
     def __init__(self):
         self.hitstop_remaining: float = 0.0
+        self.hitstop_sequence: int = 0
+        self.hitstop_kind: str = "impact"
         self.shake_intensity: float = 0.0
         self.shake_remaining: float = 0.0
         self.shake_phase: float = 0.0
@@ -124,6 +126,7 @@ class CombatFeelEngine:
 
     def reset(self):
         self.hitstop_remaining = 0.0
+        self.hitstop_kind = "impact"
         self.shake_intensity = 0.0
         self.shake_remaining = 0.0
         self.floating_texts.clear()
@@ -136,8 +139,13 @@ class CombatFeelEngine:
     # 1. Hitstop, Screen Shake & 3D Floating Text
     # ------------------------------------------------------------------
 
-    def trigger_hitstop(self, duration: float):
-        self.hitstop_remaining = max(self.hitstop_remaining, min(0.16, float(duration)))
+    def trigger_hitstop(self, duration: float, *, kind: str = "impact"):
+        duration = min(0.16, float(duration))
+        if duration <= 0.0:
+            return
+        self.hitstop_remaining = max(self.hitstop_remaining, duration)
+        self.hitstop_sequence += 1
+        self.hitstop_kind = kind
 
     def trigger_shake(self, intensity: float, duration: float = 0.28, *, origin=None, cam_pos=None):
         scale = 1.0

@@ -18,7 +18,15 @@ ASCAI character-vector engine. Explore a procedural valley, wake five solar
 fires, enter the eastern stone ring, break the three armor plates of the original
 Sunfall Colossus, and claim its Stone Heart.
 
-## Play Sunfall Vale or Shibuya Crossing
+## Play the Three.js hackathon game
+
+On Windows, install the dependencies with `python -m pip install -r requirements.txt`,
+then double-click **`启动黑客松-日漫3D版.cmd`**. This is the single supported
+double-click launcher for the Three.js Shibuya duel with manga-style cast captions.
+It opens the browser at `http://127.0.0.1:8765/` after the server starts.
+For the same entry point and setup details, see [ANIME_ARENA.md](ANIME_ARENA.md).
+
+## Legacy native previews: Sunfall Vale and Shibuya Crossing
 
 On Windows, install 64-bit Python 3.12 with tkinter and add it to PATH.
 From the repository root, install the game dependencies once:
@@ -27,10 +35,11 @@ From the repository root, install the game dependencies once:
 python -m pip install -r requirements.txt
 ```
 
-Then double-click `启动大涩谷.cmd` for Shibuya Crossing or `启动日光谷.cmd`
-for the original valley. Double-click `启动大涩谷-五条悟VS宿傩.cmd` to start
-the preset duel; press `T` to toggle quarter-speed playback. If using a repository-local `.venv`, install those
-dependencies into it; the Shibuya launcher prefers that environment.
+For native rendering and engine comparisons only: `启动日光谷.cmd` opens the
+original valley, `启动大涩谷.cmd` opens Shibuya, and
+`启动大涩谷-五条悟VS宿傩.cmd` opens its native duel preset.
+`启动大涩谷-真彩3D版.cmd` uses the native pixel renderer. None of these
+loads the Three.js page or its manga captions.
 
 ```powershell
 .\启动日光谷.cmd
@@ -81,7 +90,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\比赛交付\START-DEMO.ps
 ```
 
 The first command runs deterministic artifact verification. The second launches a
-normal-window preview without installing a startup task or changing the wallpaper.
+native deep-sea wallpaper preview without installing a startup task or changing
+the wallpaper. This is a separate submission artifact, not the Three.js duel.
 
 For the native glyph-vector player, double-click
 `启动字符向量实时预览.cmd`. It opens a separate live ASCII window; every frame is

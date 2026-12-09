@@ -6,7 +6,7 @@ import * as THREE from "three";
  *  1. Procedural Night Shibuya Sky Dome (deep indigo zenith, urban magenta-violet horizon, full moon, stepped cel clouds)
  *  2. UV-Scrolling FBM Turbulence + Fresnel Rim Energy Shader (for Hollow Purple, Fuga Arrow, Reversal Red, Lapse Blue)
  *  3. Jagged Ink-Brush Manga Slash Shader (for World-Cutting Slash, Dismantle, Cleave)
- *  4. Single-Pass Anime Cinema Post-Processing Shader (MAPPA B&W Impact Frames, Chromatic Aberration, Radial Blur, Vignette)
+ *  4. Single-pass anime cinema color grade and vignette
  */
 
 const NOISE_GLSL = /* glsl */ `
@@ -255,18 +255,11 @@ export function createSlashRibbonMaterial({
 }
 
 /**
- * Single-Pass Anime Cinema Post-Processing Shader:
- * - True MAPPA Black-and-White Ink-Invert Impact Frames (uImpact)
- * - Radial Chromatic Aberration RGB Split (uChroma)
- * - Focused Radial Zoom Blur on impacts (uRadialBlur)
- * - Rich Anime Contrast + Subtle Vignette
+ * Single-pass anime cinema contrast and subtle vignette.
  */
 export const AnimeCinemaShader = {
   uniforms: {
     tDiffuse: { value: null },
-    uImpact: { value: 0.0 },
-    uChroma: { value: 0.0 },
-    uRadialBlur: { value: 0.0 },
     uVignette: { value: 0.28 },
   },
   vertexShader: /* glsl */ `
@@ -278,9 +271,6 @@ export const AnimeCinemaShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform float uImpact;
-    uniform float uChroma;
-    uniform float uRadialBlur;
     uniform float uVignette;
     varying vec2 vUv;
 
@@ -289,30 +279,8 @@ export const AnimeCinemaShader = {
       vec2 dir = vUv - center;
       float dist = length(dir);
 
-      vec3 col;
-      if (uChroma > 0.0005 || uRadialBlur > 0.0005) {
-        // Radial RGB Chromatic Aberration + 3-tap Zoom Blur (ultra cheap!)
-        vec2 cOff = dir * uChroma * (0.4 + dist * 1.4);
-        vec2 bOff = dir * uRadialBlur * 0.014;
-        float r = (texture2D(tDiffuse, vUv + cOff).r + texture2D(tDiffuse, vUv + cOff - bOff).r) * 0.5;
-        float g = (texture2D(tDiffuse, vUv).g + texture2D(tDiffuse, vUv - bOff).g) * 0.5;
-        float b = (texture2D(tDiffuse, vUv - cOff).b + texture2D(tDiffuse, vUv - cOff - bOff).b) * 0.5;
-        col = vec3(r, g, b);
-      } else {
-        col = texture2D(tDiffuse, vUv).rgb;
-      }
-
-      // MAPPA High-Contrast Black & White Manga Impact Frame flash!
-      if (uImpact > 0.01) {
-        float lum = dot(col, vec3(0.299, 0.587, 0.114));
-        float ink = step(0.28, lum);
-        // Invert with stark crimson-white anime edge accent
-        vec3 impactCol = mix(vec3(0.96, 0.97, 1.0), vec3(0.03, 0.02, 0.06), ink);
-        col = mix(col, impactCol, clamp(uImpact, 0.0, 0.92));
-      }
-
       // Crisp anime color contrast & gentle cinema vignette
-      col = pow(max(col, vec3(0.0)), vec3(1.03));
+      vec3 col = pow(max(texture2D(tDiffuse, vUv).rgb, vec3(0.0)), vec3(1.03));
       float vig = 1.0 - smoothstep(0.46, 1.05, dist) * uVignette;
       col *= vig;
 

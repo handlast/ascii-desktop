@@ -6,6 +6,7 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { createAnimeSkyDome, AnimeCinemaShader } from "/anime_shaders.js";
+import { ImpactPulseTracker } from "/impact_pulse.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "/vendor/three-vrm/three-vrm.module.min.js";
 import { VectorArenaRenderer } from "/vector_renderer.js";
@@ -16,6 +17,7 @@ import { AnimeCombatRig } from "/anime_combat_rig.js";
 import { DomainClashVfx } from "/domain_clash_vfx.js";
 import { CinematicCameraRig } from "/cinematic_camera_rig.js";
 import { FpsHandRig } from "/fps_hand_rig.js";
+import { FpsWatchGestures, isFpsDuelist, isWatchableDuelist, preferredDuelist } from "/fps_gestures.js";
 
 const $ = (selector) => document.querySelector(selector);
 const ui = {
@@ -59,7 +61,6 @@ const ui = {
   promptInput: $("#prompt-input"),
   message: $("#message-pill"),
   winner: $("#winner-banner"),
-  impact: $("#impact-frame"),
   speedLines: $("#speed-lines"),
   toast: $("#toast"),
   ruleLog: $("#rule-log"),
@@ -115,7 +116,7 @@ let fpsYaw = 0;
 let fpsPitch = -0.05;
 let fpsDashCooldownUntil = 0;
 
-// Crosshair & compact First-Person 6-skill hotbar (visible ONLY in First-Person Player mode)
+// Player reticle and a small read-only watch label for the two first-person modes.
 const fpsUi = (() => {
   const cross = document.createElement("div");
   cross.id = "fps-crosshair";
@@ -133,12 +134,20 @@ const fpsUi = (() => {
   btn.id = "fps-toggle-btn";
   btn.className = "utility-button";
   btn.type = "button";
-  btn.title = "P：进入/退出第一视角结印操控";
-  btn.innerHTML = "<kbd>P</kbd><span>第一视角</span>";
+  btn.title = "P：进入/退出玩家第一视角，可操控角色";
+  btn.setAttribute("aria-pressed", "false");
+  btn.innerHTML = "<kbd>P</kbd><span>玩家视角</span>";
   const utilPanel = document.querySelector(".utility-panel");
-  utilPanel.prepend(btn);
+  const watchBtn = document.createElement("button");
+  watchBtn.id = "fps-watch-btn";
+  watchBtn.className = "utility-button";
+  watchBtn.type = "button";
+  watchBtn.title = "O：AI 第一视角观战，不接管角色；G 切换观战角色";
+  watchBtn.setAttribute("aria-pressed", "false");
+  watchBtn.innerHTML = "<kbd>O</kbd><span>AI 第一视角</span>";
+  utilPanel.prepend(btn, watchBtn);
 
-  return { cross, bar, btn };
+  return { cross, bar, btn, watchBtn };
 })();
 
 let crosshairPulseTimer = null;
@@ -149,13 +158,24 @@ function pulseCrosshair() {
   crosshairPulseTimer = setTimeout(() => fpsUi.cross.classList.remove("pulse"), 110);
 }
 
-function renderFpsSkillbar(preset) {
+let fpsBarKey = "";
+function renderFpsSkillbar(preset, watching = false) {
+  const key = `${preset}:${watching}:${watching && spectatorAutoFollow}`;
+  if (key === fpsBarKey) return;
+  fpsBarKey = key;
   const isSukuna = preset === "ryomen_sukuna";
   document.body.classList.toggle("fps-sukuna", isSukuna);
+  const name = isSukuna ? "两面宿傩" : "五条悟";
+  if (watching) {
+    fpsUi.bar.innerHTML = `<span class="fps-who">${name} · AI 第一视角</span>` +
+      `<span class="fps-slot">${spectatorAutoFollow ? "自动跟随施术" : "锁定观战角色"}</span>` +
+      '<span class="fps-slot"><kbd>G</kbd>换人</span><span class="fps-slot"><kbd>O</kbd>退出</span>';
+    return;
+  }
   const slots = isSukuna
     ? [["1","解"],["2","捌"],["3","灶·开"],["4","黑闪"],["5","伏魔御厨子"],["6","世界斩"],["R","反转"],["G","换五条"]]
     : [["1","苍"],["2","赫"],["3","虚式茈"],["4","黑闪"],["5","无量空处"],["6","无限制茈"],["R","反转"],["G","换宿傩"]];
-  fpsUi.bar.innerHTML = `<span class="fps-who">${isSukuna ? "两面宿傩" : "五条悟"} · 第一视角</span>` +
+  fpsUi.bar.innerHTML = `<span class="fps-who">${name} · 玩家第一视角</span>` +
     slots.map(([k, lbl]) => `<span class="fps-slot"><kbd>${k}</kbd>${lbl}</span>`).join("") +
     `<span class="fps-slot"><kbd>LMB</kbd>平A</span><span class="fps-slot"><kbd>Space</kbd>瞬步</span>`;
 }
@@ -195,8 +215,6 @@ composer.addPass(new OutputPass());
 
 const animeSky = createAnimeSkyDome();
 scene.add(animeSky.mesh);
-let impactFlashTimer = 0;
-let chromaTimer = 0;
 
 const gradient = makeToonGradient();
 const clock = new THREE.Clock();
@@ -220,7 +238,7 @@ let toastTimer = null;
 let currentScene = "shibuya_crossing";
 let currentPhase = 1;
 let lastMessage = "";
-let lastImpactKey = "";
+const impactPulses = new ImpactPulseTracker();
 let lastStateTick = 0;
 let lastImpactKind = "";
 let hitstopUntil = 0;
@@ -235,6 +253,13 @@ let externalVRM = null;
 let firstStateReceived = false;
 let cameraMode = "cinematic";
 let playerActorId = "";
+let lastPlayerFpsActorId = "";
+let spectatorActorId = "";
+let lastWatchActorId = "";
+let spectatorAutoFollow = true;
+const watchedHands = new FpsWatchGestures();
+const fpsWatchAim = new THREE.Vector3();
+const fpsWatchDirection = new THREE.Vector3();
 const pressedKeys = new Set();
 let lastPlayerCommand = 0;
 let lastPlayerSkill = "";
@@ -1626,7 +1651,6 @@ function syncDomains(items, events, actors) {
   }
 }
 
-let lastImpactOverlayAt = 0;
 let lastSpeedLinesAt = 0;
 
 function triggerImpact(kind) {
@@ -1637,19 +1661,8 @@ function triggerImpact(kind) {
   hitstopUntil = now + (blackFlash ? 72 : 42);
   if (!reducedMotion) cameraShake = Math.max(cameraShake, blackFlash ? 0.23 : 0.10);
   cinematicImpactUntil = now + 150;
-  if (blackFlash && !reducedMotion && now - lastImpactOverlayAt >= 3500) {
-    lastImpactOverlayAt = now;
-    ui.impact.className = "impact-frame black-flash";
-    void ui.impact.offsetWidth;
-    ui.impact.classList.add("fire");
-  }
-  if (blackFlash) {
-    if (!reducedMotion) {
-      impactFlashTimer = 0.038;
-      chromaTimer = 0.12;
-    }
-    spawnBlackFlashLightning();
-  }
+  // Keep the impact on the fighters, not in a full-screen exposure pass.
+  if (blackFlash) spawnBlackFlashLightning();
 }
 
 function spawnBlackFlashLightning() {
@@ -1741,7 +1754,6 @@ function updateFloatingTexts(items) {
       node.dataset.world = item.pos.join(",");
       node.dataset.lift = /矢量对冲|VECTOR (CANCEL|FUSION|DEFLECT)/i.test(item.text) ? "3.1" : "0.8";
       floatingLayer.append(node);
-      if (/BLACK FLASH/i.test(item.text)) triggerImpact("black_flash");
     }
   }
   for (const node of floatingLayer.children) {
@@ -1757,53 +1769,60 @@ const cameraModes = [
   ["cinematic", "电影运镜"],
   ["fixed", "固定视角"],
   ["orbit", "自由环绕"],
+  ["spectate", "AI 第一视角"],
   ["player", "玩家控制"],
 ];
 
+function setPlayerFpsActor(actor) {
+  playerActorId = actor.id;
+  fpsHands.clearGesture();
+  fpsHands.setPreset(actor.preset);
+  renderFpsSkillbar(actor.preset);
+  // Bridge yaw points down model +Z, while the manual camera looks along -Z.
+  fpsYaw = (actor.yaw ?? 0) + Math.PI;
+  fpsPitch = -0.04;
+  send({ type: "player_control", actor_id: actor.id, active: true });
+}
+
 function setCameraMode(mode) {
   const next = cameraModes.find(([key]) => key === mode);
-  if (!next) return;
-  if (cameraMode === "player" && next[0] !== "player" && playerActorId) {
+  if (!next || mode === cameraMode) return;
+  if (cameraMode === "player" && playerActorId) {
     send({ type: "player_control", actor_id: playerActorId, active: false });
   }
+  if (cameraMode === "player" || cameraMode === "spectate" || mode === "player" || mode === "spectate") {
+    pressedKeys.clear();
+  }
+  fpsHands.clearGesture();
   cameraMode = next[0];
   ui.cameraModeLabel.textContent = next[1];
-  controls.enabled = cameraMode !== "player";
-  const isFps = cameraMode === "player";
+  const isPlayer = cameraMode === "player";
+  const isSpectator = cameraMode === "spectate";
+  const isFps = isPlayer || isSpectator;
+  controls.enabled = !isFps;
   document.body.classList.toggle("fps-mode", isFps);
-  fpsHands.setVisible(isFps);
-  fpsUi.btn.classList.toggle("active", isFps);
-  fpsUi.btn.setAttribute("aria-pressed", String(isFps));
-  if (isFps) {
-    const controlled = state?.actors?.find((a) => a.id === playerActorId)
-      ?? state?.actors?.find((a) => a.preset === "gojo_satoru")
-      ?? state?.actors?.[0];
-    if (controlled) {
-      playerActorId = controlled.id;
-      fpsHands.setPreset(controlled.preset);
-      renderFpsSkillbar(controlled.preset);
-      const opp = state?.actors?.find((a) => a.id !== controlled.id);
-      if (opp) {
-        fpsYaw = Math.atan2(controlled.pos[0] - opp.pos[0], controlled.pos[2] - opp.pos[2]);
-      }
-      fpsPitch = -0.04;
-    }
-    send({ type: "player_control", actor_id: playerActorId, active: true });
-    showToast("👁️ 已进入真实第一人称视角 (FPS)！点击画面锁定鼠标瞄准 · WASD移动 · Space瞬步 · 左键平A · 1-6结印 · G换人 · P退出");
-  } else {
-    if (document.pointerLockElement === renderer.domElement) {
-      document.exitPointerLock?.();
-    }
+  document.body.classList.toggle("fps-spectate", isSpectator);
+  fpsHands.setVisible(false); // Don't render stale props before the first poses update.
+  fpsUi.btn.classList.toggle("active", isPlayer);
+  fpsUi.btn.setAttribute("aria-pressed", String(isPlayer));
+  fpsUi.watchBtn.classList.toggle("active", isSpectator);
+  fpsUi.watchBtn.setAttribute("aria-pressed", String(isSpectator));
+  if (!isPlayer && document.pointerLockElement === renderer.domElement) {
+    document.exitPointerLock?.();
+  }
+  if (isPlayer) {
+    lastPlayerFpsActorId = "";
+    const controlled = preferredDuelist(state?.actors ?? [], playerActorId);
+    if (controlled) setPlayerFpsActor(controlled);
+    showToast("玩家第一视角：点击锁定鼠标 · WASD 移动 · 空格瞬步 · 1–6 结印 · G 换人 · P 退出");
+  } else if (isSpectator) {
+    spectatorAutoFollow = true;
+    spectatorActorId = "";
+    lastWatchActorId = "";
+    showToast("AI 第一视角：自动跟随施术角色，不影响战斗。G 锁定并切换角色，O 退出。");
   }
   if (ui.fixedCam) ui.fixedCam.classList.toggle("active", cameraMode === "fixed");
   ui.camera.classList.toggle("active", cameraMode !== "cinematic");
-  if (cameraMode === "player") {
-    const gojo = state?.actors?.find((actor) => actor.preset === "gojo_satoru");
-    playerActorId = gojo?.id ?? playerActorId;
-    if (playerActorId) {
-      send({ type: "player_control", actor_id: playerActorId, active: true });
-    }
-  }
 }
 
 function cycleCameraMode() {
@@ -1835,14 +1854,43 @@ function sendPlayerMovement() {
 
 function updateCamera(dt) {
   if (!state?.actors?.length) {
+    fpsHands.setVisible(false);
     controls.update();
     return;
   }
-  if (cameraMode === "player") {
-    const actor = state.actors.find((item) => item.id === playerActorId)
-      ?? state.actors.find((item) => item.preset === "gojo_satoru")
-      ?? state.actors[0];
-    playerActorId = actor.id;
+  if (cameraMode === "spectate") {
+    const actor = watchedHands.choose(state.actors, spectatorActorId, spectatorAutoFollow);
+    if (!actor) {
+      fpsHands.setVisible(false);
+      return;
+    }
+    const switched = lastWatchActorId !== actor.id;
+    spectatorActorId = actor.id;
+    lastWatchActorId = actor.id;
+    fpsHands.setPreset(actor.preset);
+    renderFpsSkillbar(actor.preset, true);
+    fpsHands.setVisible(true);
+    fpsHands.update(dt, ["run", "dash"].includes(actor.pose), watchedHands.forActor(actor.id));
+    const eyeY = Math.max(2.6, actor.pos[1] + 0.85);
+    fpsWatchAim.set(actor.pos[0], eyeY, actor.pos[2]);
+    // Cut directly on a different actor; never drag the camera across the map.
+    if (switched || camera.position.distanceToSquared(fpsWatchAim) > 36) camera.position.copy(fpsWatchAim);
+    else camera.position.lerp(fpsWatchAim, 1 - Math.exp(-26 * dt));
+    const opponent = state.actors.find((target) => target.id === actor.target);
+    if (opponent && Math.hypot(opponent.pos[0] - actor.pos[0], opponent.pos[2] - actor.pos[2]) > 0.05) {
+      fpsWatchAim.set(opponent.pos[0], Math.max(2.2, opponent.pos[1] + 0.35), opponent.pos[2]);
+    } else {
+      const yaw = actor.yaw ?? 0;
+      fpsWatchAim.copy(camera.position).add(fpsWatchDirection.set(Math.sin(yaw), -0.04, Math.cos(yaw)));
+    }
+    camera.lookAt(fpsWatchAim);
+  } else if (cameraMode === "player") {
+    const actor = preferredDuelist(state.actors, playerActorId);
+    if (!actor) {
+      fpsHands.setVisible(false);
+      return;
+    }
+    if (playerActorId !== actor.id) setPlayerFpsActor(actor);
     fpsHands.setVisible(true);
     const isMoving = ["w", "a", "s", "d"].some((k) => pressedKeys.has(k));
     fpsHands.update(dt, isMoving);
@@ -1851,11 +1899,16 @@ function updateCamera(dt) {
       Math.sin(fpsPitch),
       -Math.cos(fpsYaw) * Math.cos(fpsPitch),
     ).normalize();
-    // True Eye-Level First-Person Camera (0m behind, attached to character head with subtle stride bob)
+    // Eye-level first-person view with subtle stride bob.
     const eyeY = Math.max(2.6, actor.pos[1] + 0.85);
     const bobY = isMoving ? Math.sin(performance.now() * 0.013) * 0.08 : 0.0;
     const eyePos = new THREE.Vector3(actor.pos[0], eyeY + bobY, actor.pos[2]);
-    camera.position.lerp(eyePos, 1 - Math.exp(-26 * dt));
+    if (lastPlayerFpsActorId !== actor.id || camera.position.distanceToSquared(eyePos) > 36) {
+      camera.position.copy(eyePos);
+    } else {
+      camera.position.lerp(eyePos, 1 - Math.exp(-26 * dt));
+    }
+    lastPlayerFpsActorId = actor.id;
     const aimPoint = camera.position.clone().addScaledVector(lookDir, 24.0);
     camera.lookAt(aimPoint);
   } else {
@@ -1990,13 +2043,8 @@ function updateHud(nextState) {
   } else {
     ui.winner.classList.remove("show");
   }
-  if (nextState.impact_flash) {
-    const key = `${nextState.impact_flash.kind}|${nextState.message}`;
-    if (key !== lastImpactKey) {
-      lastImpactKey = key;
-      triggerImpact(nextState.impact_flash.kind);
-    }
-  }
+  const pulse = impactPulses.consume(nextState.impact_flash);
+  if (pulse) triggerImpact(pulse);
 }
 
 const DOMAIN_FORM_LABELS = { standard: "标准", compact: "紧凑", inverted: "反转" };
@@ -2122,8 +2170,10 @@ function connectWebSocket() {
       return;
     }
     state = payload;
-    playerActorId = payload.actors.find((actor) => actor.preset === "gojo_satoru")?.id
-      ?? playerActorId;
+    watchedHands.sync(payload);
+    if (!playerActorId && cameraMode !== "player") {
+      playerActorId = preferredDuelist(payload.actors, "")?.id ?? "";
+    }
     applyState(payload);
   });
   socket.addEventListener("close", () => {
@@ -2201,6 +2251,7 @@ function applyState(payload) {
     for (const effect of slashEffects.values()) scene.remove(effect.group);
     slashEffects.clear();
     floatingLayer.replaceChildren();
+    impactPulses.reset();
     cinematicImpactUntil = 0;
     cinematicDomainUntil = 0;
     manualCameraUntil = 0;
@@ -2241,6 +2292,7 @@ function animate() {
   requestAnimationFrame(animate);
   const frameStart = performance.now();
   const dt = Math.min(0.05, clock.getDelta());
+  updateCamera(dt); // Select the POV before deciding which world model to hide.
   if (state?.actors) {
     const alivePresets = new Set(state.actors.map((a) => a.preset));
     for (const [preset, rig] of combatRigs) {
@@ -2259,7 +2311,8 @@ function animate() {
         rig.root.visible = !Boolean(externalModel);
         combatRigs.set(actorState.preset, rig);
       }
-      const hideOwnFpsBody = cameraMode === "player" && actorState.id === playerActorId;
+      const fpsActorId = cameraMode === "player" ? playerActorId : cameraMode === "spectate" ? spectatorActorId : "";
+      const hideOwnFpsBody = actorState.id === fpsActorId;
       rig.root.visible = !Boolean(externalModel) && !hideOwnFpsBody;
       rig.update(actorState, actionsMap[actorState.id], dt);
       const extActor = actors.get(actorState.preset);
@@ -2268,7 +2321,6 @@ function animate() {
       }
     }
   }
-  updateCamera(dt);
   sendPlayerMovement();
   updateGhosts(dt);
   updateLightning(dt);
@@ -2290,7 +2342,7 @@ function animate() {
     field.group.rotation.y += 0.003;
   }
 
-  // V21: Animate Shibuya Night Sky Dome + Single-Pass MAPPA Impact Frame & Chroma Shader
+  // Animate the Shibuya night sky and domain tint.
   if (animeSky?.material?.uniforms) {
     animeSky.material.uniforms.uTime.value += dt;
     const domActive = Boolean(state?.domain?.active);
@@ -2301,24 +2353,6 @@ function animate() {
       animeSky.material.uniforms.uDomainTint.value.setHex(domOwner === "gojo_satoru" ? 0x0b2a5c : 0x3b0812);
     }
   }
-  if (cinemaPass?.uniforms) {
-    if (impactFlashTimer > 0) {
-      impactFlashTimer = Math.max(0, impactFlashTimer - dt);
-      cinemaPass.uniforms.uImpact.value = impactFlashTimer > 0 ? 0.40 : 0.0;
-    } else {
-      cinemaPass.uniforms.uImpact.value = 0.0;
-    }
-    if (chromaTimer > 0) {
-      chromaTimer = Math.max(0, chromaTimer - dt);
-      const tNorm = Math.min(1, chromaTimer / 0.32);
-      cinemaPass.uniforms.uChroma.value = tNorm * 0.014;
-      cinemaPass.uniforms.uRadialBlur.value = tNorm * 0.022;
-    } else {
-      cinemaPass.uniforms.uChroma.value = 0.0;
-      cinemaPass.uniforms.uRadialBlur.value = 0.0;
-    }
-  }
-
   composer.render();
   performanceProbe.renderedFrames += 1;
   performanceProbe.frameCount += 1;
@@ -2362,17 +2396,28 @@ function bindUi() {
     const key = event.key.toLowerCase();
     if (event.target.closest("input, textarea, select")
       || (key === " " && event.target.closest("button, summary"))) return;
+    // Watching is read-only, including keys that would otherwise take control
+    // implicitly (skills 1–6), move, dash or punch.
+    if (cameraMode === "spectate" && /^[wasdqejr1-6 ]$|^shift$|^arrow/.test(key)) {
+      event.preventDefault();
+      return;
+    }
     if (["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
       pressedKeys.add(key);
       event.preventDefault();
     } else if (key === "j") {
       event.preventDefault();
-      send({ type: "player_attack", actor_id: playerActorId });
+      if (cameraMode === "player" && !event.repeat) {
+        fpsHands.triggerGesture("punch");
+        pulseCrosshair();
+      }
+      if (!event.repeat && playerActorId) send({ type: "player_attack", actor_id: playerActorId });
     } else if (key === " " || key === "shift") {
       event.preventDefault();
+      if (event.repeat) return;
       const forward = (pressedKeys.has("w") ? 1 : 0) - (pressedKeys.has("s") ? 1 : 0);
       const strafe = (pressedKeys.has("d") ? 1 : 0) - (pressedKeys.has("a") ? 1 : 0);
-      send({ type: "player_dash", actor_id: playerActorId, forward, strafe });
+      send({ type: "player_dash", actor_id: playerActorId, forward, strafe, ...(cameraMode === "player" ? { yaw: fpsYaw } : {}) });
     } else if (key === "f") {
       event.preventDefault();
       setCameraMode(cameraMode === "fixed" ? "cinematic" : "fixed");
@@ -2382,7 +2427,14 @@ function bindUi() {
       send({ type: "toggle_slowmo" });
     } else if (key === "r") {
       event.preventDefault();
-      send({ type: "reset" });
+      if (event.repeat) return;
+      if (cameraMode === "player" && playerActorId) {
+        fpsHands.triggerGesture("sign_rct", 0.8);
+        send({ type: "rct_ct_recovery", actor_id: playerActorId });
+        showToast("反转术式 · 强行修复熔断术式 (R)");
+      } else {
+        send({ type: "reset" });
+      }
     } else if (key === "c") {
       event.preventDefault();
       cycleCameraMode();
@@ -2393,31 +2445,27 @@ function bindUi() {
       event.preventDefault();
       const muted = animeAudio.toggleMute();
       showToast(muted ? "音效已静音 (M)" : "日漫吟唱音效已开启 (M)");
-    } else if (key === "r") {
-      event.preventDefault();
-      if (playerActorId) {
-        fpsHands.triggerGesture("sign_rct", 0.8);
-        send({ type: "rct_ct_recovery", actor_id: playerActorId });
-        showToast("反转术式 · 强行修复熔断术式 (R)");
-      }
     } else if (key === "p") {
       event.preventDefault();
-      setCameraMode(cameraMode === "player" ? "cinematic" : "player");
-    } else if (key === "g" && cameraMode === "player") {
+      if (!event.repeat) setCameraMode(cameraMode === "player" ? "cinematic" : "player");
+    } else if (key === "o") {
       event.preventDefault();
-      const nextActor = state?.actors?.find((a) => a.id !== playerActorId && (a.preset === "gojo_satoru" || a.preset === "ryomen_sukuna"));
+      if (!event.repeat) setCameraMode(cameraMode === "spectate" ? "cinematic" : "spectate");
+    } else if (key === "g" && (cameraMode === "player" || cameraMode === "spectate")) {
+      event.preventDefault();
+      if (event.repeat) return;
+      const currentId = cameraMode === "spectate" ? spectatorActorId : playerActorId;
+      const accepts = cameraMode === "spectate" ? isWatchableDuelist : isFpsDuelist;
+      const nextActor = state?.actors?.find((actor) => actor.id !== currentId && accepts(actor));
       if (nextActor) {
-        playerActorId = nextActor.id;
-        fpsHands.setPreset(nextActor.preset);
-        renderFpsSkillbar(nextActor.preset);
-        send({ type: "player_control", actor_id: playerActorId, active: true });
-        showToast(`已切换第一视角操控：${nextActor.preset === "ryomen_sukuna" ? "两面宿傩" : "五条悟"}`);
+        if (cameraMode === "spectate") {
+          spectatorAutoFollow = false;
+          spectatorActorId = nextActor.id;
+          renderFpsSkillbar(nextActor.preset, true);
+        } else {
+          setPlayerFpsActor(nextActor);
+        }
       }
-    } else if (key === "j" && cameraMode === "player") {
-      event.preventDefault();
-      fpsHands.triggerGesture("punch");
-    pulseCrosshair();
-      if (playerActorId) send({ type: "player_attack", actor_id: playerActorId });
     } else if (["1", "2", "3", "4", "5", "6"].includes(key)) {
       event.preventDefault();
       if (cameraMode !== "player") setCameraMode("player");
@@ -2443,11 +2491,14 @@ function bindUi() {
     pressedKeys.delete(event.key.toLowerCase());
   });
   window.addEventListener("blur", () => pressedKeys.clear());
-  if (fpsUi.btn) {
-    fpsUi.btn.addEventListener("click", () => {
-      setCameraMode(cameraMode === "player" ? "cinematic" : "player");
-    });
-  }
+  fpsUi.btn.addEventListener("click", (event) => {
+    if (event.detail > 0) fpsUi.btn.blur();
+    setCameraMode(cameraMode === "player" ? "cinematic" : "player");
+  });
+  fpsUi.watchBtn.addEventListener("click", (event) => {
+    if (event.detail > 0) fpsUi.watchBtn.blur();
+    setCameraMode(cameraMode === "spectate" ? "cinematic" : "spectate");
+  });
   window.addEventListener("mousemove", (e) => {
     if (cameraMode !== "player") return;
     const locked = document.pointerLockElement === renderer.domElement;
@@ -2487,7 +2538,7 @@ function bindUi() {
     pulseCrosshair();
         send({ type: "player_attack", actor_id: playerActorId });
       }
-    } else if (dist < 6 && playerActorId) {
+    } else if (cameraMode !== "spectate" && dist < 6 && playerActorId) {
       send({ type: "player_attack", actor_id: playerActorId });
     }
   });
@@ -2609,6 +2660,15 @@ window.__ANIME_ARENA__ = {
       domains: domainClashVfx.size,
       cameraMode,
       playerActorId,
+      firstPerson: {
+        watching: cameraMode === "spectate",
+        actorId: cameraMode === "spectate" ? spectatorActorId : cameraMode === "player" ? playerActorId : "",
+        preset: fpsHands.preset,
+        handsVisible: fpsHands.root.visible,
+        handGesture: fpsHands.renderedGesture,
+        handProps: ["blueOrb", "redOrb", "purpleOrb", "fugaBow", "sealRing", "bfSpark"]
+          .filter((prop) => fpsHands.root.visible && fpsHands[prop].visible),
+      },
       lastImpactKind,
       effects: fxDirector.diagnostics,
       vectorMode,

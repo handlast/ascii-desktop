@@ -93,6 +93,8 @@ export class FpsHandRig {
     this.gestureDuration = 0.6;
     this.bobPhase = 0;
     this.punchToggle = 0;
+    this.handSets = new Map();
+    this.renderedGesture = "idle";
 
     this._buildForPreset("gojo_satoru");
     this._buildSkillProps();
@@ -109,9 +111,14 @@ export class FpsHandRig {
     if (this.left) this.root.remove(this.left.arm);
     if (this.right) this.root.remove(this.right.arm);
     this.preset = preset;
-    const pal = this._paletteFor(preset);
-    this.left = buildArticulatedHand(-1, pal);
-    this.right = buildArticulatedHand(1, pal);
+    let set = this.handSets.get(preset);
+    if (!set) {
+      const pal = this._paletteFor(preset);
+      set = { left: buildArticulatedHand(-1, pal), right: buildArticulatedHand(1, pal) };
+      this.handSets.set(preset, set);
+    }
+    this.left = set.left;
+    this.right = set.right;
     this.root.add(this.left.arm, this.right.arm);
   }
 
@@ -219,6 +226,12 @@ export class FpsHandRig {
     this.gestureTimer = this.gestureDuration;
   }
 
+  clearGesture() {
+    this.gesture = "idle";
+    this.gestureTimer = 0;
+    this.renderedGesture = "idle";
+  }
+
   _setFingers(hand, pose) {
     // pose: map of finger name -> [rotX (curl down +), rotY (spread), rotZ]
     for (const [fname, pivot] of Object.entries(hand.fingers)) {
@@ -227,7 +240,9 @@ export class FpsHandRig {
     }
   }
 
-  update(dt, isMoving = false) {
+  // undefined retains the input-driven player timer; null means the watched AI
+  // is idle. A cast snapshot holds its pose until the next authoritative frame.
+  update(dt, isMoving = false, observedGesture = undefined) {
     if (!this.root.visible) return;
     this.bobPhase += dt * (isMoving ? 10.5 : 2.6);
     const bobX = Math.cos(this.bobPhase * 0.5) * (isMoving ? 0.016 : 0.004);
@@ -241,15 +256,16 @@ export class FpsHandRig {
     this.bfSpark.visible = false;
     this.sealRing.visible = false;
 
-    if (this.gestureTimer > 0) {
+    if (observedGesture === undefined && this.gestureTimer > 0) {
       this.gestureTimer = Math.max(0, this.gestureTimer - dt);
       if (this.gestureTimer <= 0) this.gesture = "idle";
     }
 
-    const p = this.gestureDuration > 0
-      ? 1.0 - this.gestureTimer / this.gestureDuration
-      : 0.0;
-    const g = this.gesture;
+    const p = observedGesture !== undefined
+      ? observedGesture?.progress ?? 0
+      : this.gestureDuration > 0 ? 1.0 - this.gestureTimer / this.gestureDuration : 0;
+    const g = observedGesture !== undefined ? observedGesture?.name ?? "idle" : this.gesture;
+    this.renderedGesture = g;
 
     // Default martial-arts guard position
     const lPos = new THREE.Vector3(-0.26 + bobX, -0.22 + bobY, -0.44);

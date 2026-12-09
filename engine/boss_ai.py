@@ -631,7 +631,10 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
                 arc_col = "#ffae42"
             game.combat_feel.spawn_slash_arc(_actor_pos(attacker), _actor_pos(target), color=arc_col, combo_step=int(getattr(attacker, "_combo_step", 0)))
         if skill_name in ("black_flash", "unlimited_purple", "world_cutting_slash", "fuga_flame") or actual >= 70.0:
-            feel.trigger_hitstop(0.085 if actual >= 100.0 else 0.055)
+            feel.trigger_hitstop(
+                0.085 if actual >= 100.0 else 0.055,
+                kind="black_flash" if skill_name == "black_flash" and actual > 0.0 else "impact",
+            )
             feel.trigger_shake(1.1 if actual >= 100.0 else 0.65, 0.32, origin=tpos, cam_pos=cam_pos)
             label = f"BLACK FLASH! -{actual:.0f}" if skill_name == "black_flash" else f"{skill_name.upper()} -{actual:.0f}"
             feel.spawn_text(tpos, label, "#ff6878" if skill_name == "black_flash" else "#ffe680", duration=1.3)
