@@ -24,6 +24,7 @@ import tactical_combat
 import sound_fx
 import scene_destruction
 import skill_runtime
+import universal_combat_rules
 
 
 CUSTOM_SKILL_PICKERS: dict = {}
@@ -173,31 +174,115 @@ def _actor_pos(actor) -> tuple[float, float, float]:
     return (float(ax), by, float(az))
 
 
-def _move_actor(game, actor, dx: float, dz: float):
-    """Translate an actor's anchor and all of its rasterizer glyphs smoothly with soft arena leash."""
-    if abs(dx) < 1e-5 and abs(dz) < 1e-5:
-        return
-    ax, az = actor.anchor
-    nx, nz = ax + dx, az + dz
-    # Universal arena soft-leash: prevent prolonged fights from drifting 100m+ off-camera!
+def _nearest_intact_structure(game, x: float, z: float, max_dist: float = 28.0):
+    """Return (center_dist, collider, edge_dist) for the closest intact skyscraper/midrise/pillar."""
+    coll = getattr(game, "collision", None)
+    if coll is None:
+        return None
+    breached = getattr(coll, "breached_colliders", set())
+    boxes = getattr(coll, "boxes", None) or getattr(coll, "colliders", None) or ()
+    best = None
+    best_edge = max_dist
+    for box in boxes:
+        if id(box) in breached:
+            continue
+        if getattr(box, "label", "") not in ("skyscraper", "midrise", "pillar"):
+            continue
+        bx = float(getattr(box, "x", 0.0))
+        bz = float(getattr(box, "z", 0.0))
+        hw = float(getattr(box, "half_width", 5.0))
+        hd = float(getattr(box, "half_depth", 5.0))
+        edge_dx = max(0.0, abs(x - bx) - hw)
+        edge_dz = max(0.0, abs(z - bz) - hd)
+        edge_d = math.hypot(edge_dx, edge_dz)
+        if edge_d < best_edge:
+            best_edge = edge_d
+            best = (math.hypot(x - bx, z - bz), box, edge_d)
+    return best
+
+
+def _move_actor(game, actor, dx: float, dz: float, *, allow_wall_pass: bool = False) -> bool:
+    """Translate an actor's anchor and rasterizer glyphs with swept sliding collision & soft leash.
+    Returns True if the intended path hit an intact structure (so AI can parkour/vault)."""
+    dist = math.hypot(dx, dz)
+    if dist < 1e-5:
+        return False
+    if not allow_wall_pass and dist > 1.5:
+        steps = int(math.ceil(dist / 1.5))
+        sx, sz = float(dx) / steps, float(dz) / steps
+        hit_any = False
+        for _ in range(steps):
+            if _move_actor(game, actor, sx, sz, allow_wall_pass=False):
+                hit_any = True
+                break
+        return hit_any
+    ax, az = float(actor.anchor[0]), float(actor.anchor[1])
+    nx, nz = ax + float(dx), az + float(dz)
+    # Universal arena soft-leash inside WORLD_LIMIT (99m)
     arena_c = getattr(getattr(game, "world", None), "shrine", (0.0, -4.0))
     acx, acz = float(arena_c[0]), float(arena_c[1])
     rx, rz = nx - acx, nz - acz
     rdist = math.hypot(rx, rz)
-    max_r = 105.0
+    max_r = 95.0
     if rdist > max_r:
         scale = max_r / rdist
         nx, nz = acx + rx * scale, acz + rz * scale
-        dx, dz = nx - ax, nz - az
-        if abs(dx) < 1e-5 and abs(dz) < 1e-5:
-            return
+
+    hit_wall = False
+    coll = getattr(game, "collision", None)
+    if not allow_wall_pass and coll is not None and coll.blocked(nx, nz):
+        hit_wall = True
+        if not coll.blocked(nx, az):
+            nz = az
+        elif not coll.blocked(ax, nz):
+            nx = ax
+        elif coll.blocked(ax, az):
+            # Emergency un-stuck push-out from nearest enclosing intact BoxCollider
+            breached = getattr(coll, "breached_colliders", set())
+            pushed = False
+            for box in getattr(coll, "colliders", ()):
+                if id(box) in breached or not hasattr(box, "half_width"):
+                    continue
+                bx, bz = float(box.x), float(box.z)
+                ox = (float(box.half_width) + 0.9) - abs(ax - bx)
+                oz = (float(box.half_depth) + 0.9) - abs(az - bz)
+                if ox > 0.0 and oz > 0.0:
+                    if ox < oz:
+                        nx = bx + (float(box.half_width) + 1.1) * (1.0 if ax >= bx else -1.0)
+                        nz = az
+                    else:
+                        nx = ax
+                        nz = bz + (float(box.half_depth) + 1.1) * (1.0 if az >= bz else -1.0)
+                    pushed = True
+                    break
+            if not pushed:
+                return True
+        else:
+            return True
+
+    adx, adz = nx - ax, nz - az
+    if abs(adx) < 1e-5 and abs(adz) < 1e-5:
+        return hit_wall
     actor.anchor = (nx, nz)
     if game.rasterizer is not None and actor.glyph_indexes:
         idx = np.asarray(actor.glyph_indexes, dtype=np.intp)
         idx = idx[idx < len(game.rasterizer.offsets)]
         if len(idx):
-            game.rasterizer.offsets[idx, 0] += float(dx)
-            game.rasterizer.offsets[idx, 2] += float(dz)
+            game.rasterizer.offsets[idx, 0] += float(adx)
+            game.rasterizer.offsets[idx, 2] += float(adz)
+    return hit_wall
+
+
+def resolve_actor_motion(game, actor, target_x: float, target_z: float, *, allow_wall_pass: bool = False) -> bool:
+    """Move actor toward (target_x, target_z) respecting intact building colliders."""
+    ax, az = float(actor.anchor[0]), float(actor.anchor[1])
+    if allow_wall_pass:
+        coll = getattr(game, "collision", None)
+        if coll is not None and coll.blocked(target_x, target_z):
+            impact_pos = (float(target_x), float(getattr(actor, "base_y", 0.0)) + 3.2, float(target_z))
+            scene_destruction.destroy(game, "blast", impact_pos, 8.5, strength=2.1)
+            coll.breach_colliders_near(target_x, target_z, 8.0)
+    return _move_actor(game, actor, float(target_x) - ax, float(target_z) - az, allow_wall_pass=allow_wall_pass)
 
 
 def _select_target(game, actor, all_actors: list):
@@ -303,6 +388,13 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
             base_dmg, msg_part = hook(game, attacker, target, skill_name, base_dmg)
             if msg_part:
                 hook_msg = msg_part
+    # Universal 5-Interface Cross-System Rule Evaluation (Priority, Defense Boundary, Cost-Exchange, Window, Mimicry)
+    u_verdict = universal_combat_rules.evaluate_universal_combat_hit(game, attacker, target, skill_name)
+    base_dmg *= float(u_verdict.damage_mult)
+    if u_verdict.cost_exchange_hp > 0.0 and getattr(attacker, "alive", True):
+        attacker.hp = max(1.0, float(attacker.hp) - float(u_verdict.cost_exchange_hp))
+    if u_verdict.note and not hook_msg:
+        hook_msg = u_verdict.note
     # Canonical Mahoraga Wheel: progressive resistance (0% -> 35% -> 65% -> 85% -> 100% immune),
     # AND every wheel spin triggers instant regeneration of missing HP unless obliterated by a huge unadapted burst!
     wheel_healed = 0.0
@@ -419,8 +511,11 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
         coll = getattr(game, "collision", None)
         boxes = getattr(coll, "boxes", None) or getattr(coll, "colliders", None) or []
         best_bx, best_bz, best_score = 0.0, 0.0, 1e9
+        breached_set = getattr(coll, "breached_colliders", set())
         for box in boxes:
-            if getattr(box, "label", "") != "skyscraper":
+            if id(box) in breached_set:
+                continue
+            if getattr(box, "label", "") not in ("skyscraper", "midrise", "pillar"):
                 continue
             bx = float(getattr(box, "x", 0.0))
             bz = float(getattr(box, "z", 0.0))
@@ -581,8 +676,10 @@ def _step_knockback_and_wall_slam(game, actor, dt: float):
                     feel.trigger_shake(1.15, 0.38, origin=impact_pos, cam_pos=getattr(getattr(game, "camera", None), "position", None))
                     feel.spawn_text(impact_pos, "CRASH THROUGH! -45", "#ff9b54", duration=1.35)
                     sound_fx.play("collapse")
+        if hasattr(collision, "breach_colliders_near"):
+            collision.breach_colliders_near(nx, nz, 8.0)
         actor.knockback_vel = [vx * 0.76, vz * 0.76]
-        _move_actor(game, actor, step_x * 0.92, step_z * 0.92)
+        _move_actor(game, actor, step_x * 0.92, step_z * 0.92, allow_wall_pass=True)
         return
 
     _move_actor(game, actor, step_x, step_z)
@@ -617,6 +714,9 @@ def _try_evade_incoming_projectiles(game, actor, dt: float, events: list[str]) -
         # Check if projectile is genuinely aimed toward this actor (dot > 0.72)
         if (rx * vx + rz * vz) / (dist * vlen) < 0.72:
             continue
+        # Interface 2+3: Spatial-filter defenders skip dodging low-tier approach projectiles to press forward
+        if universal_combat_rules.should_skip_dodge_for_pressure(actor, proj.skill_name):
+            continue
 
         # Trigger active evasion!
         actor._dodge_cd = 1.85
@@ -644,6 +744,69 @@ def _try_evade_incoming_projectiles(game, actor, dt: float, events: list[str]) -
             events.append(f"{actor.identifier}:flash_dodge:{proj.skill_name}")
         return True
     return False
+
+
+def _try_building_combat_tactic(game, actor, target, dist: float, dt: float, events: list[str]) -> bool:
+    """Use nearby intact buildings tactically: tear/hurl debris chunks (R32) or take cover when wounded."""
+    actor._bldg_tactic_cd = max(0.0, float(getattr(actor, "_bldg_tactic_cd", 0.0)) - float(dt))
+    if actor._bldg_tactic_cd > 0.0:
+        return False
+    ax, az = float(actor.anchor[0]), float(actor.anchor[1])
+    nearest = _nearest_intact_structure(game, ax, az, max_dist=26.0)
+    if nearest is None:
+        return False
+    _, box, edge_d = nearest
+    bx, bz = float(box.x), float(box.z)
+    tx, tz = float(target.anchor[0]), float(target.anchor[1])
+    feel = getattr(game, "combat_feel", None)
+    vre = getattr(game, "vector_rule_engine", None)
+    elapsed = float(getattr(game, "elapsed", 0.0))
+
+    # Tactic 1: Tear a vector chunk off the adjacent building and hurl it at the opponent (R32)
+    if edge_d < 9.5 and 8.0 <= dist <= 52.0 and feel is not None and actor.ai_cooldown <= 0.6:
+        dir_x = ax - bx
+        dir_z = az - bz
+        norm = max(0.1, math.hypot(dir_x, dir_z))
+        chunk_x = bx + (dir_x / norm) * (float(box.half_width) + 0.8)
+        chunk_z = bz + (dir_z / norm) * (float(box.half_depth) + 0.8)
+        chunk_pos = (chunk_x, 7.5, chunk_z)
+        tpos = (tx, float(getattr(target, "base_y", 0.0)) + 2.5, tz)
+        scene_destruction.destroy(game, "shred", chunk_pos, 4.2, strength=1.4)
+        feel.spawn_projectile(
+            actor.identifier,
+            str(getattr(actor, "faction", "hostile")),
+            "debris_hurl",
+            chunk_pos,
+            tpos,
+            power=48.0,
+            dest_mode="blast",
+            dest_radius=5.8,
+            strength=1.35,
+        )
+        feel.spawn_text((ax, float(getattr(actor, "base_y", 0.0)) + 5.2, az), "DEBRIS HURL!", "#ffb84d", duration=0.95)
+        if vre is not None and hasattr(vre, "record_rule"):
+            vre.record_rule("R32", f"{actor.preset.upper()} 借建筑掩体拆墙投掷", outcome="debris_hurl", dom=1.5, elapsed=elapsed, cooldown=1.5)
+        actor._bldg_tactic_cd = 4.2
+        actor.ai_cooldown = max(float(actor.ai_cooldown), 0.9)
+        actor._strike_timer = 0.28
+        events.append(f"{actor.identifier}:debris_hurl:{target.identifier}")
+        return True
+
+    # Tactic 2: Cover strafe behind building when wounded or target is telegraphing
+    hp_ratio = float(actor.hp) / max(1.0, float(actor.max_hp))
+    if (hp_ratio < 0.65 or float(getattr(target, "ai_telegraph", 0.0)) > 0.0) and edge_d < 14.0:
+        away_x = bx - tx
+        away_z = bz - tz
+        anorm = max(0.1, math.hypot(away_x, away_z))
+        cover_x = bx + (away_x / anorm) * (float(box.half_width) + 3.2)
+        cover_z = bz + (away_z / anorm) * (float(box.half_depth) + 3.2)
+        cdx, cdz = cover_x - ax, cover_z - az
+        cdist = max(0.1, math.hypot(cdx, cdz))
+        _move_actor(game, actor, (cdx / cdist) * 0.75, (cdz / cdist) * 0.75)
+        actor._bldg_tactic_cd = 1.6
+        events.append(f"{actor.identifier}:cover_strafe")
+    return False
+
 
 def step_all(game, dt: float) -> list[str]:
     """Advance universal Boss-vs-Boss / Monster AI for all active actors in the world."""
@@ -713,6 +876,7 @@ def step_all(game, dt: float) -> list[str]:
             continue
         profile = resolve_profile(actor)
         actor.ai_cooldown = max(0.0, float(getattr(actor, "ai_cooldown", 0.0)) - dt)
+        actor._vow_cd = max(0.0, float(getattr(actor, "_vow_cd", 0.0)) - dt)
 
         ax, az = actor.anchor
         tx, tz = target.anchor
@@ -804,21 +968,33 @@ def step_all(game, dt: float) -> list[str]:
         actor._dash_cd = max(0.0, float(getattr(actor, "_dash_cd", 0.0)) - dt)
         has_ranged = bool(profile.ranged_skills)
 
+        _try_building_combat_tactic(game, actor, target, dist, dt, events)
+        blocked_wall = False
+        sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
         if has_ranged and dist < profile.preferred_range * 0.72:
             # Self-preservation kiting: backpedal away from melee rush while poking from safety!
-            _move_actor(game, actor, -ux * speed * 0.92 * dt, -uz * speed * 0.92 * dt)
+            blocked_wall = _move_actor(game, actor, -ux * speed * 0.92 * dt, -uz * speed * 0.92 * dt)
         elif not has_ranged and profile.has_gap_closer and dist > profile.preferred_range + 4.5 and actor._dash_cd <= 0.0:
             # Pure melee gap-closer dash: burst lunge across the arena to punish kiting!
             dash_step = min(dist - profile.preferred_range * 0.6, 10.5)
-            _move_actor(game, actor, ux * dash_step, uz * dash_step)
+            blocked_wall = _move_actor(game, actor, ux * dash_step, uz * dash_step)
             if getattr(actor, "preset", "") != "mahoraga": actor._jump_vy = max(float(getattr(actor, "_jump_vy", 0.0)), 8.5)
             actor._dash_cd = profile.dash_cooldown
             events.append(f"{actor.identifier}:gap_close_dash:{target.identifier}")
         elif dist > profile.preferred_range + 1.5:
-            _move_actor(game, actor, ux * speed * dt, uz * speed * dt)
+            blocked_wall = _move_actor(game, actor, ux * speed * dt, uz * speed * dt)
         else:
-            sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0
-            _move_actor(game, actor, -uz * sign * speed * 0.50 * dt, ux * sign * speed * 0.50 * dt)
+            blocked_wall = _move_actor(game, actor, -uz * sign * speed * 0.50 * dt, ux * sign * speed * 0.50 * dt)
+
+        if blocked_wall:
+            # Parkour Wall-Kick Vault (R49): kick off the building facade and flank around!
+            if getattr(actor, "preset", "") != "mahoraga" and float(getattr(actor, "base_y", 0.0)) <= 4.0:
+                actor._jump_vy = max(float(getattr(actor, "_jump_vy", 0.0)), 13.5)
+            _move_actor(game, actor, -uz * sign * 2.4, ux * sign * 2.4)
+            _vre_pk = getattr(game, "vector_rule_engine", None)
+            if _vre_pk is not None and hasattr(_vre_pk, "record_rule"):
+                _vre_pk.record_rule("R49", f"{actor.preset.upper()} 墙面蹬踏跃迁绕侧", outcome="wall_kick", dom=1.2, elapsed=float(getattr(game, "elapsed", 0.0)), cooldown=1.8)
+            events.append(f"{actor.identifier}:wall_kick")
 
         # 2.5) Update 4-Stage Battle Phase Director (universal across any boss duel)
         _combatants = [a for a in all_actors if a.alive and getattr(a, "roster_visible", True) and getattr(a, "max_hp", 0.0) >= 400.0]

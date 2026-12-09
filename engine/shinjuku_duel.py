@@ -461,19 +461,9 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
         base_dmg *= 1.25
         attacker._black_flash_zone = False
 
-    # 1) Gojo's Passive Infinity Barrier: -80% unless pierced by DA / Shrine / Mahoraga / World Slash
-    if target.preset == GOJO_PRESET:
-        # Canon JJK: ONLY Domain Amplification, Malevolent Shrine sure-hit, Mahoraga adaptation,
-        # World-Cutting Slash, OR hitting Gojo while his Limitless is in Post-Domain CT Burnout pierces Infinity!
-        gojo_burned_out = float(getattr(target, "domain_burnout", 0.0)) > 0.0
-        pierces_infinity = gojo_burned_out or skill_name in (
-            "domain_amplification",
-            "malevolent_shrine",
-            "world_cutting_slash",
-        ) or getattr(attacker, "preset", "") == "mahoraga"
-        if not pierces_infinity:
-            base_dmg *= 0.42
-            msg = "INFINITY BARRIER! NON-PIERCING ATTACK NEGATED"
+    # 1) Gojo's Passive Infinity Barrier is now authoritatively resolved by
+    #    universal_combat_rules.evaluate_universal_combat_hit (spatial_subdivision vs bypasses)
+    #    inside boss_ai._apply_damage_to_actor so it is never double-applied.
 
     # 2) Canonical Chapter 234: Maximum Output Lapse Blue deals 3.2x burst to Agito!
     if attacker.preset == GOJO_PRESET and target.preset == AGITO_PRESET and skill_name == "lapse_blue":

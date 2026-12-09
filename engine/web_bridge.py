@@ -150,7 +150,7 @@ class ArenaBridge:
         base_count = len(self.game.world.entity.glyphs)
         positions = rasterizer.positions[:base_count]
         for index, prop in enumerate(self.game.scene_blueprint.props):
-            if prop.get("kind") != "skyscraper":
+            if prop.get("kind") not in ("skyscraper", "midrise", "pillar"):
                 continue
             x, z = float(prop["x"]), float(prop["z"])
             width = float(prop.get("width", 12.0))
@@ -170,6 +170,7 @@ class ArenaBridge:
             self._buildings.append(
                 {
                     "id": f"building-{index}",
+                    "kind": str(prop.get("kind", "skyscraper")),
                     "pos": [round(x, 3), 0.0, round(z, 3)],
                     "size": [round(width, 3), round(height, 3), round(depth, 3)],
                     "base_color": str(prop.get("wall_color", "#29354b")),

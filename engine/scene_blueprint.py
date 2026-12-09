@@ -257,6 +257,83 @@ def _add_streetlamp(builder, colliders, prop: dict, circle_collider_cls, auto_li
     colliders.append(circle_collider_cls(x, z, 0.55, "lamp"))
 
 
+
+
+def _add_midrise_block(builder, colliders, prop: dict, box_collider_cls, auto_lights: list):
+    """Compact 12m-28m Shibuya commercial block with glowing storefront/neon accents & solid BoxCollider."""
+    cx, cz = float(prop["x"]), float(prop["z"])
+    w = max(10.0, float(prop.get("width", 14.0)))
+    d = max(10.0, float(prop.get("depth", 12.0)))
+    h = max(10.0, min(32.0, float(prop.get("height", 18.0))))
+    wall_col = prop.get("wall_color", "#1d263b")
+    win_col = prop.get("glass_color", "#2b4268")
+    neon_col = prop.get("neon_color", "#ff5ca8")
+    hw, hd = w * 0.5, d * 0.5
+    step_xy, step_y = 3.2, 3.2
+    nx = max(3, int(round(w / step_xy)))
+    nz = max(3, int(round(d / step_xy)))
+    ny = max(3, int(round(h / step_y)))
+    for iy in range(ny + 1):
+        y = iy * (h / max(1, ny))
+        is_slab = (iy == 0 or iy == ny or iy % 2 == 0)
+        for ix in range(nx + 1):
+            x = cx - hw + ix * (w / nx)
+            is_neon = (iy == 2 and 1 <= ix <= nx - 1)
+            col = neon_col if is_neon else (wall_col if is_slab else win_col)
+            ch = "=" if is_neon else ("#" if is_slab else "+")
+            part = "neon-sign-wall" if is_neon else ("concrete-wall" if is_slab else "glass-window")
+            builder.add((x, y, cz + hd), (0.0, 0.0, 1.0), ch, col, part)
+            builder.add((x, y, cz - hd), (0.0, 0.0, -1.0), ch, col, part)
+        for iz in range(1, nz):
+            z = cz - hd + iz * (d / nz)
+            col = wall_col if is_slab else win_col
+            ch = "#" if is_slab else "+"
+            part = "concrete-wall" if is_slab else "glass-window"
+            builder.add((cx + hw, y, z), (1.0, 0.0, 0.0), ch, col, part)
+            builder.add((cx - hw, y, z), (-1.0, 0.0, 0.0), ch, col, part)
+    colliders.append(box_collider_cls(cx, cz, hw, hd, "midrise"))
+
+
+def _add_overpass_pillar(builder, colliders, prop: dict, box_collider_cls):
+    """Shibuya elevated expressway / Yamanote viaduct concrete pillar + deck span."""
+    cx, cz = float(prop["x"]), float(prop["z"])
+    w = float(prop.get("width", 4.2))
+    d = float(prop.get("depth", 4.2))
+    h = float(prop.get("height", 11.0))
+    hw, hd = w * 0.5, d * 0.5
+    for iy in range(int(h / 1.4) + 1):
+        y = iy * 1.4
+        for sx in (-hw, 0.0, hw):
+            for sz in (-hd, 0.0, hd):
+                if abs(sx) < 0.1 and abs(sz) < 0.1:
+                    continue
+                builder.add((cx + sx, y, cz + sz), (0.0, 1.0, 0.0), "#", "#424f68", "concrete-pillar")
+    # Overpass deck cap
+    span_x = float(prop.get("deck_w", w * 2.6))
+    span_z = float(prop.get("deck_d", d * 2.6))
+    for ix in range(-2, 3):
+        for iz in range(-2, 3):
+            builder.add((cx + ix * (span_x * 0.25), h, cz + iz * (span_z * 0.25)), (0.0, 1.0, 0.0), "=", "#2e394e", "concrete-deck")
+    colliders.append(box_collider_cls(cx, cz, hw, hd, "pillar"))
+
+
+def _add_vehicle(builder, colliders, prop: dict, box_collider_cls):
+    """Destructible Shibuya street vehicle / bus / taxi obstacle."""
+    cx, cz = float(prop["x"]), float(prop["z"])
+    length = float(prop.get("length", 5.2))
+    width = float(prop.get("width", 2.3))
+    height = float(prop.get("height", 2.0))
+    col = prop.get("color", "#f2b830")
+    hl, hw = length * 0.5, width * 0.5
+    for ix in range(4):
+        x = cx - hl + ix * (length / 3.0)
+        for iz in range(3):
+            z = cz - hw + iz * (width / 2.0)
+            builder.add((x, 0.9, z), (0.0, 1.0, 0.0), "@", col, "steel-vehicle")
+            if 0 < ix < 3:
+                builder.add((x, height, z), (0.0, 1.0, 0.0), "#", "#9ec8ff", "glass-window")
+    colliders.append(box_collider_cls(cx, cz, hl, hw, "vehicle"))
+
 def _add_train_car(builder, colliders, prop: dict, box_collider_cls):
     cx, cz = float(prop["x"]), float(prop["z"])
     y0 = float(prop.get("y", 0.4))
@@ -333,6 +410,12 @@ def build_scene_world(blueprint: SceneBlueprint, *, boss_preset: str | None = No
             _add_streetlamp(builder, colliders, prop, world_game.CircleCollider, auto_lights)
         elif kind == "train_car":
             _add_train_car(builder, colliders, prop, world_game.BoxCollider)
+        elif kind == "midrise":
+            _add_midrise_block(builder, colliders, prop, world_game.BoxCollider, auto_lights)
+        elif kind == "pillar":
+            _add_overpass_pillar(builder, colliders, prop, world_game.BoxCollider)
+        elif kind == "vehicle":
+            _add_vehicle(builder, colliders, prop, world_game.BoxCollider)
         elif kind == "mesh":
             _add_mesh_prop(builder, colliders, prop, world_game.BoxCollider, blueprint.source_dir)
 

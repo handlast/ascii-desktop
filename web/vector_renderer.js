@@ -470,6 +470,7 @@ export class VectorArenaRenderer {
 
   buildVectorCity(buildings) {
     if (!Array.isArray(buildings) || buildings.length === 0) return;
+    if (!this.cityLayer?.group?.visible) return;
     const sig = buildings.map((b) => `${b.id}:${b.pos.join(",")}:${b.size.join(",")}`).join("|");
     if (sig === this.citySignature && this.cityCount > 0) return;
     this.citySignature = sig;

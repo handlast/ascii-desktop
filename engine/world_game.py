@@ -796,6 +796,8 @@ class WorldCollision:
         ):
             return True
         for collider in self.colliders:
+            if id(collider) in self.breached_colliders:
+                continue
             if isinstance(collider, BoxCollider):
                 if (
                     abs(x - collider.x) <= collider.half_width + PLAYER_RADIUS

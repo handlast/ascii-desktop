@@ -8,6 +8,7 @@ Drives authentic fighting-game choreography instead of TABS-style bobbing:
 """
 
 from __future__ import annotations
+import boss_ai
 import scene_destruction
 
 import math
@@ -374,7 +375,7 @@ class AnimeBattleDirector:
                 bound = float(getattr(bridge.game.scene_blueprint, "extent", 110.0)) * 0.68
                 nx_pos = max(-bound, min(bound, target.anchor[0] + nx * 18.0))
                 nz_pos = max(-bound, min(bound, target.anchor[1] + nz * 18.0))
-                actor.anchor = (nx_pos, nz_pos)
+                boss_ai.resolve_actor_motion(bridge.game, actor, nx_pos, nz_pos, allow_wall_pass=False)
                 self._spawn_dash_trail(actor, old_pos, (nx_pos, float(actor.base_y) + 2.0, nz_pos))
 
         origin = (float(actor.anchor[0]), float(actor.base_y) + 2.2, float(actor.anchor[1]))
@@ -472,7 +473,7 @@ class AnimeBattleDirector:
             ease = 1.0 - (1.0 - t) * (1.0 - t)
             ox, oy, oz = combo.dash_origin
             tx, ty, tz = combo.dash_target
-            attacker.anchor = (ox + (tx - ox) * ease, oz + (tz - oz) * ease)
+            boss_ai.resolve_actor_motion(bridge.game, attacker, ox + (tx - ox) * ease, oz + (tz - oz) * ease, allow_wall_pass=False)
             attacker.base_y = oy + (ty - oy) * ease + math.sin(t * math.pi) * 1.4
         elif action_name == "combo_launch":
             # Launch defender smoothly upward into the air (Mahoraga stays strictly grounded!)
@@ -500,8 +501,8 @@ class AnimeBattleDirector:
                 best_b_d = 95.0
                 col = getattr(bridge.game, "collision", None)
                 if col is not None:
-                    for bx in getattr(col, "boxes", ()):
-                        if getattr(bx, "label", "") == "skyscraper":
+                    for bx in getattr(col, "colliders", ()):
+                        if getattr(bx, "label", "") in ("skyscraper", "midrise", "pillar") and id(bx) not in getattr(col, "breached_colliders", set()):
                             bdx = float(bx.x) - float(defender.anchor[0])
                             bdz = float(bx.z) - float(defender.anchor[1])
                             bd = math.hypot(bdx, bdz)
@@ -514,9 +515,12 @@ class AnimeBattleDirector:
                     dist = math.hypot(dx, dz) or 1.0
                     nx, nz = dx / dist, dz / dist
                 bound = float(getattr(bridge.game.scene_blueprint, "extent", 110.0)) * 0.88
-                defender.anchor = (
+                boss_ai.resolve_actor_motion(
+                    bridge.game,
+                    defender,
                     max(-bound, min(bound, defender.anchor[0] + nx * 64.0 * dt)),
                     max(-bound, min(bound, defender.anchor[1] + nz * 64.0 * dt)),
+                    allow_wall_pass=True,
                 )
                 # Impart lasting knockback velocity into building + carve building on impact
                 defender._kb_vx = nx * 58.0
@@ -595,13 +599,19 @@ class AnimeBattleDirector:
                 nx, nz = dx / dist, dz / dist
                 step_push = 1.6 if action_name == "combo_kick" else 0.7
                 bound = float(getattr(bridge.game.scene_blueprint, "extent", 110.0)) * 0.68
-                defender.anchor = (
+                boss_ai.resolve_actor_motion(
+                    bridge.game,
+                    defender,
                     max(-bound, min(bound, defender.anchor[0] + nx * step_push)),
                     max(-bound, min(bound, defender.anchor[1] + nz * step_push)),
+                    allow_wall_pass=False,
                 )
-                attacker.anchor = (
+                boss_ai.resolve_actor_motion(
+                    bridge.game,
+                    attacker,
                     max(-bound, min(bound, attacker.anchor[0] + nx * (step_push * 0.65))),
                     max(-bound, min(bound, attacker.anchor[1] + nz * (step_push * 0.65))),
+                    allow_wall_pass=False,
                 )
 
         if combo.step_elapsed >= step_dur:
@@ -714,10 +724,10 @@ class AnimeBattleDirector:
                             # Pull Sukuna hard toward Gojo's Blue singularity
                             pull = min(dist - 2.2, 9.5)
                             if pull > 0:
-                                target.anchor = (float(target.anchor[0]) - ux * pull, float(target.anchor[1]) - uz * pull)
+                                boss_ai.resolve_actor_motion(bridge.game, target, float(target.anchor[0]) - ux * pull, float(target.anchor[1]) - uz * pull, allow_wall_pass=False)
                         elif spec.skill == "reversal_red":
                             # Violent repulsion blast sending Sukuna flying backward!
-                            target.anchor = (float(target.anchor[0]) + ux * 12.5, float(target.anchor[1]) + uz * 12.5)
+                            boss_ai.resolve_actor_motion(bridge.game, target, float(target.anchor[0]) + ux * 12.5, float(target.anchor[1]) + uz * 12.5, allow_wall_pass=True)
                             target.stagger_remaining = max(float(target.stagger_remaining), 0.9)
 
                     aoe_dmg = 160.0 if "purple" in spec.skill else 95.0
@@ -851,7 +861,7 @@ class AnimeBattleDirector:
                         if d < 20.0:
                             pull = min(d - 1.5, 6.5 * dt)
                             if pull > 0:
-                                other.anchor = (float(other.anchor[0]) + (dx / d) * pull, float(other.anchor[1]) + (dz / d) * pull)
+                                boss_ai.resolve_actor_motion(bridge.game, other, float(other.anchor[0]) + (dx / d) * pull, float(other.anchor[1]) + (dz / d) * pull, allow_wall_pass=False)
                             other.hp = max(1.0, float(other.hp) - 18.0 * dt)
                 # Real Python Vector Physics: Blue continuously uproots nearby building & street vectors!
                 orb["_vfx_cd"] = float(orb.get("_vfx_cd", 0.0)) - dt

@@ -1728,6 +1728,7 @@ function setCameraMode(mode) {
     if (pressedKeys.has("q")) delta.y -= flySpeed * 0.8;
     if (delta.lengthSq() > 0) {
       camera.position.add(delta);
+      camera.position.y = Math.max(1.8, camera.position.y);
       controls.target.add(delta);
     }
     camera.position.y = Math.max(0.45, camera.position.y);
@@ -1847,6 +1848,23 @@ function updateCamera(dt) {
         .add(new THREE.Vector3(0, moveUp * flySpeed * 0.85, 0));
       camera.position.add(delta);
       controls.target.add(delta);
+      if (Array.isArray(state?.buildings)) {
+        const margin = 2.8;
+        for (const b of state.buildings) {
+          const bp = b.pos, bs = b.size;
+          if (!bp || !bs) continue;
+          const hw = bs[0] * 0.5 + margin, hd = bs[2] * 0.5 + margin, bh = bs[1] + 2.0;
+          if (camera.position.y < bh && Math.abs(camera.position.x - bp[0]) < hw && Math.abs(camera.position.z - bp[2]) < hd) {
+            const ox = hw - Math.abs(camera.position.x - bp[0]);
+            const oz = hd - Math.abs(camera.position.z - bp[2]);
+            if (ox < oz) {
+              camera.position.x = bp[0] + hw * (camera.position.x >= bp[0] ? 1 : -1);
+            } else {
+              camera.position.z = bp[2] + hd * (camera.position.z >= bp[2] ? 1 : -1);
+            }
+          }
+        }
+      }
       controls.update();
       return;
     }

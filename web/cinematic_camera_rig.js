@@ -31,6 +31,7 @@ export class CinematicCameraRig {
     // Event deduplication cursors
     this._lastTacticalKey = "";
     this._lastRuleKey = "";
+    this._safeDistRatio = 1.0;
 
     // Scratch vectors (zero per-frame GC)
     this._vMid = new THREE.Vector3();
@@ -68,10 +69,8 @@ export class CinematicCameraRig {
         this._lastTacticalKey = key;
         if (last.kind === "overwhelming_kill") {
           this.triggerShot("smash_cut", { duration: 1.45, fov: 39, dutch: 0.12 * this.orbitSide, trauma: 0.85 });
-          this.orbitSide *= -1;
         } else if (last.kind === "counter" || last.kind === "punish") {
           this.triggerShot("counter_parry", { duration: 0.85, fov: 43, dutch: 0.08 * this.orbitSide, trauma: 0.48 });
-          this.orbitSide *= -1;
         }
       }
     }
@@ -92,43 +91,91 @@ export class CinematicCameraRig {
     }
   }
 
-  _pushOutOfBuildings(focus, desiredPos, buildings) {
+  _pushOutOfBuildings(focus, desiredPos, buildings, dt = 0.016) {
     if (!Array.isArray(buildings) || buildings.length === 0) return desiredPos;
     this._vRay.copy(desiredPos).sub(focus);
     const totalDist = this._vRay.length();
-    if (totalDist < 1.0) return desiredPos;
+    if (totalDist < 0.8) return desiredPos;
 
-    // Sample 4 points along focus -> camera ray against scaled skyscraper footprints
+    let minT = 1.0;
+    const margin = 3.2;
+
+    // Continuous Ray-AABB slab intersection from focus -> desiredPos
     for (const b of buildings) {
       const bp = b.pos;
       const bs = b.size;
       if (!bp || !bs) continue;
-      let cx = bp[0];
-      let cz = bp[2];
-      const radial = Math.hypot(cx, cz);
-      if (radial > 18 && radial < 52) {
-        const push = 12.0 / Math.max(1.0, radial);
-        cx += cx * push;
-        cz += cz * push;
-      }
-      const hw = Math.max(16.0, bs[0] * 1.35) * 0.5 + 2.2;
-      const hd = Math.max(16.0, bs[2] * 1.35) * 0.5 + 2.2;
-      const bh = Math.max(64.0, bs[1] * 2.15) + 2.0;
+      const cx = bp[0];
+      const cz = bp[2];
+      const hw = bs[0] * 0.5 + margin;
+      const hd = bs[2] * 0.5 + margin;
+      const bh = bs[1] + 2.4;
 
+      const minX = cx - hw, maxX = cx + hw;
+      const minY = -2.0,    maxY = bh;
+      const minZ = cz - hd, maxZ = cz + hd;
+
+      // Skip buildings that enclose the focus itself (let push-out handle end point)
       if (
-        desiredPos.y < bh &&
-        Math.abs(desiredPos.x - cx) < hw &&
-        Math.abs(desiredPos.z - cz) < hd
+        focus.x > minX && focus.x < maxX &&
+        focus.y > minY && focus.y < maxY &&
+        focus.z > minZ && focus.z < maxZ
       ) {
-        // Pull camera inward toward focus until outside building AABB
-        for (let frac = 0.85; frac >= 0.35; frac -= 0.12) {
-          const tx = focus.x + this._vRay.x * frac;
-          const ty = focus.y + this._vRay.y * frac;
-          const tz = focus.z + this._vRay.z * frac;
-          if (Math.abs(tx - cx) >= hw || Math.abs(tz - cz) >= hd || ty >= bh) {
-            desiredPos.set(tx, Math.max(2.6, ty), tz);
+        continue;
+      }
+
+      let tEnter = 0.0;
+      let tExit = 1.0;
+      const axes = [
+        [focus.x, this._vRay.x, minX, maxX],
+        [focus.y, this._vRay.y, minY, maxY],
+        [focus.z, this._vRay.z, minZ, maxZ],
+      ];
+      let hit = true;
+      for (const [orig, dir, bmin, bmax] of axes) {
+        if (Math.abs(dir) < 1e-6) {
+          if (orig < bmin || orig > bmax) {
+            hit = false;
             break;
           }
+        } else {
+          let t1 = (bmin - orig) / dir;
+          let t2 = (bmax - orig) / dir;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          tEnter = Math.max(tEnter, t1);
+          tExit = Math.min(tExit, t2);
+          if (tEnter > tExit) {
+            hit = false;
+            break;
+          }
+        }
+      }
+      if (hit && tEnter > 0.02 && tEnter < minT) {
+        minT = Math.max(0.28, tEnter - 0.04);
+      }
+    }
+
+    // Critically-damped spring on safeDistRatio: fast snap-in when blocked, smooth ease-out when clear
+    const rate = minT < this._safeDistRatio ? 18.0 : 3.5;
+    this._safeDistRatio = THREE.MathUtils.lerp(this._safeDistRatio, minT, 1 - Math.exp(-rate * dt));
+    desiredPos.copy(focus).addScaledVector(this._vRay, this._safeDistRatio);
+
+    // Final hard AABB push-out so camera near-plane never sits inside a building
+    for (const b of buildings) {
+      const bp = b.pos;
+      const bs = b.size;
+      if (!bp || !bs) continue;
+      const cx = bp[0], cz = bp[2];
+      const hw = bs[0] * 0.5 + margin;
+      const hd = bs[2] * 0.5 + margin;
+      const bh = bs[1] + 2.4;
+      if (desiredPos.y < bh && Math.abs(desiredPos.x - cx) < hw && Math.abs(desiredPos.z - cz) < hd) {
+        const ox = hw - Math.abs(desiredPos.x - cx);
+        const oz = hd - Math.abs(desiredPos.z - cz);
+        if (ox < oz) {
+          desiredPos.x = cx + hw * (desiredPos.x >= cx ? 1 : -1);
+        } else {
+          desiredPos.z = cz + hd * (desiredPos.z >= cz ? 1 : -1);
         }
       }
     }
@@ -152,7 +199,7 @@ export class CinematicCameraRig {
 
     // Only own full camera pose in "cinematic" mode; in orbit/fixed/player just apply subtle trauma/FOV recovery
     if (cameraMode !== "cinematic") {
-      this._applyLensAndTrauma(dt, now);
+      this._applyLensAndTrauma(dt, now, false);
       return false;
     }
 
@@ -222,7 +269,7 @@ export class CinematicCameraRig {
       .add(new THREE.Vector3(0, desiredHeight, 0));
 
     // 3) Anti-Clip Skyscraper Push-In
-    this._pushOutOfBuildings(this._vFocus, this._vDesired, state.buildings);
+    this._pushOutOfBuildings(this._vFocus, this._vDesired, state.buildings, dt);
     this._vDesired.y = Math.max(2.2, this._vDesired.y);
 
     // 4) Critically-Damped Smooth Tracking
@@ -236,7 +283,7 @@ export class CinematicCameraRig {
     return true;
   }
 
-  _applyLensAndTrauma(dt, now) {
+  _applyLensAndTrauma(dt, now, applyShake = true) {
     // Smooth FOV zoom (Dolly vs FOV separation)
     const nextFov = THREE.MathUtils.lerp(this.currentFov, this.targetFov, 1 - Math.exp(-7.5 * dt));
     if (Math.abs(nextFov - this.currentFov) > 0.02) {
@@ -253,7 +300,7 @@ export class CinematicCameraRig {
     const yawOff = shake * 0.045 * (Math.cos(t * 53.0) * 0.6 + Math.sin(t * 67.0) * 0.4);
     const rollOff = this.dutchRoll + shake * 0.065 * Math.sin(t * 61.0);
 
-    if (Math.abs(pitchOff) > 1e-4 || Math.abs(yawOff) > 1e-4 || Math.abs(rollOff) > 1e-4) {
+    if (applyShake && (this.trauma > 0.01 || Math.abs(this.dutchRoll) > 1e-4) && (Math.abs(pitchOff) > 1e-4 || Math.abs(yawOff) > 1e-4 || Math.abs(rollOff) > 1e-4)) {
       this.camera.rotateX(pitchOff);
       this.camera.rotateY(yawOff);
       this.camera.rotateZ(rollOff);
