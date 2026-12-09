@@ -300,9 +300,9 @@ def add_merged_beast_agito(
 GOJO_AI_PROFILE = boss_ai.AIProfile(
     archetype="gojo_satoru",
     preferred_range=18.0,
-    move_speed=10.2,
-    attack_cooldown=1.30,
-    telegraph_time=0.35,
+    move_speed=16.8,
+    attack_cooldown=3.10,
+    telegraph_time=0.82,
     skills=(
         "lapse_blue",
         "reversal_red",
@@ -322,13 +322,14 @@ GOJO_AI_PROFILE = boss_ai.AIProfile(
 SUKUNA_AI_PROFILE = boss_ai.AIProfile(
     archetype="ryomen_sukuna",
     preferred_range=16.0,
-    move_speed=9.6,
-    attack_cooldown=1.28,
-    telegraph_time=0.34,
+    move_speed=16.0,
+    attack_cooldown=2.65,
+    telegraph_time=0.78,
     skills=(
         "domain_amplification",
         "dismantle",
         "cleave",
+        "black_flash",
         "malevolent_shrine",
         "summon_mahoraga",
         "summon_agito",
@@ -359,11 +360,11 @@ AGITO_AI_PROFILE = boss_ai.AIProfile(
 )
 
 SHINJUKU_SKILLS = {
-    "lapse_blue":           (52.0,  "gravity",     "uproot", 7.4,  1.25),
-    "reversal_red":         (68.0,  "force",       "blast",  7.0,  1.40),
-    "black_flash":          (74.0,  "impact",      "blast",  6.2,  1.45),
-    "unlimited_void":       (72.0,  "void",        "uproot", 10.5, 1.35),
-    "unlimited_purple":     (165.0, "void",        "erase",  14.0, 1.90),
+    "lapse_blue":           (34.0,  "gravity",     "uproot", 7.4,  1.25),
+    "reversal_red":         (44.0,  "force",       "blast",  7.0,  1.40),
+    "black_flash":          (52.0,  "impact",      "blast",  6.2,  1.45),
+    "unlimited_void":       (44.0,  "void",        "uproot", 10.5, 1.35),
+    "unlimited_purple":     (105.0, "void",        "erase",  14.0, 1.90),
     "domain_amplification": (58.0,  "pierce",      "blast",  5.2,  1.20),
     "dismantle":            (42.0,  "slash",       "shred",  6.4,  1.15),
     "cleave":               (62.0,  "slash",       "shred",  6.0,  1.30),
@@ -378,12 +379,22 @@ SHINJUKU_SKILLS = {
 }
 
 
+INNATE_CT_SKILLS = {
+    "lapse_blue", "reversal_red", "hollow_purple", "unlimited_purple", "unlimited_void",
+    "cleave", "dismantle", "fuga_flame", "malevolent_shrine", "world_cutting_slash",
+}
+
+
 def _shinjuku_pick_skill(actor, target, profile: boss_ai.AIProfile) -> str | None:
-    """Canonical & balanced Shinjuku 3v1 AI skill progression."""
+    """Canonical Shinjuku progression: 1v1 Domain Clashes -> CT Burnout CQC -> Endgame 1v3 Summons!"""
     hp_ratio = actor.hp / max(1.0, actor.max_hp)
     cast_n = int(getattr(actor, "ai_cast_count", 0))
+    burnout = float(getattr(actor, "domain_burnout", 0.0))
 
     if actor.preset == GOJO_PRESET:
+        # Post-Domain CT Burnout: cannot cast Limitless CT; fight with Black Flash CQC!
+        if burnout > 0.0:
+            return "black_flash"
         # Canonical Chapter 234: Gojo prioritizes Maximum Output Lapse Blue to burst down Agito!
         if getattr(target, "preset", "") == AGITO_PRESET:
             return "lapse_blue"
@@ -400,20 +411,26 @@ def _shinjuku_pick_skill(actor, target, profile: boss_ai.AIProfile) -> str | Non
         return ("lapse_blue", "reversal_red", "unlimited_void")[cast_n % 3]
 
     if actor.preset == SUKUNA_PRESET:
+        # Post-Domain CT Burnout: cannot cast Shrine/Cleave/Fuga; alternate Domain Amplification & Black Flash CQC!
+        if burnout > 0.0:
+            return "black_flash" if cast_n % 2 == 1 else "domain_amplification"
         if cast_n == 0:
-            return "domain_amplification"
+            return "dismantle"
         if cast_n == 1:
             return "malevolent_shrine"
-        # Phase 2 (<70% HP): Summon Mahoraga!
-        if hp_ratio < 0.70 and not getattr(actor, "_mahoraga_summoned", False):
+        # Endgame Climax (<42% HP): summon Mahoraga
+        if hp_ratio < 0.42 and not getattr(actor, "_mahoraga_summoned", False):
             return "summon_mahoraga"
-        # Phase 2.5 (<55% HP): Summon Merged Beast Agito for canonical 3v1!
-        if hp_ratio < 0.55 and not getattr(actor, "_agito_summoned", False):
+        # Endgame Climax (<36% HP): summon Merged Beast Agito
+        if hp_ratio < 0.36 and not getattr(actor, "_agito_summoned", False):
             return "summon_agito"
-        # Phase 3 (<38% HP or World Slash unlocked): weave World-Cutting Slash every 3rd cast
-        if (hp_ratio < 0.30 or getattr(actor, "_world_slash_unlocked", False)) and cast_n % 3 == 0:
+        # Finale (<28% HP or World Slash unlocked): weave World-Cutting Slash every 3rd cast
+        if (hp_ratio < 0.28 or getattr(actor, "_world_slash_unlocked", False)) and cast_n % 3 == 0:
             return "world_cutting_slash"
-        return ("domain_amplification", "cleave", "fuga_flame", "malevolent_shrine")[cast_n % 4]
+        # Canonical Sukuna Black Flash CQC woven into rotation
+        if cast_n % 4 == 2:
+            return "black_flash"
+        return ("domain_amplification", "dismantle", "cleave", "fuga_flame", "malevolent_shrine")[cast_n % 5]
 
     if actor.preset == AGITO_PRESET:
         # Round Deer RCT support every 2nd turn or when wounded
@@ -446,13 +463,16 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
 
     # 1) Gojo's Passive Infinity Barrier: -80% unless pierced by DA / Shrine / Mahoraga / World Slash
     if target.preset == GOJO_PRESET:
-        pierces_infinity = skill_name in (
+        # Canon JJK: ONLY Domain Amplification, Malevolent Shrine sure-hit, Mahoraga adaptation,
+        # World-Cutting Slash, OR hitting Gojo while his Limitless is in Post-Domain CT Burnout pierces Infinity!
+        gojo_burned_out = float(getattr(target, "domain_burnout", 0.0)) > 0.0
+        pierces_infinity = gojo_burned_out or skill_name in (
             "domain_amplification",
             "malevolent_shrine",
             "world_cutting_slash",
         ) or getattr(attacker, "preset", "") == "mahoraga"
         if not pierces_infinity:
-            base_dmg *= 0.20
+            base_dmg *= 0.42
             msg = "INFINITY BARRIER! NON-PIERCING ATTACK NEGATED"
 
     # 2) Canonical Chapter 234: Maximum Output Lapse Blue deals 3.2x burst to Agito!
@@ -470,12 +490,17 @@ def _shinjuku_on_cast(game, attacker, target, skill_name: str, base_dmg: float) 
             else:
                 msg = "DOMAIN CLASH! MALEVOLENT SHRINE SHATTERED THE BARRIER!"
 
-    # 4) Gojo's Black Flash -> RCT Self-Heal (+95 HP) + Zone Buff
-    if attacker.preset == GOJO_PRESET and skill_name == "black_flash":
-        heal = min(attacker.max_hp - attacker.hp, 95.0)
+    # 4) Canonical Black Flash (BOTH Gojo AND Sukuna!) -> RCT Output Recovery + 120% Zone + Burnout Cut
+    if skill_name == "black_flash" and attacker.preset in (GOJO_PRESET, SUKUNA_PRESET):
+        heal_amt = 55.0 if attacker.preset == GOJO_PRESET else 65.0
+        heal = min(attacker.max_hp - attacker.hp, heal_amt)
         attacker.hp += heal
         attacker._black_flash_zone = True
-        msg = f"BLACK FLASH! GOJO RCT ZONE +{heal:.0f} HP!"
+        bo = float(getattr(attacker, "domain_burnout", 0.0))
+        if bo > 0.0:
+            attacker.domain_burnout = max(0.0, bo - 2.5)
+        who = "GOJO" if attacker.preset == GOJO_PRESET else "SUKUNA"
+        msg = f"BLACK FLASH! {who} 120% ZONE +{heal:.0f} HP!"
 
     # 5) Gojo's Unlimited Hollow Purple -> massive spherical erasure + hits ALL hostile shikigami
     if attacker.preset == GOJO_PRESET and skill_name == "unlimited_purple":

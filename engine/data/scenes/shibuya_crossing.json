@@ -110,56 +110,6 @@
   "props": [
     {
       "kind": "skyscraper",
-      "x": -34.0,
-      "z": -34.0,
-      "width": 26.0,
-      "depth": 24.0,
-      "height": 96.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 34.0,
-      "z": -34.0,
-      "width": 26.0,
-      "depth": 24.0,
-      "height": 108.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 0.0,
-      "z": -64.0,
-      "width": 34.0,
-      "depth": 24.0,
-      "height": 132.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": -38.0,
-      "z": 8.0,
-      "width": 24.0,
-      "depth": 26.0,
-      "height": 82.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 38.0,
-      "z": 8.0,
-      "width": 24.0,
-      "depth": 26.0,
-      "height": 88.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
       "x": -78.0,
       "z": -38.0,
       "width": 30.0,
@@ -175,26 +125,6 @@
       "width": 30.0,
       "depth": 28.0,
       "height": 104.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": -82.0,
-      "z": 16.0,
-      "width": 28.0,
-      "depth": 28.0,
-      "height": 90.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 82.0,
-      "z": 16.0,
-      "width": 28.0,
-      "depth": 28.0,
-      "height": 94.0,
       "wall_color": "#141b28",
       "glass_color": "#101622"
     },
@@ -235,66 +165,6 @@
       "width": 34.0,
       "depth": 30.0,
       "height": 128.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": -42.0,
-      "z": 58.0,
-      "width": 28.0,
-      "depth": 26.0,
-      "height": 92.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 42.0,
-      "z": 58.0,
-      "width": 28.0,
-      "depth": 26.0,
-      "height": 86.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": -88.0,
-      "z": 66.0,
-      "width": 30.0,
-      "depth": 28.0,
-      "height": 100.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 88.0,
-      "z": 66.0,
-      "width": 30.0,
-      "depth": 28.0,
-      "height": 98.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 0.0,
-      "z": -128.0,
-      "width": 42.0,
-      "depth": 28.0,
-      "height": 146.0,
-      "wall_color": "#141b28",
-      "glass_color": "#101622"
-    },
-    {
-      "kind": "skyscraper",
-      "x": 0.0,
-      "z": 114.0,
-      "width": 36.0,
-      "depth": 26.0,
-      "height": 115.0,
       "wall_color": "#141b28",
       "glass_color": "#101622"
     },
@@ -375,6 +245,46 @@
       "z": 58.0,
       "height": 8.0,
       "color": "#556882"
+    },
+    {
+      "kind": "skyscraper",
+      "x": -52.0,
+      "z": -18.0,
+      "width": 20.0,
+      "depth": 20.0,
+      "height": 84.0,
+      "wall_color": "#1a243a",
+      "glass_color": "#263b5e"
+    },
+    {
+      "kind": "skyscraper",
+      "x": 52.0,
+      "z": -18.0,
+      "width": 20.0,
+      "depth": 20.0,
+      "height": 88.0,
+      "wall_color": "#1a243a",
+      "glass_color": "#263b5e"
+    },
+    {
+      "kind": "skyscraper",
+      "x": -38.0,
+      "z": -56.0,
+      "width": 22.0,
+      "depth": 20.0,
+      "height": 96.0,
+      "wall_color": "#182236",
+      "glass_color": "#243759"
+    },
+    {
+      "kind": "skyscraper",
+      "x": 38.0,
+      "z": -56.0,
+      "width": 22.0,
+      "depth": 20.0,
+      "height": 98.0,
+      "wall_color": "#182236",
+      "glass_color": "#243759"
     }
   ]
 }

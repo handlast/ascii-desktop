@@ -6280,6 +6280,7 @@ def main(argv=None):
     )
     parser.add_argument("--scene", default=None, help="scene blueprint id (e.g. shibuya_crossing)")
     parser.add_argument("--duel", default=None, help="auto-spawn boss duel preset (e.g. shinjuku)")
+    parser.add_argument("--renderer", choices=("pixel", "ascii"), default="pixel", help="true-color 3D pixel renderer (default) or legacy ascii")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--png", help="headless preview output path")
     parser.add_argument("--preview-dir", type=Path)
@@ -6300,6 +6301,9 @@ def main(argv=None):
         benchmark(args)
     elif args.headless:
         headless(args)
+    elif getattr(args, "renderer", "pixel") == "pixel":
+        import pixel_renderer
+        pixel_renderer.run_pixel_window(args)
     else:
         run_window(args)
 

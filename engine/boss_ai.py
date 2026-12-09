@@ -20,6 +20,7 @@ import numpy as np
 
 import combat_feel
 import domain_engine
+import tactical_combat
 import sound_fx
 import scene_destruction
 import skill_runtime
@@ -183,7 +184,7 @@ def _move_actor(game, actor, dx: float, dz: float):
     acx, acz = float(arena_c[0]), float(arena_c[1])
     rx, rz = nx - acx, nz - acz
     rdist = math.hypot(rx, rz)
-    max_r = 22.0
+    max_r = 105.0
     if rdist > max_r:
         scale = max_r / rdist
         nx, nz = acx + rx * scale, acz + rz * scale
@@ -263,6 +264,38 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
     base_dmg, dtype, dest_mode, dest_r, dest_str = SKILL_DAMAGE_PROFILE.get(
         skill_name, (40.0, "impact", "blast", 5.5, 1.1)
     )
+    # Apply 100-Rule Vector Engine 8x8 Attribute Matrix (R04/R05) + signature skill telemetry
+    _vre = getattr(game, "vector_rule_engine", None)
+    if _vre is not None and hasattr(_vre, "resolve_hit_multiplier"):
+        _atk_attr_map = {
+            "spatial": "spatial", "void": "spatial", "gravity": "gravity",
+            "slash": "cutting", "cleave": "cutting", "fire": "thermal",
+            "flame": "thermal", "shadow": "shadow", "impact": "physical",
+            "black_flash": "cursed", "cursed": "cursed",
+        }
+        _def_attr_map = {
+            "gojo_satoru": "spatial",
+            "ryomen_sukuna": "cutting",
+            "mahoraga": "cursed",
+            "agito": "shadow",
+        }
+        _a_attr = _atk_attr_map.get(str(dtype).lower(), "physical")
+        _d_attr = _def_attr_map.get(getattr(target, "preset", ""), "physical")
+        _mult = _vre.resolve_hit_multiplier(
+            _a_attr, _d_attr,
+            attacker_name=getattr(attacker, "preset", "")[:8],
+            defender_name=getattr(target, "preset", "")[:8],
+            elapsed=float(getattr(game, "elapsed", 0.0)),
+        )
+        base_dmg = base_dmg * _mult
+        if "purple" in skill_name:
+            _vre.record_rule("R72", "虚式茈·双矢量湮灭掘进", outcome="fusion", dom=2.5, elapsed=float(getattr(game, "elapsed", 0.0)))
+        elif "blue" in skill_name:
+            _vre.record_rule("R69", "术式顺转·苍 引力奇点牵引", outcome="gravity", dom=1.4, elapsed=float(getattr(game, "elapsed", 0.0)))
+        elif "red" in skill_name:
+            _vre.record_rule("R70", "术式反转·赫 斥力矢量爆裂", outcome="gravity", dom=1.5, elapsed=float(getattr(game, "elapsed", 0.0)))
+        elif "black_flash" in skill_name:
+            _vre.record_rule("R08", "黑闪·2.5次方矢量暴击", outcome="fusion", dom=2.5, elapsed=float(getattr(game, "elapsed", 0.0)))
     hook_msg = ""
     for preset_key in (getattr(attacker, "preset", ""), getattr(target, "preset", "")):
         hook = CUSTOM_CAST_HOOKS.get(preset_key)
@@ -298,6 +331,52 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
     else:
         applied = base_dmg
 
+    # Universal Tactical Combat Arbitration:
+    # 1) Overwhelming Power-Scale Check -> bypass counterplay & instant-kill!
+    arb = tactical_combat.evaluate_power_scale(attacker, target, skill_name)
+    overwhelming_kill = False
+    if arb.overwhelming and applied > 0.0:
+        applied = max(applied, float(target.hp) + 50.0)
+        overwhelming_kill = True
+        hook_msg = f"⚡ {arb.reason}"
+        tactical_combat.record_tactical_event(
+            game,
+            f"OVERWHELMING KILL: {attacker.preset} [{skill_name}] obliterated {target.preset} ({arb.ratio:.2f}x scale)",
+            kind="overwhelming_kill",
+        )
+    else:
+        # 2) Active Tactical Counter Resolution (Evade / Parry / Guard-Counter -> opens Punish Window!)
+        active_ctr = getattr(target, "_active_counter", None)
+        if active_ctr is not None and float(getattr(target, "_tactical_active_timer", 0.0)) > 0.0 and applied > 0.0:
+            applied *= float(active_ctr.damage_mult)
+            attacker._tactical_recovery_open = max(
+                float(getattr(attacker, "_tactical_recovery_open", 0.0)),
+                float(active_ctr.punish_window),
+            )
+            attacker._tactical_tag = "破绽"
+            target._tactical_punish_buff = 1.65
+            target.ai_cooldown = min(float(getattr(target, "ai_cooldown", 0.0)), 0.18)
+            if active_ctr.counter_damage > 0.0 and attacker.alive:
+                attacker.hp = max(1.0, float(attacker.hp) - float(active_ctr.counter_damage))
+            hook_msg = f"⚔ 拆招成功！{target.preset} [{active_ctr.label_zh}] 化解 [{skill_name}] 并打开破绽！"
+            tactical_combat.record_tactical_event(
+                game,
+                f"COUNTER: {target.preset} [{active_ctr.action}] countered {attacker.preset} [{skill_name}] -> punish_window={active_ctr.punish_window:.2f}s",
+                kind="counter",
+            )
+            target._active_counter = None
+        # 3) Counter-Punish Bonus if attacker is cashing in a Punish Window!
+        elif float(getattr(attacker, "_tactical_punish_buff", 0.0)) > 0.0 and applied > 0.0:
+            applied *= 1.35
+            attacker._tactical_punish_buff = 0.0
+            if not hook_msg:
+                hook_msg = f"💥 反打重击！{attacker.preset} 抓住破绽以 [{skill_name}] 强力反击！"
+            tactical_combat.record_tactical_event(
+                game,
+                f"PUNISH: {attacker.preset} punished {target.preset} with [{skill_name}] (+35% counter dmg)",
+                kind="punish",
+            )
+
     if hasattr(target, "apply_damage"):
         actual = float(target.apply_damage(applied, poise_damage=applied * 0.45))
     else:
@@ -305,6 +384,9 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
         target.hp = max(0.0, target.hp - actual)
         if target.hp <= 1e-6:
             target.dead = True
+    if overwhelming_kill and target.hp > 0.0:
+        target.hp = 0.0
+        target.dead = True
 
     # Canonical Mahoraga Wheel-Turn Regeneration: if not vaporized, spinning the wheel regenerates 45% missing HP!
     if target.preset == "mahoraga" and target.alive and actual > 0.0:
@@ -326,16 +408,89 @@ def _apply_damage_to_actor(game, attacker, target, skill_name: str, profile: AIP
         dm.notify_owner_damaged(game, target.identifier, actual)
     register_aggro(attacker, target.identifier, 10.0)
 
-    # Knockback impulse away from attacker -> can slam target into skyscrapers!
+    # Canonical JJK Building-Slam Launch: heavy punches / Black Flash / Red blast victim straight into skyscrapers!
     ax, _, az = _actor_pos(attacker)
     tx, ty, tz = _actor_pos(target)
     dx, dz = tx - ax, tz - az
     dist = max(0.25, math.hypot(dx, dz))
-    kb = profile.knockback_power * (1.25 if applied >= 65.0 else 0.85)
-    target.knockback_vel = [dx / dist * kb, dz / dist * kb]
+    ux_kb, uz_kb = dx / dist, dz / dist
+    is_mega_launch = applied >= 52.0 or skill_name in ("black_flash", "reversal_red", "hollow_purple", "unlimited_purple", "fuga_flame", "world_cutting_slash")
+    if is_mega_launch:
+        coll = getattr(game, "collision", None)
+        boxes = getattr(coll, "boxes", None) or getattr(coll, "colliders", None) or []
+        best_bx, best_bz, best_score = 0.0, 0.0, 1e9
+        for box in boxes:
+            if getattr(box, "label", "") != "skyscraper":
+                continue
+            bx = float(getattr(box, "x", 0.0))
+            bz = float(getattr(box, "z", 0.0))
+            bd = math.hypot(bx - tx, bz - tz)
+            if 6.0 < bd < 105.0:
+                dot = ((bx - tx) * ux_kb + (bz - tz) * uz_kb) / bd
+                score = bd - dot * 28.0
+                if score < best_score:
+                    best_score, best_bx, best_bz = score, bx, bz
+        if best_score < 1e8:
+            bd = math.hypot(best_bx - tx, best_bz - tz) or 1.0
+            ux_kb = ux_kb * 0.35 + ((best_bx - tx) / bd) * 0.65
+            uz_kb = uz_kb * 0.35 + ((best_bz - tz) / bd) * 0.65
+            norm = math.hypot(ux_kb, uz_kb) or 1.0
+            ux_kb, uz_kb = ux_kb / norm, uz_kb / norm
+        kb = min(92.0, max(64.0, profile.knockback_power * 3.2))
+        if getattr(target, "preset", "") != "mahoraga":
+            target._jump_vy = max(float(getattr(target, "_jump_vy", 0.0)), 6.5)
+        target._slam_penetrations = 0
+    else:
+        kb = profile.knockback_power * 1.15
+    target.knockback_vel = [ux_kb * kb, uz_kb * kb]
 
     # Trigger real universal environment destruction at impact point!
     scene_destruction.destroy(game, dest_mode, (tx, max(1.0, ty * 0.5), tz), dest_r, strength=dest_str)
+    # Super-long skill ray-carving: Dismantle / World Slash / Purple / Red / Fuga slice straight through background skyscrapers!
+    if skill_name in ("dismantle", "world_cutting_slash", "hollow_purple", "unlimited_purple", "reversal_red", "fuga_flame"):
+        ray_mode = "shred" if skill_name in ("dismantle", "world_cutting_slash") else "erase"
+        ray_r = 9.5 if skill_name in ("world_cutting_slash", "unlimited_purple", "hollow_purple") else 6.8
+        ray_hit_total = 0
+        for step_d in (18.0, 34.0, 50.0, 68.0, 84.0):
+            rx = ax + ux_kb * step_d
+            rz = az + uz_kb * step_d
+            ray_hit_total += scene_destruction.destroy(game, ray_mode, (rx, 14.0, rz), ray_r, strength=2.2)
+        if ray_hit_total >= 12:
+            _vre2 = getattr(game, "vector_rule_engine", None)
+            if _vre2 is not None and hasattr(_vre2, "record_rule"):
+                _vre2.record_rule(
+                    "R24",
+                    f"超长技能贯通大楼 · {skill_name} 斩碎 {ray_hit_total} 建筑向量",
+                    outcome="collapse",
+                    dom=2.2,
+                    elapsed=float(getattr(game, "elapsed", 0.0)),
+                    cooldown=0.8,
+                )
+    # Environmental Debris Throw (R26): hurl massive concrete skyscraper rubble at opponent!
+    if int(getattr(attacker, "ai_cast_count", 0)) % 3 == 2 and getattr(game, "combat_feel", None) is not None:
+        _feel_env = game.combat_feel
+        if hasattr(_feel_env, "spawn_projectile"):
+            _feel_env.spawn_projectile(
+                owner_id=attacker.identifier,
+                faction=getattr(attacker, "faction", "hostile"),
+                skill_name="debris_throw",
+                origin=(ax + ux_kb * 2.5, 4.2, az + uz_kb * 2.5),
+                target_pos=(tx, 2.5, tz),
+                power=34.0,
+                dest_mode="crater",
+                dest_radius=6.5,
+                strength=1.55,
+            )
+            _vre3 = getattr(game, "vector_rule_engine", None)
+            if _vre3 is not None and hasattr(_vre3, "record_rule"):
+                _vre3.record_rule(
+                    "R26",
+                    f"场景建筑投掷 · {attacker.preset[:8]} 掀飞摩天楼残骸砸击",
+                    outcome="collapse",
+                    dom=1.6,
+                    elapsed=float(getattr(game, "elapsed", 0.0)),
+                    cooldown=1.5,
+                )
 
     # Trigger visible 3D VFX field so spectator sees the actual clash!
     if hasattr(skill_runtime, "VectorFieldEffect") and hasattr(game, "vector_fields"):
@@ -395,31 +550,44 @@ def _step_knockback_and_wall_slam(game, actor, dt: float):
     ax, az = actor.anchor
     nx, nz = ax + step_x, az + step_z
 
-    # Check if knocked-back actor slammed into a solid building/collider
+    # Check if knocked-back actor slammed into a skyscraper -> PLOW STRAIGHT THROUGH & COLLAPSE IT!
     collision = getattr(game, "collision", None)
-    if collision is not None and speed >= 8.5 and collision.blocked(nx, nz):
-        impact_pos = (nx, float(getattr(actor, "base_y", 0.0)) + 2.5, nz)
-        destroyed = scene_destruction.destroy(game, "blast", impact_pos, 6.8, strength=1.45)
-        if destroyed > 0:
-            # Wall-slam bonus damage!
-            if hasattr(actor, "apply_damage"):
-                actor.apply_damage(35.0, poise_damage=40.0)
-            else:
-                actor.hp = max(0.0, actor.hp - 35.0)
-            if hasattr(game, "_set_message"):
-                game._set_message(f"WALL SLAM! {actor.identifier.upper()} smashed through a building!")
-            feel = getattr(game, "combat_feel", None)
-            if feel is not None:
-                feel.trigger_hitstop(0.065)
-                feel.trigger_shake(0.95, 0.32, origin=impact_pos, cam_pos=getattr(getattr(game, "camera", None), "position", None))
-                feel.spawn_text(impact_pos, "WALL SLAM! -35", "#ff9b54", duration=1.15)
-                sound_fx.play("collapse")
-        actor.knockback_vel = [vx * 0.35, vz * 0.35]
-        _move_actor(game, actor, step_x * 0.5, step_z * 0.5)
+    if collision is not None and speed >= 10.0 and collision.blocked(nx, nz):
+        impact_pos = (nx, float(getattr(actor, "base_y", 0.0)) + 3.2, nz)
+        destroyed = scene_destruction.destroy(game, "blast", impact_pos, 9.8, strength=2.35)
+        pens = int(getattr(actor, "_slam_penetrations", 0))
+        if destroyed > 0 or pens < 3:
+            actor._slam_penetrations = pens + 1
+            if pens == 0:
+                if hasattr(actor, "apply_damage"):
+                    actor.apply_damage(45.0, poise_damage=55.0)
+                else:
+                    actor.hp = max(0.0, actor.hp - 45.0)
+                if hasattr(game, "_set_message"):
+                    game._set_message(f"BUILDING CRASH! {actor.preset.upper()} 被一拳轰进摩天大楼！")
+                vre = getattr(game, "vector_rule_engine", None)
+                if vre is not None and hasattr(vre, "record_rule"):
+                    vre.record_rule(
+                        "R28",
+                        f"一拳撞穿摩天楼 · {destroyed} 建筑向量崩塌",
+                        outcome="collapse",
+                        dom=2.4,
+                        elapsed=float(getattr(game, "elapsed", 0.0)),
+                        cooldown=0.6,
+                    )
+                feel = getattr(game, "combat_feel", None)
+                if feel is not None:
+                    feel.trigger_hitstop(0.075)
+                    feel.trigger_shake(1.15, 0.38, origin=impact_pos, cam_pos=getattr(getattr(game, "camera", None), "position", None))
+                    feel.spawn_text(impact_pos, "CRASH THROUGH! -45", "#ff9b54", duration=1.35)
+                    sound_fx.play("collapse")
+        actor.knockback_vel = [vx * 0.76, vz * 0.76]
+        _move_actor(game, actor, step_x * 0.92, step_z * 0.92)
         return
 
     _move_actor(game, actor, step_x, step_z)
-    damp = math.exp(-4.2 * dt)
+    drag_rate = 1.25 if speed >= 22.0 else 3.4
+    damp = math.exp(-drag_rate * dt)
     actor.knockback_vel = [vx * damp, vz * damp]
 
 
@@ -453,7 +621,7 @@ def _try_evade_incoming_projectiles(game, actor, dt: float, events: list[str]) -
         # Trigger active evasion!
         actor._dodge_cd = 1.85
         ai_col = "#75e8ff" if my_faction == "team_a" else "#ff6878"
-        if (int(getattr(actor, "ai_cast_count", 0)) + hash(proj.identifier)) % 3 == 0:
+        if getattr(actor, "preset", "") != "mahoraga" and (int(getattr(actor, "ai_cast_count", 0)) + hash(proj.identifier)) % 3 == 0:
             # Aerial Jump Evade!
             actor._jump_vy = 18.5
             actor._dodge_timer = 0.32
@@ -486,6 +654,9 @@ def step_all(game, dt: float) -> list[str]:
         # Still process knockback even for a single actor
         for actor in all_actors:
             if actor.alive:
+                if getattr(actor, "preset", "") == "mahoraga":
+                    actor.base_y = 0.0
+                    actor._jump_vy = 0.0
                 _step_knockback_and_wall_slam(game, actor, dt)
         # Canonical time-based Mahoraga wheel rotation: once a phenomenon is experienced, adaptation progresses over time
         if actor.preset == "mahoraga" and actor.adaptation_stacks:
@@ -524,7 +695,13 @@ def step_all(game, dt: float) -> list[str]:
         if getattr(actor, "_player_controlled", False):
             continue
 
+        if getattr(actor, "preset", "") == "mahoraga":
+            actor.base_y = 0.0
+            actor._jump_vy = 0.0
         _step_knockback_and_wall_slam(game, actor, dt)
+        if getattr(actor, "preset", "") == "mahoraga":
+            actor.base_y = 0.0
+            actor._jump_vy = 0.0
 
         target = _select_target(game, actor, all_actors)
         if target is None:
@@ -543,8 +720,40 @@ def step_all(game, dt: float) -> list[str]:
         dist = max(0.1, math.hypot(dx, dz))
         ux, uz = dx / dist, dz / dist
 
+        # Universal Tactical Timers (counter cooldown, recovery-open, punish buff)
+        tactical_combat.step_tactical_timers(actor, dt)
+
         # Telegraph -> Execute state machine
         tele = float(getattr(actor, "ai_telegraph", 0.0))
+
+        # Mandatory Tactical Counter-Reading: if opponent is winding up a peer-tier attack,
+        # read the threat and commit to a real counter (Evade / Parry / Guard-Counter) instead of blind spam!
+        if tele <= 0.0 and float(getattr(target, "ai_telegraph", 0.0)) > 0.0:
+            inc_skill = str(getattr(target, "ai_pending_skill", ""))
+            if inc_skill:
+                ctr = tactical_combat.plan_tactical_counter(actor, target, inc_skill, dist)
+                if ctr.action != "none":
+                    actor._active_counter = ctr
+                    actor._tactical_state = ctr.action
+                    actor._tactical_tag = ctr.label_zh
+                    actor._tactical_active_timer = 0.90
+                    actor._tactical_counter_cd = 2.60
+                    # Lateral flash-step perpendicular to incoming attack vector
+                    if ctr.dash_lateral > 0.0:
+                        side = 1.0 if ((hash(actor.identifier) + int(getattr(actor, "ai_cast_count", 0))) % 2 == 0) else -1.0
+                        _move_actor(game, actor, -uz * side * ctr.dash_lateral, ux * side * ctr.dash_lateral)
+                    actor.ai_cooldown = max(float(getattr(actor, "ai_cooldown", 0.0)), 0.35)
+                    events.append(f"{actor.identifier}:tactical_counter:{ctr.action}:{inc_skill}")
+                    tactical_combat.record_tactical_event(
+                        game,
+                        f"READ: {actor.preset} read {target.preset}'s [{inc_skill}] -> {ctr.action}",
+                        kind="read",
+                    )
+                    continue
+
+        # If this actor just got countered (Recovery-Open / 破绽), hold off new attacks briefly so defender can punish!
+        if tele <= 0.0 and float(getattr(actor, "_tactical_recovery_open", 0.0)) > 0.0:
+            continue
         if tele > 0.0:
             tele = max(0.0, tele - dt)
             actor.ai_telegraph = tele
@@ -591,7 +800,7 @@ def step_all(game, dt: float) -> list[str]:
             continue
 
         # 2) Tactical Self-Preservation Movement: Kiting (ranged) vs Gap-Close Dash (melee)!
-        speed = profile.move_speed * 1.45 * float(getattr(actor, "speed", 1.0))
+        speed = profile.move_speed * (2.15 if dist > 18.0 else 1.55) * float(getattr(actor, "speed", 1.0))
         actor._dash_cd = max(0.0, float(getattr(actor, "_dash_cd", 0.0)) - dt)
         has_ranged = bool(profile.ranged_skills)
 
@@ -602,7 +811,7 @@ def step_all(game, dt: float) -> list[str]:
             # Pure melee gap-closer dash: burst lunge across the arena to punish kiting!
             dash_step = min(dist - profile.preferred_range * 0.6, 10.5)
             _move_actor(game, actor, ux * dash_step, uz * dash_step)
-            actor._jump_vy = max(float(getattr(actor, "_jump_vy", 0.0)), 14.5)
+            if getattr(actor, "preset", "") != "mahoraga": actor._jump_vy = max(float(getattr(actor, "_jump_vy", 0.0)), 8.5)
             actor._dash_cd = profile.dash_cooldown
             events.append(f"{actor.identifier}:gap_close_dash:{target.identifier}")
         elif dist > profile.preferred_range + 1.5:

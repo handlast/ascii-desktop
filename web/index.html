@@ -57,8 +57,14 @@
   </aside>
 
   <nav class="utility-panel" aria-label="战场控制">
-    <button id="camera-btn" class="utility-button" type="button" title="C：切换电影运镜 / 自由环绕 / 玩家控制">
+    <button id="camera-btn" class="utility-button" type="button" title="C：切换电影运镜 / 固定视角 / 自由环绕 / 玩家控制">
       <kbd>C</kbd><span id="camera-mode-label">电影运镜</span><b>CUT</b>
+    </button>
+    <button id="fixed-cam-btn" class="utility-button" type="button" title="F：一键切换固定视角">
+      <kbd>F</kbd><span>固定视角</span><b>FIX</b>
+    </button>
+    <button id="vector-btn" class="utility-button active" type="button" title="V：切换 Python 向量模型+真破坏 / 简模对照">
+      <kbd>V</kbd><span id="vector-mode-label">向量引擎</span><b>VEC</b>
     </button>
     <button id="slowmo-btn" class="utility-button" type="button" title="T：0.25x 子弹时间">
       <kbd>T</kbd><span>子弹时间</span><b>0.25×</b>
@@ -77,7 +83,7 @@
     <pre id="rule-json">{ "status": "awaiting rule" }</pre>
   </section>
 
-  <div class="camera-hint"><span>拖拽</span> 360° 环绕 · <span>滚轮</span> 推拉镜头</div>
+  <div class="camera-hint"><span>左键拖拽</span> 360°环绕 · <span>右键拖拽</span> 平移 · <span>滚轮</span> 超大缩放 · <span>方向键/Q/E</span> 自由飞行</div>
   <div class="status-strip">
     <i id="socket-dot"></i>
     <span id="socket-status">连接领域规则引擎</span>
@@ -97,12 +103,12 @@
       <button type="submit"><span>注入术式</span><b>EXECUTE</b></button>
     </form>
     <div class="quick-rules">
-      <button type="button" data-prompt="召唤黑洞吞噬大楼">黑洞吞噬大楼</button>
-      <button type="button" data-prompt="开启 0.25x 领域对波">0.25× 领域对波</button>
-      <button type="button" data-prompt="五条悟开启 8 秒无敌，释放虚式茈">五条悟无敌＋茈</button>
-      <button type="button" data-prompt="给五条悟满血并放无限制茈">五条悟满血＋茈</button>
-      <button type="button" data-prompt="召唤魔虚罗">召唤魔虚罗</button>
-      <button type="button" data-prompt="把宿傩体型放大1.5倍">宿傩 1.5×体型</button>
+      <button type="button" data-prompt="双技能矢量对波抵消演示">⚡ 矢量对波抵消 (R02)</button>
+      <button type="button" data-prompt="重力反转，把所有大楼碎块聚成陨石砸向宿傩">☄️ 重力反转·大楼聚陨石</button>
+      <button type="button" data-prompt="召唤黑洞吞噬大楼">🌀 6秒黑洞吞噬摩天楼</button>
+      <button type="button" data-prompt="召唤龙卷风卷碎涉谷大楼">🌪️ 龙卷风卷碎大楼</button>
+      <button type="button" data-prompt="开启 0.25x 领域对波">🔥 领域对冲＋结界破碎</button>
+      <button type="button" data-prompt="执行 50K 向量 SIMD 压测">💥 50K向量SIMD压测</button>
     </div>
   </section>
 
@@ -113,7 +119,7 @@
   </div>
   <div class="speed-lines" id="speed-lines"></div>
   <div class="toast" id="toast"></div>
-  <div class="player-hint" id="player-hint"><b>PLAYER CONTROL</b><span>WASD 移动 · 1 苍 · 2 赫 · 3 茈 · 4 黑闪</span></div>
+  <div class="player-hint show" id="player-hint"><b>COMBAT</b><span>WASD 移动 · J/左键 平A连招 · Space 瞬步 · 1苍 2赫 3茈 4黑闪 5无量空处 · F 固定视角</span></div>
   <div class="drop-veil" id="drop-veil"><strong>DROP MODEL</strong><span>拖入 .glb / .vrm 替换主角模型</span></div>
   <div class="fatal" id="fatal" hidden></div>
 

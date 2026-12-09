@@ -258,3 +258,363 @@ option { background: #090c16; }
   .quick-rules button { flex: 0 0 auto; }
   .toast { bottom: 124px; }
 }
+
+
+/* === Anime Chanting Cut-In & Cinematic Letterbox === */
+.anime-letterbox {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 0;
+  background: linear-gradient(180deg, rgba(3, 5, 12, 0.96), rgba(3, 5, 12, 0.88));
+  z-index: 28;
+  pointer-events: none;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.anime-letterbox.top { top: 0; }
+.anime-letterbox.bottom { bottom: 0; }
+.anime-letterbox.active { height: 54px; }
+
+.anime-chant-overlay {
+  --chant-color: #5cf4ff;
+  --chant-accent: #ffffff;
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 32;
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+.anime-chant-overlay.active {
+  opacity: 1;
+}
+
+.chant-caster-badge {
+  position: absolute;
+  top: 76px;
+  left: 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 18px;
+  background: linear-gradient(90deg, rgba(5, 8, 20, 0.90), rgba(5, 8, 20, 0.25));
+  border-left: 4px solid var(--chant-color);
+  box-shadow: 0 0 28px color-mix(in srgb, var(--chant-color) 45%, transparent);
+}
+.chant-caster-badge .chant-jp {
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  color: var(--chant-accent);
+  opacity: 0.85;
+}
+.chant-caster-badge .chant-caster {
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: #ffffff;
+  text-shadow: 0 0 18px var(--chant-color);
+}
+
+.chant-beats-stack {
+  position: absolute;
+  top: 156px;
+  right: 36px;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 14px;
+}
+.chant-beat-chip {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  padding: 14px 10px;
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(5, 7, 18, 0.82);
+  border: 1.5px solid color-mix(in srgb, var(--chant-color) 45%, transparent);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.65);
+  transform: translateY(-10px) scale(0.95);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease;
+}
+.chant-beat-chip.latest {
+  color: #ffffff;
+  font-size: 34px;
+  border-color: var(--chant-color);
+  background: linear-gradient(180deg, rgba(8, 12, 28, 0.94), color-mix(in srgb, var(--chant-color) 28%, #050711));
+  box-shadow: 0 0 34px color-mix(in srgb, var(--chant-color) 70%, transparent);
+  transform: translateY(0) scale(1.06);
+  text-shadow: 0 0 18px var(--chant-color), 0 0 6px var(--chant-accent);
+}
+
+.chant-climax-banner {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%) scale(0.82);
+  opacity: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 46px;
+  background: linear-gradient(90deg, transparent, rgba(4, 6, 16, 0.92) 18%, rgba(4, 6, 16, 0.92) 82%, transparent);
+  border-top: 2px solid var(--chant-color);
+  border-bottom: 2px solid var(--chant-color);
+  transition: opacity 160ms ease, transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.anime-chant-overlay.released .chant-climax-banner {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.04);
+}
+.chant-climax-banner .climax-jp {
+  font-size: 13px;
+  letter-spacing: 0.34em;
+  color: var(--chant-accent);
+  margin-bottom: 4px;
+}
+.chant-climax-banner .climax-cn {
+  font-size: 46px;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  color: #ffffff;
+  text-shadow: 0 0 28px var(--chant-color), 0 0 10px var(--chant-accent);
+}
+
+
+/* === Dual Domain Clash Diagonal Split-Screen Manga Cut-In === */
+.domain-clash-banner {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 36;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  opacity: 0;
+  transform: scale(1.06);
+  transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.domain-clash-banner.active {
+  opacity: 1;
+  transform: scale(1);
+}
+.domain-clash-banner .dc-half {
+  width: 44%;
+  padding: 20px 30px;
+  margin-top: -62vh;
+  backdrop-filter: blur(6px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.domain-clash-banner .dc-void {
+  background: linear-gradient(90deg, rgba(6, 18, 48, 0.92), rgba(14, 58, 128, 0.58) 78%, transparent);
+  border-left: 5px solid #58f0ff;
+  text-align: left;
+  box-shadow: 0 0 28px rgba(72, 224, 255, 0.35);
+}
+.domain-clash-banner .dc-shrine {
+  background: linear-gradient(270deg, rgba(46, 4, 14, 0.92), rgba(130, 12, 34, 0.58) 78%, transparent);
+  border-right: 5px solid #ff2e55;
+  text-align: right;
+  box-shadow: 0 0 28px rgba(255, 36, 74, 0.35);
+}
+.domain-clash-banner .dc-tag {
+  font-size: 11px;
+  letter-spacing: 0.28em;
+  color: rgba(255, 255, 255, 0.72);
+  font-weight: 700;
+}
+.domain-clash-banner .dc-title {
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #ffffff;
+  text-shadow: 0 0 18px currentColor;
+}
+.domain-clash-banner .dc-void .dc-title {
+  color: #dffbff;
+  text-shadow: 0 0 18px rgba(76, 232, 255, 0.9);
+}
+.domain-clash-banner .dc-shrine .dc-title {
+  color: #ffe2e8;
+  text-shadow: 0 0 18px rgba(255, 42, 78, 0.92);
+}
+.domain-clash-banner .dc-sub {
+  font-size: 12px;
+  letter-spacing: 0.22em;
+  color: rgba(255, 255, 255, 0.85);
+}
+.domain-clash-banner .dc-crack {
+  position: fixed;
+  left: 50%;
+  top: 8%;
+  bottom: 8%;
+  width: 3px;
+  transform: translateX(-50%) rotate(9deg);
+  background: linear-gradient(180deg, transparent, #8ff7ff 28%, #ffffff 50%, #ff4a6e 72%, transparent);
+  box-shadow: 0 0 18px #ffffff, 0 0 36px #58e8ff;
+  opacity: 0.85;
+}
+
+/* === V19 CINEMA VIEWPORT OVERRIDES === */
+/* Free up 85%+ of the screen for the 3D anime duel! */
+.top-hud {
+  padding: 6px 14px !important;
+  gap: 10px !important;
+  transform: scale(0.86);
+  transform-origin: top center;
+}
+.fighter-name { font-size: 12px !important; margin-bottom: 3px !important; }
+.health-shell { height: 11px !important; }
+.fighter-meta { font-size: 10px !important; margin-top: 2px !important; }
+.versus strong { font-size: 20px !important; }
+
+.phase-panel {
+  top: 58px !important;
+  left: 12px !important;
+  padding: 5px 9px !important;
+  transform: scale(0.76);
+  transform-origin: top left;
+  opacity: 0.78;
+}
+.utility-panel {
+  top: 58px !important;
+  right: 12px !important;
+  gap: 4px !important;
+  transform: scale(0.78);
+  transform-origin: top right;
+  opacity: 0.80;
+}
+.utility-panel:hover { opacity: 1.0; }
+
+/* Hide redundant/cluttering overlays by default */
+.rule-log,
+.camera-hint,
+.player-hint {
+  display: none !important;
+}
+
+/* Collapse giant bottom command dock into a sleek toggleable drawer (Tab or button) */
+.prompt-dock {
+  display: none !important;
+  bottom: 48px !important;
+  left: 50% !important;
+  transform: translateX(-50%) scale(0.88) !important;
+  max-width: 720px !important;
+  z-index: 35 !important;
+}
+body.prompt-open .prompt-dock {
+  display: block !important;
+}
+
+/* Compact, non-blocking winner banner near upper third instead of giant black curtain */
+.winner-banner {
+  top: 16% !important;
+  padding: 10px 26px !important;
+  background: rgba(8, 12, 22, 0.62) !important;
+  backdrop-filter: blur(6px);
+  border-radius: 10px;
+}
+.winner-banner strong {
+  font-size: 32px !important;
+}
+
+/* Clean Cinema Mode ([H] key) hides side/bottom HUD completely */
+body.cinema-clean .phase-panel,
+body.cinema-clean .utility-panel,
+body.cinema-clean #vector-rule-hud,
+body.cinema-clean .status-strip,
+body.cinema-clean .message-pill {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.status-strip {
+  bottom: 10px !important;
+  right: 232px !important;
+  font-size: 11px !important;
+  opacity: 0.72;
+}
+
+#prompt-toggle-btn {
+  position: fixed;
+  right: 12px;
+  bottom: 10px;
+  z-index: 36;
+  background: rgba(12, 18, 32, 0.78);
+  color: #7eeeff;
+  border: 1px solid rgba(92, 232, 255, 0.35);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font: 600 11px/1.2 system-ui, sans-serif;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+#prompt-toggle-btn:hover {
+  background: rgba(24, 38, 64, 0.92);
+}
+
+/* === V21 FIRST-PERSON HAND-SIGN HUD === */
+#fps-crosshair {
+  display: none;
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 30;
+}
+#fps-crosshair span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 6px #5ce8ff;
+  transform: translate(-50%, -50%);
+}
+#fps-crosshair::before, #fps-crosshair::after {
+  content: "";
+  position: absolute;
+  background: rgba(92, 232, 255, 0.72);
+}
+#fps-crosshair::before { left: 8px; top: 0; width: 2px; height: 18px; opacity: 0.45; }
+#fps-crosshair::after  { top: 8px; left: 0; height: 2px; width: 18px; opacity: 0.45; }
+
+#fps-skillbar {
+  display: none;
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 30;
+  background: rgba(8, 12, 22, 0.72);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(92, 232, 255, 0.32);
+  border-radius: 999px;
+  padding: 5px 12px;
+  gap: 8px;
+  align-items: center;
+  color: #e6f4ff;
+  font: 600 11px/1.2 system-ui, sans-serif;
+  pointer-events: none;
+  white-space: nowrap;
+}
+#fps-skillbar .fps-who { color: #ffd870; margin-right: 4px; }
+#fps-skillbar .fps-slot { display: inline-flex; align-items: center; gap: 3px; opacity: 0.92; }
+#fps-skillbar kbd {
+  background: rgba(92, 232, 255, 0.18);
+  border: 1px solid rgba(92, 232, 255, 0.4);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font: 700 10px ui-monospace, monospace;
+  color: #7ef2ff;
+}
+body.fps-mode #fps-crosshair { display: block; }
+body.fps-mode #fps-skillbar  { display: flex; }

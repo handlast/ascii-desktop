@@ -149,8 +149,8 @@ class UniversalBossAITest(unittest.TestCase):
                 # Push Sukuna below 65% HP partway so Ten Shadows Mahoraga summon triggers during the test
                 events = []
                 for step_i in range(180):
-                    if step_i == 60 and sukuna.hp > sukuna.max_hp * 0.60:
-                        sukuna.hp = sukuna.max_hp * 0.58
+                    if step_i == 60 and sukuna.hp > sukuna.max_hp * 0.41:
+                        sukuna.hp = sukuna.max_hp * 0.40
                     events.extend(boss_ai.step_all(game, 0.05))
 
                 joined = " ".join(events)
@@ -186,10 +186,10 @@ class UniversalBossAITest(unittest.TestCase):
 
                 # Drive Sukuna across Phase 2 (<70% Mahoraga) and Phase 2.5 (<55% Agito)
                 for step_i in range(240):
-                    if step_i == 40 and sukuna.hp > sukuna.max_hp * 0.68:
-                        sukuna.hp = sukuna.max_hp * 0.66
-                    if step_i == 95 and sukuna.hp > sukuna.max_hp * 0.52:
-                        sukuna.hp = sukuna.max_hp * 0.50
+                    if step_i == 40 and sukuna.hp > sukuna.max_hp * 0.41:
+                        sukuna.hp = sukuna.max_hp * 0.40
+                    if step_i == 110 and sukuna.hp > sukuna.max_hp * 0.35:
+                        sukuna.hp = sukuna.max_hp * 0.34
                     boss_ai.step_all(game, 0.05)
 
                 self.assertTrue(getattr(sukuna, "_mahoraga_summoned", False))

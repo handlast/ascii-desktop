@@ -4,8 +4,18 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { createAnimeSkyDome, AnimeCinemaShader } from "/anime_shaders.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "/vendor/three-vrm/three-vrm.module.min.js";
+import { VectorArenaRenderer } from "/vector_renderer.js";
+import { AnimeFxDirector } from "/anime_fx_director.js";
+import { AnimeAudioSynth } from "/anime_audio.js";
+import { AnimeCombatRig } from "/anime_combat_rig.js";
+import { DomainClashVfx } from "/domain_clash_vfx.js";
+import { CinematicCameraRig } from "/cinematic_camera_rig.js";
+import { HackathonShowcase } from "/hackathon_showcase.js";
+import { FpsHandRig } from "/fps_hand_rig.js";
 
 const $ = (selector) => document.querySelector(selector);
 const ui = {
@@ -32,6 +42,9 @@ const ui = {
   slowmo: $("#slowmo-btn"),
   camera: $("#camera-btn"),
   cameraModeLabel: $("#camera-mode-label"),
+  vector: $("#vector-btn"),
+  vectorModeLabel: $("#vector-mode-label"),
+  fixedCam: $("#fixed-cam-btn"),
   reset: $("#reset-btn"),
   scene: $("#scene-select"),
   prompt: $("#prompt-form"),
@@ -69,27 +82,75 @@ const renderer = new THREE.WebGLRenderer({
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
-renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x03050c);
-scene.fog = new THREE.FogExp2(0x080b18, 0.0115);
+scene.fog = new THREE.FogExp2(0x080b18, 0.0045);
+const vectorRenderer = new VectorArenaRenderer(scene);
+const fxDirector = new AnimeFxDirector(scene);
+const domainClashVfx = new DomainClashVfx(scene);
+const animeAudio = new AnimeAudioSynth();
+const combatRigs = new Map();
+let vectorMode = true;
 
 const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 420);
 camera.position.set(0.5, 7.0, 15);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 3.4, -4);
+scene.add(camera);
+const cinematicRig = new CinematicCameraRig(camera, controls);
+const fpsHands = new FpsHandRig(camera);
+let fpsYaw = 0;
+let fpsPitch = -0.05;
+let fpsDashCooldownUntil = 0;
+
+// Crosshair & compact First-Person 6-skill hotbar (visible ONLY in First-Person Player mode)
+const fpsUi = (() => {
+  const cross = document.createElement("div");
+  cross.id = "fps-crosshair";
+  cross.innerHTML = "<span></span>";
+  document.body.appendChild(cross);
+
+  const bar = document.createElement("div");
+  bar.id = "fps-skillbar";
+  document.body.appendChild(bar);
+
+  const btn = document.createElement("button");
+  btn.id = "fps-toggle-btn";
+  btn.className = "utility-button";
+  btn.type = "button";
+  btn.title = "P：进入/退出第一视角结印操控";
+  btn.innerHTML = "<kbd>P</kbd><span>第一视角</span><b>FPS</b>";
+  const utilPanel = document.querySelector(".utility-panel");
+  if (utilPanel) utilPanel.prepend(btn);
+
+  return { cross, bar, btn };
+})();
+
+function renderFpsSkillbar(preset) {
+  const isSukuna = preset === "ryomen_sukuna";
+  const slots = isSukuna
+    ? [["1","解"],["2","捌"],["3","灶·开"],["4","黑闪"],["5","伏魔御厨子"],["6","世界斩"],["R","反转"],["G","换五条"]]
+    : [["1","苍"],["2","赫"],["3","虚式茈"],["4","黑闪"],["5","无量空处"],["6","无限制茈"],["R","反转"],["G","换宿傩"]];
+  fpsUi.bar.innerHTML = `<span class="fps-who">${isSukuna ? "两面宿傩" : "五条悟"} · 第一视角</span>` +
+    slots.map(([k, lbl]) => `<span class="fps-slot"><kbd>${k}</kbd>${lbl}</span>`).join("") +
+    `<span class="fps-slot"><kbd>LMB</kbd>平A</span><span class="fps-slot"><kbd>Space</kbd>瞬步</span>`;
+}
+renderFpsSkillbar("gojo_satoru");
 controls.enableDamping = true;
-controls.dampingFactor = 0.065;
-controls.enablePan = false;
-controls.minDistance = 7;
-controls.maxDistance = 82;
-controls.minPolarAngle = Math.PI * 0.12;
-controls.maxPolarAngle = Math.PI * 0.48;
-controls.rotateSpeed = 0.55;
-controls.zoomSpeed = 0.72;
+controls.dampingFactor = 0.08;
+controls.enablePan = true;
+controls.screenSpacePanning = true;
+controls.panSpeed = 1.15;
+controls.minDistance = 2.0;
+controls.maxDistance = 220;
+controls.minPolarAngle = 0.03;
+controls.maxPolarAngle = Math.PI * 0.85;
+controls.rotateSpeed = 0.85;
+controls.zoomSpeed = 1.15;
 
 const composer = new EffectComposer(
   renderer,
@@ -103,12 +164,19 @@ composer.setSize(window.innerWidth, window.innerHeight);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.78,
-  0.42,
-  0.74,
+  0.15,
+  0.16,
+  0.94,
 );
 composer.addPass(bloom);
+const cinemaPass = new ShaderPass(AnimeCinemaShader);
+composer.addPass(cinemaPass);
 composer.addPass(new OutputPass());
+
+const animeSky = createAnimeSkyDome();
+scene.add(animeSky.mesh);
+let impactFlashTimer = 0;
+let chromaTimer = 0;
 
 const gradient = makeToonGradient();
 const clock = new THREE.Clock();
@@ -882,18 +950,19 @@ function updateActor(model, actorState, rawDt) {
 }
 
 function spawnAfterimages(model, actorState) {
-  for (let index = 0; index < 3; index += 1) {
+  if (afterimages.length >= 2) return;
+  for (let index = 0; index < 1; index += 1) {
     const clone = model.visual.clone(true);
     clone.position.copy(model.root.position);
     clone.rotation.copy(model.root.rotation);
-    clone.position.x -= Math.sin(actorState.yaw) * (0.55 + index * 0.7);
-    clone.position.z -= Math.cos(actorState.yaw) * (0.55 + index * 0.7);
+    clone.position.x -= Math.sin(actorState.yaw) * 0.75;
+    clone.position.z -= Math.cos(actorState.yaw) * 0.75;
     clone.traverse((child) => {
       if (!child.isMesh) return;
       child.material = new THREE.MeshBasicMaterial({
         color: actorState.preset === "ryomen_sukuna" ? COLORS.red : COLORS.cyan,
         transparent: true,
-        opacity: 0.20 - index * 0.045,
+        opacity: 0.12,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
@@ -971,7 +1040,7 @@ function mulberry32(seed) {
 }
 
 function buildCity(description) {
-  for (const model of buildings.values()) scene.remove(model.root);
+  for (const model of buildings.values()) scene.remove(model);
   buildings.clear();
   for (const item of description) {
     const [width, height, depth] = item.size;
@@ -987,32 +1056,40 @@ function buildCity(description) {
     });
     const geometry = new THREE.BoxGeometry(width, height, depth);
     const mesh = outlinedMesh(geometry, material, { scale: 1.006 });
-    mesh.position.set(item.pos[0], height * 0.5, item.pos[2]);
+    mesh.position.set(0, height * 0.5, 0);
     const root = new THREE.Group();
+    root.position.set(item.pos[0], 0, item.pos[2]);
     root.add(mesh);
     const roof = outlinedMesh(
       new THREE.BoxGeometry(width * 0.23, 3.4, depth * 0.23),
       toon(0x172134),
     );
-    roof.position.set(0, height * 0.5 + 1.7, 0);
+    roof.position.set(0, height + 1.7, 0);
     root.add(roof);
     const antenna = new THREE.Mesh(
       new THREE.CylinderGeometry(0.05, 0.08, 10, 6),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(COLORS.red).multiplyScalar(1.7) }),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(COLORS.red).multiplyScalar(1.5) }),
     );
-    antenna.position.set(0, height * 0.5 + 8.2, 0);
+    antenna.position.set(0, height + 8.2, 0);
     root.add(antenna);
-    root.userData = { ...item, mesh, material, baseHeight: height };
+    root.userData = { ...item, mesh, roof, antenna, material, baseHeight: height };
     scene.add(root);
     buildings.set(item.id, root);
   }
 }
 
 function updateBuildings(description) {
+  if (vectorRenderer && vectorRenderer.envEnabled) {
+    // 100% real cel-shaded vector/voxel destructible skyscrapers!
+    vectorRenderer.buildVectorCity(description);
+    for (const root of buildings.values()) root.visible = false;
+    return;
+  }
   if (buildings.size === 0) buildCity(description);
   for (const item of description) {
     const root = buildings.get(item.id);
     if (!root) continue;
+    root.visible = true;
     const integrity = Math.max(0.08, item.integrity);
     const targetScale = 0.10 + integrity * 0.90;
     const mesh = root.userData.mesh;
@@ -1026,7 +1103,7 @@ function buildGround() {
   const groundMaterial = toon(0x111725);
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(330, 330, 1, 1), groundMaterial);
   ground.rotation.x = -Math.PI * 0.5;
-  ground.position.y = -0.04;
+  ground.position.y = -0.58;
   scene.add(ground);
 
   const roadMaterial = toon(0x090d16);
@@ -1131,44 +1208,35 @@ function makeProjectile(item) {
   const group = new THREE.Group();
   const color = new THREE.Color(item.color);
   const core = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(item.radius, 2),
+    new THREE.IcosahedronGeometry(item.radius * 0.85, 2),
     new THREE.MeshBasicMaterial({
-      color: color.clone().multiplyScalar(3.4),
+      color: color.clone().multiplyScalar(1.15),
       transparent: true,
-      opacity: 0.98,
+      opacity: 0.95,
     }),
   );
   const shell = new THREE.Mesh(
-    new THREE.SphereGeometry(item.radius * 1.55, 18, 12),
+    new THREE.SphereGeometry(item.radius * 1.25, 14, 10),
     new THREE.MeshBasicMaterial({
       color,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.16,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const halo = new THREE.Mesh(
-    new THREE.TorusGeometry(item.radius * 1.8, item.radius * 0.08, 5, 36),
-    new THREE.MeshBasicMaterial({
-      color: color.clone().multiplyScalar(2),
-      transparent: true,
-      opacity: 0.72,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
-  halo.rotation.x = Math.PI * 0.5;
-  const light = new THREE.PointLight(color, 36, 24, 2);
+  const halo = new THREE.Object3D();
+  const light = new THREE.Object3D();
   const trail = new THREE.Line(
     new THREE.BufferGeometry(),
     new THREE.LineBasicMaterial({
-      color: color.clone().multiplyScalar(1.8),
+      color,
       transparent: true,
-      opacity: 0.74,
+      opacity: 0.34,
       blending: THREE.AdditiveBlending,
     }),
   );
-  group.add(core, shell, halo, light);
+  group.add(core, shell);
   scene.add(trail);
   return { group, core, shell, halo, trail, light };
 }
@@ -1182,16 +1250,21 @@ function syncSlashArcs(items) {
   for (const item of items) {
     const key = slashSignature(item);
     if (slashEffects.has(key)) continue;
+    if (slashEffects.size >= 3) {
+      const oldestKey = slashEffects.keys().next().value;
+      const oldest = slashEffects.get(oldestKey);
+      if (oldest) scene.remove(oldest.group);
+      slashEffects.delete(oldestKey);
+    }
     const effect = makeSlashEffect(item);
     slashEffects.set(key, effect);
     scene.add(effect.group);
-    triggerSpeedLines(0.22);
     setTimeout(() => {
       const current = slashEffects.get(key);
       if (!current) return;
       scene.remove(current.group);
       slashEffects.delete(key);
-    }, Math.max(130, item.duration * 1000 + 80));
+    }, Math.min(190, Math.max(110, item.duration * 1000)));
   }
   for (const [key, effect] of slashEffects) {
     effect.group.children.forEach((child) => {
@@ -1208,79 +1281,97 @@ function makeSlashEffect(item) {
   const group = new THREE.Group();
   const start = new THREE.Vector3(...item.origin);
   const end = new THREE.Vector3(...item.target);
-  start.y += 3.1;
-  end.y += 3.1;
-  const direction = end.clone().sub(start);
-  const length = Math.max(0.5, direction.length());
-  const side = new THREE.Vector3(-direction.z, 0, direction.x).normalize().multiplyScalar(0.25);
-  const samples = 26;
-  const positions = [];
-  const indices = [];
-  for (let index = 0; index <= samples; index += 1) {
-    const t = index / samples;
-    const point = start.clone().lerp(end, t);
-    point.y += Math.sin(t * Math.PI) * Math.min(4.2, length * 0.15);
-    const width = Math.sin(t * Math.PI) * Math.min(0.72, length * 0.04);
-    const lower = point.clone().addScaledVector(side, -width);
-    const upper = point.clone().addScaledVector(side, width);
-    positions.push(lower.x, lower.y, lower.z, upper.x, upper.y, upper.z);
-    if (index < samples) {
-      const base = index * 2;
-      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  start.y += 2.6;
+  end.y += 2.6;
+  const color = new THREE.Color(item.color || "#ff2e55");
+  const isGojoLimitless = color.b > color.r * 1.15;
+
+  if (isGojoLimitless) {
+    // Clean single Limitless spatial distortion ring (no bloated 5-mesh neon cloud)
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.95, 0.032, 6, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0x52e8ff,
+        transparent: true,
+        opacity: 0.56,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    ring.position.copy(end);
+    ring.lookAt(start);
+    group.add(ring);
+    return { group, created: performance.now(), kind: "limitless" };
+  }
+
+  // Refined Sukuna Dismantle (long-range parallel triple arcs) vs Cleave (close-range spiderweb cross-grid)
+  const distSq = start.distanceToSquared(end);
+  const isDismantle = distSq > 64.0;
+  const bladeMat = new THREE.MeshBasicMaterial({
+    color: isDismantle ? 0xff3b5c : 0xff143c,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const blackEdgeMat = new THREE.MeshBasicMaterial({
+    color: 0x09030a,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  if (isDismantle) {
+    for (let i = -1; i <= 1; i += 1) {
+      const slash = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 0.07), bladeMat);
+      slash.position.copy(end);
+      slash.position.y += i * 0.45;
+      slash.rotation.set(0.06, 0.18, 0.34);
+      group.add(slash);
+    }
+  } else {
+    for (const [angZ, angY, len] of [[0.58, 0.12, 3.8], [-0.58, -0.12, 3.8], [0.02, 0.25, 3.2]]) {
+      const slash = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.065), bladeMat);
+      slash.position.copy(end);
+      slash.rotation.set(0.05, angY, angZ);
+      group.add(slash);
+      const slit = new THREE.Mesh(new THREE.PlaneGeometry(len * 0.85, 0.022), blackEdgeMat);
+      slit.position.copy(end);
+      slit.rotation.set(0.05, angY, angZ);
+      group.add(slit);
     }
   }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  const color = new THREE.Color(item.color);
-  const ribbon = new THREE.Mesh(
-    geometry,
-    new THREE.MeshBasicMaterial({
-      color: color.clone().multiplyScalar(2.8),
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  group.add(ribbon);
-  const starMaterial = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0xffffff).multiplyScalar(3),
-    transparent: true,
-    opacity: 0.92,
-    blending: THREE.AdditiveBlending,
-  });
-  for (const rotation of [0, Math.PI * 0.5, Math.PI * 0.22]) {
-    const ray = new THREE.Mesh(new THREE.PlaneGeometry(0.10, 4.2), starMaterial);
-    ray.position.copy(end);
-    ray.rotation.z = rotation;
-    group.add(ray);
-  }
-  return { group, created: performance.now() };
+  return { group, created: performance.now(), kind: "sukuna_slash" };
 }
 
 function syncShockRings(items) {
   for (const [key, ring] of shockRings) {
     ring.life -= 0.016;
     const ratio = Math.max(0, ring.life / ring.maxLife);
-    ring.mesh.scale.setScalar(1 + (1 - ratio) * 1.7);
-    ring.mesh.material.opacity = ratio * 0.62;
+    ring.mesh.scale.setScalar(1 + (1 - ratio) * 1.45);
+    ring.mesh.material.opacity = ratio * 0.28;
     if (ring.life <= 0) {
       scene.remove(ring.mesh);
       shockRings.delete(key);
     }
   }
   for (const item of items) {
+    if ((item.max_radius || 0) < 6.5) continue;
     const key = `${item.center.join(",")}|${item.max_radius}`;
     if (shockRings.has(key)) continue;
+    if (shockRings.size >= 2) {
+      const oldestKey = shockRings.keys().next().value;
+      const oldest = shockRings.get(oldestKey);
+      if (oldest) scene.remove(oldest.mesh);
+      shockRings.delete(oldestKey);
+    }
     const mesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.92, 1.0, 72),
+      new THREE.RingGeometry(0.95, 1.0, 48),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color(item.color).multiplyScalar(2),
+        color: new THREE.Color(item.color),
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.28,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
@@ -1288,9 +1379,9 @@ function syncShockRings(items) {
     );
     mesh.rotation.x = -Math.PI * 0.5;
     mesh.position.set(item.center[0], item.center[1] + 0.08, item.center[2]);
-    mesh.scale.setScalar(item.max_radius * 0.25);
+    mesh.scale.setScalar(item.max_radius * 0.24);
     scene.add(mesh);
-    shockRings.set(key, { mesh, life: item.duration, maxLife: item.duration, maxRadius: item.max_radius });
+    shockRings.set(key, { mesh, life: Math.min(0.45, item.duration), maxLife: Math.min(0.45, item.duration), maxRadius: item.max_radius });
   }
 }
 
@@ -1436,53 +1527,45 @@ function makeDomain(item) {
 }
 
 function syncDomains(items) {
-  const wanted = new Set(items.map((item) => `${item.owner}:${item.id}`));
-  for (const [key, object] of domains) {
-    if (!wanted.has(key)) {
-      scene.remove(object);
-      domains.delete(key);
+  const freshDomain = domainClashVfx.sync(items);
+  if (freshDomain) {
+    if (cameraMode === "cinematic") {
+      cinematicDomainUntil = performance.now() + 3400;
     }
-  }
-  let freshDomain = false;
-  for (const item of items) {
-    const key = `${item.owner}:${item.id}`;
-    if (!domains.has(key)) {
-      const object = makeDomain(item);
-      domains.set(key, object);
-      scene.add(object);
-      freshDomain = true;
-    }
-    const domain = domains.get(key);
-    domain.userData.clashPercent = item.clash_percent;
-    for (let index = 0; index < domain.userData.rings.length; index += 1) {
-      const ring = domain.userData.rings[index];
-      ring.rotation.z += 0.0025 * (index % 2 ? -1 : 1);
-      ring.rotation.x += 0.0013 * (index % 3 - 1);
-    }
-  }
-  if (freshDomain && cameraMode === "cinematic") {
-    cinematicDomainUntil = performance.now() + 2800;
     triggerImpact("domain");
+    if (items.length >= 2) {
+      triggerSpeedLines(0.55);
+    }
   }
 }
 
+let lastImpactOverlayAt = 0;
+let lastSpeedLinesAt = 0;
+
 function triggerImpact(kind) {
+  const now = performance.now();
   lastImpactKind = kind;
   const blackFlash = kind === "black_flash";
-  hitstopUntil = performance.now() + (blackFlash ? 120 : 85);
-  cameraShake = Math.max(cameraShake, blackFlash ? 0.45 : 0.20);
-  cinematicImpactUntil = performance.now() + 260;
-  ui.impact.className = `impact-frame ${blackFlash ? "black-flash" : kind}`;
-  ui.impact.querySelector(".impact-word").textContent = blackFlash
-    ? "BLACK FLASH"
-    : kind === "domain"
-      ? "DOMAIN"
-      : "WORLD CUT";
-  void ui.impact.offsetWidth;
-  ui.impact.classList.add("fire");
+  hitstopUntil = now + (blackFlash ? 110 : 70);
+  cameraShake = Math.max(cameraShake, blackFlash ? 0.36 : 0.16);
+  cinematicImpactUntil = now + 220;
+  if (now - lastImpactOverlayAt >= 3500) {
+    lastImpactOverlayAt = now;
+    ui.impact.className = `impact-frame ${blackFlash ? "black-flash" : kind}`;
+    ui.impact.querySelector(".impact-word").textContent = blackFlash
+      ? "BLACK FLASH"
+      : kind === "domain"
+        ? "DOMAIN"
+        : "WORLD CUT";
+    void ui.impact.offsetWidth;
+    ui.impact.classList.add("fire");
+  }
+  // V21: Single-pass MAPPA B&W Impact Frame (75-85ms) + Radial RGB Split + Zoom Blur
+  impactFlashTimer = blackFlash ? 0.088 : (kind === "world" ? 0.082 : 0.055);
+  chromaTimer = blackFlash ? 0.34 : (kind === "world" ? 0.30 : 0.22);
   if (blackFlash) {
     spawnBlackFlashLightning();
-    triggerSpeedLines(0.28);
+    triggerSpeedLines(0.24);
   }
 }
 
@@ -1494,36 +1577,49 @@ function spawnBlackFlashLightning() {
   start.y += 3.2;
   end.y += 3.2;
   const points = [];
-  for (let index = 0; index <= 13; index += 1) {
-    const t = index / 13;
+  for (let index = 0; index <= 11; index += 1) {
+    const t = index / 11;
     const point = start.clone().lerp(end, t);
-    if (index > 0 && index < 13) {
-      point.x += (Math.random() - 0.5) * 2.4;
-      point.y += (Math.random() - 0.5) * 2.0;
-      point.z += (Math.random() - 0.5) * 1.7;
+    if (index > 0 && index < 11) {
+      point.x += (Math.random() - 0.5) * 1.9;
+      point.y += (Math.random() - 0.5) * 1.6;
+      point.z += (Math.random() - 0.5) * 1.4;
     }
     points.push(point);
   }
-  for (const [color, width, opacity] of [[COLORS.red, 0.10, 0.9], [COLORS.white, 0.035, 1.0]]) {
-    const curve = new THREE.CatmullRomCurve3(points);
-    const mesh = new THREE.Mesh(
-      new THREE.TubeGeometry(curve, 40, width, 5, false),
-      new THREE.MeshBasicMaterial({
-        color: new THREE.Color(color).multiplyScalar(3.2),
-        transparent: true,
-        opacity,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    scene.add(mesh);
-    lightning.push({ mesh, life: 0.18 });
-  }
-  triggerSpeedLines(0.3);
+  // Authentic JJK Black Flash: jagged pitch-black void core wrapped in razor-thin crimson electricity!
+  const curve = new THREE.CatmullRomCurve3(points);
+  const blackCore = new THREE.Mesh(
+    new THREE.TubeGeometry(curve, 28, 0.095, 5, false),
+    new THREE.MeshBasicMaterial({
+      color: 0x050208,
+      transparent: true,
+      opacity: 0.98,
+      depthWrite: false,
+    }),
+  );
+  scene.add(blackCore);
+  lightning.push({ mesh: blackCore, life: 0.22 });
+
+  const redOutline = new THREE.Mesh(
+    new THREE.TubeGeometry(curve, 28, 0.145, 5, false),
+    new THREE.MeshBasicMaterial({
+      color: 0xff1638,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  scene.add(redOutline);
+  lightning.push({ mesh: redOutline, life: 0.22 });
 }
 
-function triggerSpeedLines(strength = 0.5) {
-  ui.speedLines.style.setProperty("--strength", strength);
+function triggerSpeedLines(strength = 0.24) {
+  const now = performance.now();
+  if (now - lastSpeedLinesAt < 4000) return;
+  lastSpeedLinesAt = now;
+  ui.speedLines.style.setProperty("--strength", Math.min(0.24, strength));
   ui.speedLines.classList.remove("fire");
   void ui.speedLines.offsetWidth;
   ui.speedLines.classList.add("fire");
@@ -1575,6 +1671,7 @@ function updateFloatingTexts(items) {
 
 const cameraModes = [
   ["cinematic", "电影运镜"],
+  ["fixed", "固定视角"],
   ["orbit", "自由环绕"],
   ["player", "玩家控制"],
 ];
@@ -1588,8 +1685,77 @@ function setCameraMode(mode) {
   cameraMode = next[0];
   ui.cameraModeLabel.textContent = next[1];
   controls.enabled = cameraMode !== "player";
-  ui.playerHint.classList.toggle("show", cameraMode === "player");
+  const isFps = cameraMode === "player";
+  document.body.classList.toggle("fps-mode", isFps);
+  fpsHands.setVisible(isFps);
+  if (fpsUi.btn) fpsUi.btn.classList.toggle("active", isFps);
+  if (isFps) {
+    const controlled = state?.actors?.find((a) => a.id === playerActorId)
+      ?? state?.actors?.find((a) => a.preset === "gojo_satoru")
+      ?? state?.actors?.[0];
+    if (controlled) {
+      playerActorId = controlled.id;
+      fpsHands.setPreset(controlled.preset);
+      renderFpsSkillbar(controlled.preset);
+      const opp = state?.actors?.find((a) => a.id !== controlled.id);
+      if (opp) {
+        fpsYaw = Math.atan2(controlled.pos[0] - opp.pos[0], controlled.pos[2] - opp.pos[2]);
+      }
+      fpsPitch = -0.04;
+    }
+    send({ type: "player_control", actor_id: playerActorId, active: true });
+    showToast("🎮 已进入第三人称人偶操控！WASD移动 · 鼠标左键/J连击 · Space冲刺 · 1-5术式 · R反转术式 · G换人 · P退出");
+  } else {
+    if (document.pointerLockElement === renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+  }
+  if (ui.fixedCam) ui.fixedCam.classList.toggle("active", cameraMode === "fixed");
   ui.camera.classList.toggle("active", cameraMode !== "cinematic");
+  // Free camera fly with Arrow keys + Q/E in orbit or fixed mode
+  if (cameraMode === "orbit" || cameraMode === "fixed") {
+    const flySpeed = 28.0 * dt;
+    const forward = new THREE.Vector3();
+    camera.getWorldDirection(forward);
+    forward.y = 0;
+    if (forward.lengthSq() > 1e-4) forward.normalize();
+    const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+    const delta = new THREE.Vector3();
+    if (pressedKeys.has("arrowup")) delta.addScaledVector(forward, flySpeed);
+    if (pressedKeys.has("arrowdown")) delta.addScaledVector(forward, -flySpeed);
+    if (pressedKeys.has("arrowright")) delta.addScaledVector(right, flySpeed);
+    if (pressedKeys.has("arrowleft")) delta.addScaledVector(right, -flySpeed);
+    if (pressedKeys.has("e")) delta.y += flySpeed * 0.8;
+    if (pressedKeys.has("q")) delta.y -= flySpeed * 0.8;
+    if (delta.lengthSq() > 0) {
+      camera.position.add(delta);
+      controls.target.add(delta);
+    }
+    camera.position.y = Math.max(0.45, camera.position.y);
+    controls.update();
+    return;
+  }
+  const activeChant = state?.director?.chant;
+  if (cameraMode === "cinematic" && activeChant && !activeChant.released) {
+    const casterPos = new THREE.Vector3(...activeChant.origin);
+    const targetPos = new THREE.Vector3(...activeChant.target);
+    const lookDir = targetPos.clone().sub(casterPos);
+    lookDir.y = 0;
+    if (lookDir.lengthSq() < 0.01) lookDir.set(0, 0, -1);
+    lookDir.normalize();
+    const side = new THREE.Vector3(-lookDir.z, 0, lookDir.x);
+    const orbitAngle = (activeChant.progress ?? 0) * 0.85;
+    const heroCam = casterPos.clone()
+      .addScaledVector(lookDir, 15.5 * Math.cos(orbitAngle))
+      .addScaledVector(side, 11.5 * Math.sin(orbitAngle + 0.55))
+      .add(new THREE.Vector3(0, -1.8, 0));
+    heroCam.y = Math.max(4.5, heroCam.y);
+    camera.position.lerp(heroCam, 1 - Math.exp(-6.5 * dt));
+    controls.target.lerp(casterPos, 1 - Math.exp(-8.5 * dt));
+    camera.lookAt(controls.target);
+    controls.update();
+    return;
+  }
   if (cameraMode === "player") {
     const gojo = state?.actors?.find((actor) => actor.preset === "gojo_satoru");
     playerActorId = gojo?.id ?? playerActorId;
@@ -1605,17 +1771,23 @@ function cycleCameraMode() {
 }
 
 function sendPlayerMovement() {
-  if (cameraMode !== "player" || !playerActorId) return;
+  if (cameraMode !== "player") return;
+  if (!playerActorId || !(["w", "a", "s", "d"].some((k) => pressedKeys.has(k)))) return;
   const now = performance.now();
   if (now - lastPlayerCommand < 45) return;
   lastPlayerCommand = now;
   const forward = (pressedKeys.has("w") ? 1 : 0) - (pressedKeys.has("s") ? 1 : 0);
   const strafe = (pressedKeys.has("d") ? 1 : 0) - (pressedKeys.has("a") ? 1 : 0);
+  const nowMs = performance.now();
+  const dash = pressedKeys.has(" ") && nowMs > fpsDashCooldownUntil;
+  if (dash) fpsDashCooldownUntil = nowMs + 520;
   send({
     type: "player_control",
     actor_id: playerActorId,
     forward,
     strafe,
+    yaw: fpsYaw,
+    dash,
     active: true,
   });
 }
@@ -1630,53 +1802,64 @@ function updateCamera(dt) {
       ?? state.actors.find((item) => item.preset === "gojo_satoru")
       ?? state.actors[0];
     playerActorId = actor.id;
-    const focus = new THREE.Vector3(actor.pos[0], actor.pos[1] + 3.0, actor.pos[2]);
-    const behind = new THREE.Vector3(
-      -Math.sin(actor.yaw),
-      0,
-      -Math.cos(actor.yaw),
-    );
-    const desired = focus.clone()
-      .addScaledVector(behind, 9.5)
-      .add(new THREE.Vector3(0, 4.2, 0));
-    camera.position.lerp(desired, 1 - Math.exp(-8 * dt));
-    controls.target.lerp(focus, 1 - Math.exp(-10 * dt));
-    camera.lookAt(focus);
+    if (fpsHands?.group) fpsHands.group.visible = false;
+    const lookDir = new THREE.Vector3(
+      -Math.sin(fpsYaw) * Math.cos(fpsPitch),
+      Math.sin(fpsPitch),
+      -Math.cos(fpsYaw) * Math.cos(fpsPitch),
+    ).normalize();
+    const rightVec = new THREE.Vector3().crossVectors(lookDir, new THREE.Vector3(0, 1, 0)).normalize();
+    const baseY = Math.max(0, actor.pos[1] - 3.4);
+    // 3rd-Person Over-the-Shoulder Action Puppet Camera (see your fighter punch & launch!)
+    const targetCamPos = new THREE.Vector3(actor.pos[0], baseY + 5.2, actor.pos[2])
+      .addScaledVector(lookDir, -11.5)
+      .addScaledVector(rightVec, 1.85);
+    targetCamPos.y = Math.max(2.2, targetCamPos.y);
+    camera.position.lerp(targetCamPos, 1 - Math.exp(-14 * dt));
+    const aimPoint = new THREE.Vector3(actor.pos[0], baseY + 3.0, actor.pos[2])
+      .addScaledVector(lookDir, 18.0);
+    camera.lookAt(aimPoint);
   } else {
-    const midpoint = new THREE.Vector3();
-    for (const actor of state.actors.slice(0, 2)) midpoint.add(new THREE.Vector3(...actor.pos));
-    midpoint.multiplyScalar(1 / Math.min(2, state.actors.length));
-    midpoint.y += 3.2;
     const now = performance.now();
     const domainWide = cameraMode === "cinematic" && now < cinematicDomainUntil;
     const impactClose = cameraMode === "cinematic" && now < cinematicImpactUntil;
-    if (domainWide) midpoint.y += 3.2;
-    controls.target.lerp(midpoint, 1 - Math.exp(-(cameraMode === "cinematic" ? 5.2 : 1.7) * dt));
-    if (cameraMode === "cinematic" || now > manualCameraUntil) {
-      const separation = state.actors.length >= 2
-        ? new THREE.Vector3(...state.actors[1].pos).distanceTo(new THREE.Vector3(...state.actors[0].pos))
-        : 0;
-      let desiredDistance = Math.min(44, Math.max(17.5, separation * 1.03 + 5.5));
-      if (domainWide) desiredDistance += 9.0;
-      if (impactClose) desiredDistance = Math.max(10.0, desiredDistance * 0.58);
-      const offset = camera.position.clone().sub(controls.target);
-      desiredDistance = THREE.MathUtils.clamp(desiredDistance, 9.5, 56);
-      if (offset.length() > 1e-4) {
-        const smoothedDistance = THREE.MathUtils.lerp(
-          offset.length(),
-          desiredDistance,
-          1 - Math.exp(-(impactClose ? 18 : 3.5) * dt),
-        );
-        camera.position.copy(controls.target).add(offset.normalize().multiplyScalar(smoothedDistance));
-      }
+    if (cameraShake > 0.05) {
+      cinematicRig.addTrauma(Math.min(0.45, cameraShake * 0.32));
+      cameraShake = 0;
     }
-    controls.update();
-  }
-  cameraShake *= Math.exp(-10 * dt);
-  if (cameraShake > 0.002) {
-    camera.position.x += (Math.random() - 0.5) * cameraShake;
-    camera.position.y += (Math.random() - 0.5) * cameraShake;
-    camera.position.z += (Math.random() - 0.5) * cameraShake;
+    // Full WASD + QE + Shift Free-Camera Flight Control whenever not in Player Control mode!
+    const moveFwd = (pressedKeys.has("w") || pressedKeys.has("arrowup") ? 1 : 0)
+      - (pressedKeys.has("s") || pressedKeys.has("arrowdown") ? 1 : 0);
+    const moveRight = (pressedKeys.has("d") || pressedKeys.has("arrowright") ? 1 : 0)
+      - (pressedKeys.has("a") || pressedKeys.has("arrowleft") ? 1 : 0);
+    const moveUp = (pressedKeys.has("e") ? 1 : 0) - (pressedKeys.has("q") ? 1 : 0);
+    if (moveFwd !== 0 || moveRight !== 0 || moveUp !== 0) {
+      if (cameraMode === "cinematic") setCameraMode("orbit");
+      manualCameraUntil = performance.now() + 8000;
+      const flySpeed = (pressedKeys.has("shift") ? 95.0 : 44.0) * dt;
+      const forward = new THREE.Vector3();
+      camera.getWorldDirection(forward);
+      forward.y = 0;
+      if (forward.lengthSq() > 1e-5) forward.normalize();
+      const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+      const delta = new THREE.Vector3()
+        .addScaledVector(forward, moveFwd * flySpeed)
+        .addScaledVector(right, moveRight * flySpeed)
+        .add(new THREE.Vector3(0, moveUp * flySpeed * 0.85, 0));
+      camera.position.add(delta);
+      controls.target.add(delta);
+      controls.update();
+      return;
+    }
+    const handled = cinematicRig.update(dt, state, {
+      cameraMode,
+      now,
+      domainWide,
+      impactClose,
+    });
+    if (!handled) {
+      controls.update();
+    }
   }
 }
 
@@ -1743,18 +1926,64 @@ function updateFighterUi(actor, bar, delay, text, tags, reverse = false) {
   tags.textContent = actor.tags.join(" · ") || (reverse ? "CURSED KING" : "INFINITY");
 }
 
+function syncRenderModeVisibility() {
+  const vectorCityActive = vectorMode && vectorRenderer.hasReceivedFrame;
+  const useVrmForActors = Boolean(externalModel);
+  // Real 24,711-voxel destructible city ALWAYS active in vectorMode;
+  // 18-joint articulated AnimeCombatRig drives martial-arts 平A, dashes & skill casting poses!
+  vectorRenderer.setMode({
+    envEnabled: vectorCityActive,
+    actorsEnabled: false,
+  });
+  for (const root of buildings.values()) {
+    root.visible = !vectorCityActive;
+  }
+  if (projectiles.rigidBlocks) {
+    for (const mesh of projectiles.rigidBlocks.values()) {
+      mesh.visible = true;
+    }
+  }
+  for (const [preset, rig] of combatRigs) {
+    rig.root.visible = !useVrmForActors;
+  }
+  for (const [preset, model] of actors) {
+    model.root.visible = useVrmForActors;
+  }
+}
+
+function toggleVectorMode() {
+  vectorMode = !vectorMode;
+  if (ui.vector) ui.vector.classList.toggle("active", vectorMode);
+  if (ui.vectorModeLabel) {
+    ui.vectorModeLabel.textContent = vectorMode ? "向量引擎" : "简模对照";
+  }
+  syncRenderModeVisibility();
+  if (payload.director) {
+    fxDirector.sync(payload.director);
+    animeAudio.consumeCues(payload.director.audio_cues);
+  }
+  showToast(vectorMode ? "向量引擎：日漫赛璐珞体素 + 真实建筑破坏" : "已切换至程序化简模对照");
+}
+
 function connectWebSocket() {
   clearTimeout(reconnectTimer);
   if (socket && socket.readyState < 2) socket.close();
   ui.socketDot.classList.remove("online");
   ui.socketStatus.textContent = "连接领域规则引擎";
   const protocol = location.protocol === "https:" ? "wss" : "ws";
-  socket = new WebSocket(`${protocol}://${location.host}/ws`);
+  socket = new WebSocket(`${protocol}://${location.host}/ws?vector=1`);
+  socket.binaryType = "arraybuffer";
   socket.addEventListener("open", () => {
     ui.socketDot.classList.add("online");
     ui.socketStatus.textContent = "规则引擎在线 · 60Hz";
   });
   socket.addEventListener("message", (event) => {
+    if (event.data instanceof ArrayBuffer) {
+      if (vectorRenderer.applyBinaryFrame(event.data)) {
+        syncRenderModeVisibility();
+      }
+      return;
+    }
     let payload;
     try {
       payload = JSON.parse(event.data);
@@ -1801,6 +2030,205 @@ function send(command) {
   return true;
 }
 
+
+// --- Live 100-Rule Vector Engine Telemetry HUD (bottom-left, clean & non-intrusive) ---
+const vectorRuleHud = (() => {
+  const box = document.createElement("div");
+  box.id = "vector-rule-hud";
+  box.style.cssText = [
+    "position:fixed", "left:12px", "bottom:10px", "width:286px",
+    "background:rgba(10,14,24,0.58)", "backdrop-filter:blur(5px)",
+    "border:1px solid rgba(92,232,255,0.24)", "border-radius:8px",
+    "padding:6px 9px", "color:#e2f1ff", "font:11px/1.38 ui-monospace,Consolas,monospace",
+    "pointer-events:none", "z-index:25", "opacity:0.84",
+  ].join(";");
+  // V21: Clean Player Puppet Control toggle (zero command-console clutter on screen!)
+  const puppetBtn = document.createElement("button");
+  puppetBtn.id = "prompt-toggle-btn";
+  puppetBtn.type = "button";
+  puppetBtn.textContent = "🎮 操控人偶 [P]";
+  puppetBtn.addEventListener("click", () => {
+    setCameraMode(cameraMode === "player" ? "cinematic" : "player");
+    puppetBtn.textContent = cameraMode === "player" ? "🎬 退出操控 [P]" : "🎮 操控人偶 [P]";
+  });
+  document.body.appendChild(puppetBtn);
+  window.addEventListener("keydown", (ev) => {
+    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
+    if (ev.key === "p" || ev.key === "P") {
+      setTimeout(() => {
+        puppetBtn.textContent = cameraMode === "player" ? "🎬 退出操控 [P]" : "🎮 操控人偶 [P]";
+      }, 0);
+    } else if (ev.key === "h" || ev.key === "H") {
+      document.body.classList.toggle("cinema-clean");
+    } else if (ev.key === "x" || ev.key === "X") {
+      window.__vectorXRay = !window.__vectorXRay;
+      if (scene.fog) scene.fog.density = window.__vectorXRay ? 0.0005 : 0.0032;
+      scene.background = new THREE.Color(window.__vectorXRay ? 0x02050d : 0x091122);
+      showToast(window.__vectorXRay ? "⚡ 向量力场透视模式已开启 (X)" : "已切回日漫三渲二渲染 (X)");
+    }
+  });
+  box.innerHTML = `<div class="vr-head" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-weight:700;color:#66e8ff;letter-spacing:0.3px;">
+    <span>⚡ 向量规则引擎 (100 Rules)</span>
+    <span class="vr-count" style="color:#ffd870;font-size:11px;">激活 0/100</span>
+  </div>
+  <div class="vr-list" style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:#cfe4f7;">
+    <div style="opacity:0.65;">等待矢量交锋触发...</div>
+  </div>`;
+  document.body.appendChild(box);
+  let lastSig = "";
+  return {
+    update(vr) {
+      if (!vr) return;
+      const recent = Array.isArray(vr.recent) ? vr.recent.slice(-3).reverse() : [];
+      const sig = `${vr.active_rules || 0}|${vr.total_triggers || 0}|${recent.map((r) => `${r.t}:${r.rule}`).join(",")}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      const headCount = box.querySelector(".vr-count");
+      if (headCount) {
+        const simdTxt = vr.last_simd_ms > 0 ? ` · SIMD ${vr.last_simd_ms.toFixed(2)}ms` : ''; headCount.textContent = `激活 ${vr.active_rules || 0}/${vr.total_rules || 100} · ${vr.total_triggers || 0}次${simdTxt}`;
+      }
+      const list = box.querySelector(".vr-list");
+      if (list && recent.length > 0) {
+        list.innerHTML = recent.map((ev) => {
+          const badgeCol = ev.outcome === "cancelled" || ev.outcome === "fusion"
+            ? "#d88aff"
+            : ev.outcome === "collapse"
+              ? "#ffb84d"
+              : ev.outcome === "domain"
+                ? "#ff5c8a"
+                : "#5ce8ff";
+          return `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            <span style="color:${badgeCol};font-weight:700;">[${ev.rule}]</span> ${ev.text}
+          </div>`;
+        }).join("");
+      }
+    },
+  };
+})();
+
+
+// --- PvE Mode Switcher + Wave Banner + Interactive 1-5 Skill Bar ---
+const pveUi = (() => {
+  const nav = document.querySelector(".utility-panel");
+  const modeBtn = document.createElement("button");
+  modeBtn.id = "pve-mode-btn";
+  modeBtn.className = "utility-button";
+  modeBtn.type = "button";
+  modeBtn.title = "一键切换 BvB 巅峰观战 / PvE 玩家闯关";
+  modeBtn.innerHTML = `<kbd>P</kbd><span id="pve-mode-label">PvE 闯关</span><b>MODE</b>`;
+
+  const heroSelect = document.createElement("select");
+  heroSelect.id = "pve-hero-select";
+  heroSelect.setAttribute("aria-label", "PvE 角色选择");
+  heroSelect.innerHTML = `<option value="gojo_satoru">操控：五条悟</option><option value="ryomen_sukuna">操控：两面宿傩</option>`;
+  if (nav) {
+    nav.prepend(heroSelect);
+    nav.prepend(modeBtn);
+  }
+
+  // Compact bottom-center PvE Skill Bar (shown ONLY in PvE mode)
+  const bar = document.createElement("div");
+  bar.id = "pve-skill-bar";
+  bar.style.cssText = [
+    "position:fixed", "left:50%", "bottom:12px", "transform:translateX(-50%)",
+    "display:none", "align-items:center", "gap:6px", "z-index:30",
+    "background:rgba(10,14,24,0.74)", "backdrop-filter:blur(6px)",
+    "border:1px solid rgba(92,232,255,0.32)", "border-radius:10px",
+    "padding:6px 10px", "font:600 12px/1.2 system-ui,sans-serif", "color:#e8f6ff",
+  ].join(";");
+  document.body.appendChild(bar);
+
+  // Compact PvE Wave Pill (top-center below VS, shown ONLY in PvE mode)
+  const wavePill = document.createElement("div");
+  wavePill.id = "pve-wave-pill";
+  wavePill.style.cssText = [
+    "position:fixed", "left:50%", "top:62px", "transform:translateX(-50%)",
+    "display:none", "z-index:26", "pointer-events:none",
+    "background:rgba(14,18,32,0.76)", "border:1px solid rgba(255,210,102,0.42)",
+    "border-radius:999px", "padding:4px 14px", "color:#ffe28a",
+    "font:700 12px/1.3 system-ui,sans-serif", "letter-spacing:0.4px",
+  ].join(";");
+  document.body.appendChild(wavePill);
+
+  let isPveActive = false;
+  let lastHero = "";
+
+  const startOrTogglePve = (forcePve = null) => {
+    const targetPve = forcePve !== null ? forcePve : !isPveActive;
+    const hero = heroSelect.value || "gojo_satoru";
+    send({ type: "set_game_mode", mode: targetPve ? "pve" : "bvb", hero });
+    if (targetPve) {
+      setCameraMode("player");
+      showToast(`进入 PvE 闯关模式（${hero === "gojo_satoru" ? "五条悟" : "两面宿傩"}）· WASD移动 J/左键连招 1-5技能`);
+    } else {
+      setCameraMode("cinematic");
+      showToast("已切回 BvB 巅峰观战模式（WASD 可自由飞行镜头）");
+    }
+  };
+
+  modeBtn.addEventListener("click", () => startOrTogglePve());
+  heroSelect.addEventListener("change", () => {
+    if (isPveActive) startOrTogglePve(true);
+  });
+  window.addEventListener("keydown", (ev) => {
+    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
+    if (ev.key === "p" || ev.key === "P") {
+      ev.preventDefault();
+      startOrTogglePve();
+    }
+  });
+
+  return {
+    update(pve) {
+      const active = Boolean(pve?.active);
+      if (active !== isPveActive) {
+        isPveActive = active;
+        modeBtn.classList.toggle("active", active);
+        const lbl = modeBtn.querySelector("#pve-mode-label");
+        if (lbl) lbl.textContent = active ? "切回 BvB" : "PvE 闯关";
+        bar.style.display = active ? "flex" : "none";
+        wavePill.style.display = active ? "block" : "none";
+        if (active && pve.player_actor_id) {
+          playerActorId = pve.player_actor_id;
+          if (cameraMode !== "player") setCameraMode("player");
+        }
+      }
+      if (!active) return;
+      if (pve.player_actor_id) playerActorId = pve.player_actor_id;
+      wavePill.textContent = `${pve.wave_title || `WAVE ${pve.wave}/${pve.total_waves}`} · 剩余 ${pve.enemies_left} · 击杀 ${pve.kills} · 积分 ${pve.score}`;
+      if (pve.hero !== lastHero && Array.isArray(pve.skills)) {
+        lastHero = pve.hero;
+        heroSelect.value = pve.hero;
+        bar.innerHTML = `<span style="color:#7eeeff;font-size:11px;margin-right:4px;">WASD移动 · J连招 · Space瞬步</span>` +
+          pve.skills.map((sk) =>
+            `<button type="button" data-pve-key="${sk.key}" style="background:rgba(32,48,80,0.85);color:#fff;border:1px solid rgba(92,232,255,0.4);border-radius:6px;padding:4px 9px;cursor:pointer;font:600 11px/1.2 system-ui;">[${sk.key}] ${sk.label}</button>`
+          ).join("");
+        bar.querySelectorAll("[data-pve-key]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            send({ type: "player_control", actor_id: playerActorId, skill_key: btn.dataset.pveKey, active: true });
+          });
+        });
+      }
+    },
+  };
+})();
+
+const hackathonShowcase = new HackathonShowcase({
+  sendPrompt: (prompt) => send({ type: "prompt_rule", prompt }),
+  onToggleXRay: (xray) => {
+    if (scene.background?.setHex) scene.background.setHex(xray ? 0x02050c : 0x0b1224);
+    if (scene.fog) scene.fog.density = xray ? 0.0012 : 0.0042;
+    for (const [, rig] of combatRigs) {
+      rig.root.traverse((child) => {
+        if (child.isMesh && child.material && "wireframe" in child.material) {
+          child.material.wireframe = xray;
+        }
+      });
+    }
+  },
+  showToast,
+});
+
 function applyState(payload) {
   if (payload.scene_id !== currentScene) {
     currentScene = payload.scene_id;
@@ -1808,8 +2236,7 @@ function applyState(payload) {
       scene.remove(model.root);
       actors.delete(preset);
     }
-    for (const object of domains.values()) scene.remove(object);
-    domains.clear();
+    domainClashVfx.clear();
     for (const object of projectiles.values()) scene.remove(object.group);
     projectiles.clear();
     for (const object of blackHoles.values()) scene.remove(object.group);
@@ -1823,15 +2250,20 @@ function applyState(payload) {
     cinematicDomainUntil = 0;
     manualCameraUntil = 0;
     currentPhase = 0;
+    vectorRenderer.clear();
   }
   updateBuildings(payload.buildings);
   syncActors(payload);
+  if (payload.vector_rules) vectorRuleHud.update(payload.vector_rules);
+  hackathonShowcase.update(payload);
+  if (payload.pve) pveUi.update(payload.pve);
   syncRigidBlocks(payload.rigid_blocks);
   syncProjectiles(payload.projectiles);
   syncBlackHoles(payload.black_holes);
   syncSlashArcs(payload.slash_arcs);
   syncShockRings(payload.shock_rings);
   syncDomains(payload.domains);
+  syncRenderModeVisibility();
   updateFloatingTexts(payload.floating_texts);
   updateHud(payload);
   if (!firstStateReceived) {
@@ -1852,15 +2284,32 @@ function animate() {
   const frameStart = performance.now();
   const dt = Math.min(0.05, clock.getDelta());
   if (state?.actors) {
+    const alivePresets = new Set(state.actors.map((a) => a.preset));
+    for (const [preset, rig] of combatRigs) {
+      if (!alivePresets.has(preset)) {
+        rig.dispose();
+        combatRigs.delete(preset);
+      }
+    }
+    const actionsMap = state.director?.actor_actions || {};
     for (const actorState of state.actors) {
       const model = actors.get(actorState.preset);
-      if (model) updateActor(model, actorState, dt);
+      if (model && model.root.visible) updateActor(model, actorState, dt);
+      let rig = combatRigs.get(actorState.preset);
+      if (!rig) {
+        rig = new AnimeCombatRig(actorState.preset, scene);
+        rig.root.visible = !Boolean(externalModel);
+        combatRigs.set(actorState.preset, rig);
+      }
+      rig.root.visible = !Boolean(externalModel);
+      rig.update(actorState, actionsMap[actorState.id], dt);
     }
   }
   updateCamera(dt);
   sendPlayerMovement();
   updateGhosts(dt);
   updateLightning(dt);
+  fxDirector.update(dt);
 
   for (const [key, effect] of slashEffects) {
     effect.group.children.forEach((child) => {
@@ -1875,22 +2324,45 @@ function animate() {
     ring.life -= dt;
     const ratio = Math.max(0, ring.life / ring.maxLife);
     ring.mesh.scale.setScalar(0.25 + (1 - ratio) * 2.8);
-    ring.mesh.material.opacity = ratio * 0.62;
+    ring.mesh.material.opacity = ratio * 0.28;
     if (ring.life <= 0) {
       scene.remove(ring.mesh);
       shockRings.delete(key);
     }
   }
-  for (const domain of domains.values()) {
-    const rings = domain.userData.rings || [];
-    rings.forEach((ring, index) => {
-      ring.rotation.z += 0.0024 * (index % 2 ? -1 : 1);
-      ring.rotation.x += 0.0012 * (index % 3 - 1);
-    });
-  }
+  domainClashVfx.update(dt);
   for (const field of blackHoles.values()) {
     field.disk.rotation.z += 0.018;
     field.group.rotation.y += 0.003;
+  }
+
+  // V21: Animate Shibuya Night Sky Dome + Single-Pass MAPPA Impact Frame & Chroma Shader
+  if (animeSky?.material?.uniforms) {
+    animeSky.material.uniforms.uTime.value += dt;
+    const domActive = Boolean(state?.domain?.active);
+    const domOwner = state?.domain?.owner_preset || "";
+    const targetMix = domActive ? 0.55 : 0.0;
+    animeSky.material.uniforms.uDomainMix.value += (targetMix - animeSky.material.uniforms.uDomainMix.value) * Math.min(1, dt * 4.0);
+    if (domActive) {
+      animeSky.material.uniforms.uDomainTint.value.setHex(domOwner === "gojo_satoru" ? 0x0b2a5c : 0x3b0812);
+    }
+  }
+  if (cinemaPass?.uniforms) {
+    if (impactFlashTimer > 0) {
+      impactFlashTimer = Math.max(0, impactFlashTimer - dt);
+      cinemaPass.uniforms.uImpact.value = impactFlashTimer > 0 ? 0.88 : 0.0;
+    } else {
+      cinemaPass.uniforms.uImpact.value = 0.0;
+    }
+    if (chromaTimer > 0) {
+      chromaTimer = Math.max(0, chromaTimer - dt);
+      const tNorm = Math.min(1, chromaTimer / 0.32);
+      cinemaPass.uniforms.uChroma.value = tNorm * 0.014;
+      cinemaPass.uniforms.uRadialBlur.value = tNorm * 0.022;
+    } else {
+      cinemaPass.uniforms.uChroma.value = 0.0;
+      cinemaPass.uniforms.uRadialBlur.value = 0.0;
+    }
   }
 
   composer.render();
@@ -1917,9 +2389,21 @@ function bindUi() {
   window.addEventListener("keydown", (event) => {
     if (event.target instanceof HTMLInputElement) return;
     const key = event.key.toLowerCase();
-    if (["w", "a", "s", "d"].includes(key) && cameraMode === "player") {
+    if (["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
       pressedKeys.add(key);
       event.preventDefault();
+    } else if (key === "j") {
+      event.preventDefault();
+      send({ type: "player_attack", actor_id: playerActorId });
+    } else if (key === " " || key === "shift") {
+      event.preventDefault();
+      const forward = (pressedKeys.has("w") ? 1 : 0) - (pressedKeys.has("s") ? 1 : 0);
+      const strafe = (pressedKeys.has("d") ? 1 : 0) - (pressedKeys.has("a") ? 1 : 0);
+      send({ type: "player_dash", actor_id: playerActorId, forward, strafe });
+    } else if (key === "f") {
+      event.preventDefault();
+      setCameraMode(cameraMode === "fixed" ? "cinematic" : "fixed");
+      showToast(cameraMode === "fixed" ? "已锁定固定视角 (F)" : "已切回电影运镜 (F)");
     } else if (key === "t") {
       event.preventDefault();
       send({ type: "toggle_slowmo" });
@@ -1929,13 +2413,53 @@ function bindUi() {
     } else if (key === "c") {
       event.preventDefault();
       cycleCameraMode();
-    } else if (cameraMode === "player" && ["1", "2", "3", "4"].includes(key)) {
+    } else if (key === "v") {
       event.preventDefault();
+      toggleVectorMode();
+    } else if (key === "m") {
+      event.preventDefault();
+      const muted = animeAudio.toggleMute();
+      showToast(muted ? "音效已静音 (M)" : "日漫吟唱音效已开启 (M)");
+    } else if (key === "r") {
+      event.preventDefault();
+      if (playerActorId) {
+        fpsHands.triggerGesture("sign_rct", 0.8);
+        send({ type: "rct_ct_recovery", actor_id: playerActorId });
+        showToast("反转术式 · 强行修复熔断术式 (R)");
+      }
+    } else if (key === "p") {
+      event.preventDefault();
+      setCameraMode(cameraMode === "player" ? "cinematic" : "player");
+    } else if (key === "g" && cameraMode === "player") {
+      event.preventDefault();
+      const nextActor = state?.actors?.find((a) => a.id !== playerActorId && (a.preset === "gojo_satoru" || a.preset === "ryomen_sukuna"));
+      if (nextActor) {
+        playerActorId = nextActor.id;
+        fpsHands.setPreset(nextActor.preset);
+        renderFpsSkillbar(nextActor.preset);
+        send({ type: "player_control", actor_id: playerActorId, active: true });
+        showToast(`已切换第一视角操控：${nextActor.preset === "ryomen_sukuna" ? "两面宿傩" : "五条悟"}`);
+      }
+    } else if (key === "j" && cameraMode === "player") {
+      event.preventDefault();
+      fpsHands.triggerGesture("punch");
+      if (playerActorId) send({ type: "player_attack", actor_id: playerActorId });
+    } else if (["1", "2", "3", "4", "5", "6"].includes(key)) {
+      event.preventDefault();
+      if (cameraMode !== "player") setCameraMode("player");
       lastPlayerSkill = key;
+      const curActor = state?.actors?.find((a) => a.id === playerActorId);
+      const isSukuna = curActor?.preset === "ryomen_sukuna";
+      const gestureMap = isSukuna
+        ? { "1": ["sign_dismantle", 0.55], "2": ["sign_cleave", 0.55], "3": ["sign_fuga", 2.1], "4": ["sign_black_flash", 0.65], "5": ["sign_shrine_seal", 2.2], "6": ["sign_world_slash", 2.3] }
+        : { "1": ["sign_blue", 1.8], "2": ["sign_red", 1.8], "3": ["sign_purple", 2.6], "4": ["sign_black_flash", 0.65], "5": ["sign_void_seal", 2.2], "6": ["sign_unlimited_purple", 2.6] };
+      const [gName, gDur] = gestureMap[key] || ["punch", 0.4];
+      fpsHands.triggerGesture(gName, gDur);
       send({
         type: "player_control",
         actor_id: playerActorId,
         skill_key: key,
+        yaw: fpsYaw,
         active: true,
       });
     }
@@ -1944,7 +2468,52 @@ function bindUi() {
     pressedKeys.delete(event.key.toLowerCase());
   });
   window.addEventListener("blur", () => pressedKeys.clear());
+  if (fpsUi.btn) {
+    fpsUi.btn.addEventListener("click", () => {
+      setCameraMode(cameraMode === "player" ? "cinematic" : "player");
+    });
+  }
+  window.addEventListener("mousemove", (e) => {
+    if (cameraMode !== "player") return;
+    const locked = document.pointerLockElement === renderer.domElement;
+    if (!locked && (e.buttons & 2) === 0) return;
+    fpsYaw -= e.movementX * 0.0024;
+    fpsPitch = Math.max(-1.05, Math.min(1.05, fpsPitch - e.movementY * 0.0022));
+  });
+  renderer.domElement.addEventListener("mousedown", (e) => {
+    if (cameraMode === "player" && e.button === 0 && document.pointerLockElement === renderer.domElement) {
+      fpsHands.triggerGesture("punch");
+      if (playerActorId) send({ type: "player_attack", actor_id: playerActorId });
+    }
+  });
   ui.camera.addEventListener("click", cycleCameraMode);
+  if (ui.vector) ui.vector.addEventListener("click", toggleVectorMode);
+  if (ui.fixedCam) {
+    ui.fixedCam.addEventListener("click", () => {
+      setCameraMode(cameraMode === "fixed" ? "cinematic" : "fixed");
+      showToast(cameraMode === "fixed" ? "已锁定固定视角 (F)" : "已切回电影运镜 (F)");
+    });
+  }
+  let pointerDownPos = null;
+  renderer.domElement.addEventListener("pointerdown", (e) => {
+    if (e.button === 0) pointerDownPos = [e.clientX, e.clientY];
+  });
+  renderer.domElement.addEventListener("pointerup", (e) => {
+    if (e.button !== 0 || !pointerDownPos) return;
+    const dist = Math.hypot(e.clientX - pointerDownPos[0], e.clientY - pointerDownPos[1]);
+    pointerDownPos = null;
+    if (cameraMode === "player") {
+      if (document.pointerLockElement !== renderer.domElement) {
+        renderer.domElement.requestPointerLock?.();
+      }
+      if (dist < 10 && playerActorId) {
+        fpsHands.triggerGesture("punch");
+        send({ type: "player_attack", actor_id: playerActorId });
+      }
+    } else if (dist < 6 && playerActorId) {
+      send({ type: "player_attack", actor_id: playerActorId });
+    }
+  });
   ui.slowmo.addEventListener("click", () => send({ type: "toggle_slowmo" }));
   ui.reset.addEventListener("click", () => send({ type: "reset" }));
   ui.scene.addEventListener("change", () => send({
@@ -2045,10 +2614,12 @@ window.__ANIME_ARENA__ = {
       buildings: buildings.size,
       projectiles: projectiles.size,
       blackHoles: blackHoles.size,
-      domains: domains.size,
+      domains: domainClashVfx.size,
       cameraMode,
       playerActorId,
       lastImpactKind,
+      vectorMode,
+      vectorEngine: vectorRenderer.getStats(),
       modelIO: {
         vrmLoader: "@pixiv/three-vrm@3.6.1",
         externalLoaded: Boolean(externalModel),

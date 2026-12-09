@@ -13,3 +13,10 @@ engine/approved_models/history/
 engine/.git-upstream/
 native/build/*.pdb
 
+*.pyc
+.venv/
+venv/
+
+.*_backup/
+.codex-upgrade-untracked-*/
+apply_sunfall_upgrade.py

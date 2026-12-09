@@ -355,26 +355,55 @@ class CombatFeelEngine:
                         (p1.position[1] + p2.position[1]) * 0.5,
                         (p1.position[2] + p2.position[2]) * 0.5,
                     )
-                    ratio = p1.power / max(1.0, p2.power)
+                    import numpy as _np
+                    import vector_rules_100 as _vr
+                    imp1 = _vr.VectorImpulse(
+                        origin=_np.asarray(p1.position, dtype=_np.float32),
+                        velocity=_np.asarray(p1.velocity, dtype=_np.float32),
+                        magnitude=float(p1.power),
+                        attr=_vr.skill_attr_vector(p1.skill_name),
+                        scale=1.0,
+                        skill=p1.skill_name,
+                        owner_id=p1.owner_id,
+                    )
+                    imp2 = _vr.VectorImpulse(
+                        origin=_np.asarray(p2.position, dtype=_np.float32),
+                        velocity=_np.asarray(p2.velocity, dtype=_np.float32),
+                        magnitude=float(p2.power),
+                        attr=_vr.skill_attr_vector(p2.skill_name),
+                        scale=1.0,
+                        skill=p2.skill_name,
+                        owner_id=p2.owner_id,
+                    )
+                    cres = _vr.resolve_vector_clash(imp1, imp2)
+                    vre = getattr(game, "vector_rule_engine", None)
+                    if vre is not None:
+                        vre.record_clash(cres, float(getattr(game, "elapsed", 0.0)))
                     scene_destruction.destroy(game, "blast", mid, max(p1.dest_radius, p2.dest_radius) * 1.15, strength=1.55)
                     self.trigger_hitstop(0.09)
                     sound_fx.play("black_flash")
                     self.trigger_shake(1.15, 0.40, origin=mid, cam_pos=cam_pos)
-                    if 0.65 <= ratio <= 1.55:
+                    if cres.outcome in ("cancelled", "fused_singularity"):
                         dead_ids.add(p1.identifier)
                         dead_ids.add(p2.identifier)
-                        self.spawn_text(mid, "BEAM CLASH!!", "#ffffff", duration=1.35)
-                        msg = f"BEAM CLASH! {p1.skill_name} 与 {p2.skill_name} 半空对波引爆！"
-                    elif ratio > 1.55:
+                        banner = "VECTOR CANCEL!!" if cres.outcome == "cancelled" else "VECTOR FUSION!!"
+                        self.spawn_text(mid, banner, "#ffffff", duration=1.35)
+                    elif cres.outcome == "deflected":
+                        p1.power = cres.a_remaining_power
+                        p2.power = cres.b_remaining_power
+                        nlen = float(_np.linalg.norm(cres.net_vector)) or 1.0
+                        sp1 = math.sqrt(p1.velocity[0]**2 + p1.velocity[1]**2 + p1.velocity[2]**2) or 20.0
+                        p1.velocity = [float(cres.net_vector[0] / nlen * sp1), float(cres.net_vector[1] / nlen * sp1), float(cres.net_vector[2] / nlen * sp1)]
+                        self.spawn_text(mid, "VECTOR DEFLECT!", "#5cf4ff", duration=1.15)
+                    elif cres.outcome == "a_wins":
                         dead_ids.add(p2.identifier)
-                        p1.power *= 0.72
-                        self.spawn_text(mid, f"{p1.skill_name.upper()} OVERWHELMS!", p1.color, duration=1.25)
-                        msg = f"{p1.skill_name} 碾压击溃了 {p2.skill_name}！"
+                        p1.power = cres.a_remaining_power
+                        self.spawn_text(mid, f"{p1.skill_name.upper()} DOMINATES!", p1.color, duration=1.25)
                     else:
                         dead_ids.add(p1.identifier)
-                        p2.power *= 0.72
-                        self.spawn_text(mid, f"{p2.skill_name.upper()} OVERWHELMS!", p2.color, duration=1.25)
-                        msg = f"{p2.skill_name} 碾压击溃了 {p1.skill_name}！"
+                        p2.power = cres.b_remaining_power
+                        self.spawn_text(mid, f"{p2.skill_name.upper()} DOMINATES!", p2.color, duration=1.25)
+                    msg = cres.summary
                     self.clash_events.append(msg)
                     events.append(f"beam_clash:{p1.skill_name}:{p2.skill_name}")
                     if hasattr(game, "_set_message"):

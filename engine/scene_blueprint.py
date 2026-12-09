@@ -141,33 +141,52 @@ def _add_flat_city_ground(builder, extent: float, crosswalks: list[dict]):
 
 
 def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_lights: list):
-    """Hollow shell skyscraper: steel corner girders + concrete frame + fragile glass curtain wall."""
+    """Monumental vector skyscraper built directly in the Python Vector Engine.
+    Solid cel-shaded facade vectors (steel corner girders, concrete floor slabs, midnight glass,
+    and glowing Shibuya windows) so scene_destruction.py's gravity-support solver can genuinely
+    slice, detach, topple, and shatter upper floors and stream live VEC1 deltas to WebGL2!
+    """
     cx, cz = float(prop["x"]), float(prop["z"])
-    w = float(prop.get("width", 11.0))
-    d = float(prop.get("depth", 11.0))
-    h = float(prop.get("height", 26.0))
-    wall_col = prop.get("wall_color", "#364156")
-    glass_col = prop.get("glass_color", "#2b5278")
-    lit_palette = prop.get("lit_colors", ["#9a8658", "#487c99", "#8c5278", "#96907c"])
+    # Push perimeter buildings slightly outward so the central Shibuya plaza stays open
+    radial = (cx * cx + cz * cz) ** 0.5
+    if 18.0 < radial < 52.0:
+        push = 12.0 / max(1.0, radial)
+        cx += cx * push
+        cz += cz * push
+
+    raw_w = float(prop.get("width", 12.0))
+    raw_d = float(prop.get("depth", 12.0))
+    raw_h = float(prop.get("height", 30.0))
+    # Sleek monumental Tokyo skyline proportions (open plaza visibility, no boxy wall clutter)
+    w = max(15.0, min(28.0, raw_w * 0.84))
+    d = max(15.0, min(26.0, raw_d * 0.84))
+    h = max(60.0, min(108.0, raw_h * 0.86 if raw_h >= 56.0 else raw_h * 1.75))
+
+    wall_col = prop.get("wall_color", "#172034")
+    glass_col = prop.get("glass_color", "#1f3250")
+    lit_palette = prop.get("lit_colors", ["#ffd870", "#5ce8ff", "#ff6eb4", "#fff0b8"])
     seed = int(prop.get("seed", int(abs(cx * 31 + cz * 17))))
 
     hw, hd = w * 0.5, d * 0.5
-    in_core = (abs(cx) <= 45.0 and abs(cz) <= 48.0)
-    # Scale stride gracefully for 80m-146m monumental skyscrapers so facades look solid without blowing voxel budgets
-    tall_scale = 1.68 if h >= 70.0 else 1.15
-    step_xy = (1.05 if in_core else 1.85) * tall_scale
-    step_y = (1.18 if in_core else 2.15) * tall_scale
-    nx = max(3, int(round(w / step_xy)))
-    nz = max(3, int(round(d / step_xy)))
-    ny = max(4, int(round(h / step_y)))
+    # Crisp architectural vector grid (3.4m stride -> solid cel-shaded facade with ~350 vectors/building)
+    step_xy = 3.45
+    step_y = 3.55
+    nx = max(4, int(round(w / step_xy)))
+    nz = max(4, int(round(d / step_xy)))
+    ny = max(14, int(round(h / step_y)))
 
-    # Architectural wireframe skyline: corner steel pillars + sparse floor beams ONLY!
-    # Leaving interior window bays open prevents CoverageRasterizer from painting solid Lego walls behind fighters.
     def _emit_face(x, y, z, normal, is_corner: bool, is_floor_slab: bool, row_i: int, col_i: int):
         if is_corner:
-            builder.add((x, y, z), normal, "|", "#1b2436", "steel-pillar")
-        elif is_floor_slab and (row_i == 0 or row_i % 6 == 0):
-            builder.add((x, y, z), normal, "-", "#131a28", "concrete-wall")
+            builder.add((x, y, z), normal, "|", "#121a2c", "steel-pillar")
+        elif is_floor_slab:
+            builder.add((x, y, z), normal, "-", wall_col, "concrete-wall")
+        else:
+            hsh = (seed * 131 + row_i * 73 + col_i * 37) % 100
+            if hsh < 24 and row_i >= 2:
+                wcol = lit_palette[(seed + row_i + col_i) % len(lit_palette)]
+                builder.add((x, y, z), normal, "#", wcol, "lit-window")
+            else:
+                builder.add((x, y, z), normal, "+", glass_col, "glass-wall")
 
     for iy in range(ny + 1):
         y = iy * (h / ny)
@@ -182,43 +201,44 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
             _emit_face(cx + hw, y, z, (1.0, 0.0, 0.0), False, is_slab, iy, iz + 9)
             _emit_face(cx - hw, y, z, (-1.0, 0.0, 0.0), False, is_slab, iy, iz + 13)
 
-    # Rooftop parapet perimeter outline only
+    # Rooftop parapet perimeter
     for ix in range(1, nx):
         x = cx - hw + ix * (w / nx)
         builder.add((x, h, cz + hd), (0.0, 1.0, 0.0), "=", "#1b2436", "concrete-roof")
         builder.add((x, h, cz - hd), (0.0, 1.0, 0.0), "=", "#1b2436", "concrete-roof")
 
-    # Optional neon billboard mounted on the front (+Z or inward-facing) wall
+    # Optional neon billboard strip mounted on facade
     neon = prop.get("neon")
     if isinstance(neon, dict):
         ncol = neon.get("color", "#00f0ff")
         ny0 = float(neon.get("y", h * 0.48))
-        nw = float(neon.get("width", w * 0.65))
+        if ny0 < h * 0.25:
+            ny0 = h * 0.42
+        nw = float(neon.get("width", w * 0.72))
         nh = float(neon.get("height", 3.6))
         face = neon.get("face", "+z")
-        # Sleek 2-row neon accent trim (crisp urban mood without drowning foreground VFX!)
         ny_s = 2
-        nx_s = max(4, int(nw / 1.35))
+        nx_s = max(4, int(nw / 2.6))
         for iy in range(ny_s):
-            yy = ny0 + iy * 1.4
+            yy = ny0 + iy * 2.4
             for ix in range(nx_s):
                 t = -nw * 0.5 + ix * (nw / max(1, nx_s - 1))
                 ch = "=" if iy == 0 else "-"
                 if face == "+z":
-                    pos, nrm = (cx + t, yy, cz + hd + 0.35), (0.0, 0.0, 1.0)
+                    pos, nrm = (cx + t, yy, cz + hd + 0.55), (0.0, 0.0, 1.0)
                 elif face == "-z":
-                    pos, nrm = (cx + t, yy, cz - hd - 0.35), (0.0, 0.0, -1.0)
+                    pos, nrm = (cx + t, yy, cz - hd - 0.55), (0.0, 0.0, -1.0)
                 elif face == "+x":
-                    pos, nrm = (cx + hw + 0.35, yy, cz + t), (1.0, 0.0, 0.0)
+                    pos, nrm = (cx + hw + 0.55, yy, cz + t), (1.0, 0.0, 0.0)
                 else:
-                    pos, nrm = (cx - hw - 0.35, yy, cz + t), (-1.0, 0.0, 0.0)
+                    pos, nrm = (cx - hw - 0.55, yy, cz + t), (-1.0, 0.0, 0.0)
                 builder.add(pos, nrm, ch, ncol, "neon-sign-wall")
         auto_lights.append(
             chunk_culling.PointLight(
                 position=(cx, ny0 + nh * 0.5, cz + (hd + 1.5 if face == "+z" else -hd - 1.5)),
                 rgb=_rgb_tuple(ncol, (80, 230, 255)),
-                radius=20.0,
-                intensity=0.75,
+                radius=24.0,
+                intensity=0.80,
             )
         )
 

@@ -37,7 +37,7 @@ class DomainSpec:
     sure_hit_effect: str = "endless_slash"  # "info_overload" | "endless_slash" | "sword_barrage" | "ghost_suppression"
     sure_hit_dps: float = 42.0
     tint_rgb: tuple[int, int, int] = (30, 12, 48)
-    burnout_seconds: float = 3.5
+    burnout_seconds: float = 16.0
 
 
 @dataclass
@@ -175,6 +175,27 @@ class DomainManager:
         self.events.append(text)
         if len(self.events) > 24:
             self.events.pop(0)
+        vre = getattr(game, "vector_rule_engine", None)
+        if vre is not None and hasattr(vre, "record_rule"):
+            if "对拼" in text or "对冲" in text:
+                rid = "R64"
+            elif "熔断" in text:
+                rid = "R67"
+            elif "反转" in text:
+                rid = "R68"
+            elif "压制" in text:
+                rid = "R65"
+            elif "灶" in text or "FUGA" in text.upper():
+                rid = "R76"
+            else:
+                rid = "R61"
+            vre.record_rule(
+                rid,
+                text[:48],
+                outcome="domain",
+                elapsed=float(getattr(game, "elapsed", 0.0)),
+                cooldown=0.4,
+            )
         if game is not None and hasattr(game, "_set_message"):
             game._set_message(text)
 
@@ -227,7 +248,7 @@ class DomainManager:
             return False
         return get_actor_domain_spec(actor) is not None
 
-    def expand(self, game, owner, spec: DomainSpec | None = None, *, timing_edge: float = 0.0) -> ActiveDomainInstance | None:
+    def expand(self, game, owner, spec: DomainSpec | None = None, *, timing_edge: float = 0.0, _is_counter: bool = False) -> ActiveDomainInstance | None:
         """Expand an actor's domain and immediately judge tier suppression or domain clash!"""
         spec = spec or get_actor_domain_spec(owner)
         if spec is None or not self.can_expand(owner):
@@ -291,6 +312,9 @@ class DomainManager:
                 self._apply_void_clash_stun(game, rival_actor)
             self._publish_visual_domain(game, owner, spec)
             sound_fx.play("domain")
+            vre = getattr(game, "vector_rule_engine", None)
+            if vre is not None and hasattr(vre, "record_rule"):
+                vre.record_rule("R61", f"领域对拼·{spec.display_name} VS {rival.spec.display_name}", outcome="domain", dom=3.0, elapsed=float(getattr(game, "elapsed", 0.0)), cooldown=0.5)
             self._emit(game, f"DOMAIN CLASH! {spec.domain_id.upper()} VS {rival.spec.domain_id.upper()}")
             return inst
 
@@ -298,6 +322,20 @@ class DomainManager:
         self._publish_visual_domain(game, owner, spec)
         sound_fx.play("domain")
         self._emit(game, f"领域展开 · {spec.domain_id.upper().replace('_', ' ')} ({spec.domain_type.upper()} Lv.{spec.tier})")
+
+        # V21: Guaranteed Rival Counter-Domain Expansion so Unlimited Void vs Malevolent Shrine clash is always visibly staged!
+        if not _is_counter and game is not None and hasattr(game, "roster"):
+            for cand in game.roster.actors.values():
+                if cand is owner or not getattr(cand, "alive", False):
+                    continue
+                if not boss_ai.are_factions_hostile(inst.faction, getattr(cand, "faction", "hostile")):
+                    continue
+                cand_spec = get_actor_domain_spec(cand)
+                if cand_spec is None or abs(cand_spec.tier - spec.tier) >= 2:
+                    continue
+                if self.can_expand(cand):
+                    self.expand(game, cand, cand_spec, timing_edge=0.0, _is_counter=True)
+                    break
         return inst
 
     def _collapse_domain(self, game, dom: ActiveDomainInstance, reason: str):
@@ -314,7 +352,8 @@ class DomainManager:
         if game is not None and hasattr(game, "roster"):
             owner = game.roster.actors.get(dom.owner_id)
             if owner is not None:
-                owner.domain_burnout = dom.spec.burnout_seconds
+                owner.domain_burnout = max(float(getattr(owner, "domain_burnout", 0.0)), float(dom.spec.burnout_seconds))
+                self._emit(game, f"术式熔断！{owner.preset.upper().replace('_', ' ')} 领域崩解后陷入 {owner.domain_burnout:.1f}s 术式熔断（无法使用固有术式）！")
         if self.clash is not None and dom.owner_id in (self.clash.domain_a_owner, self.clash.domain_b_owner):
             other_id = (
                 self.clash.domain_b_owner
@@ -325,6 +364,9 @@ class DomainManager:
             if other is not None:
                 other.clashing = False
             self.clash = None
+        vre = getattr(game, "vector_rule_engine", None)
+        if vre is not None and hasattr(vre, "record_rule"):
+            vre.record_rule("R78", f"领域结界破碎·碎片离心飞散 ({dom.spec.display_name})", outcome="domain", dom=2.2, elapsed=float(getattr(game, "elapsed", 0.0)), cooldown=0.2)
         self._emit(game, reason)
 
     def notify_owner_damaged(self, game, owner_id: str, damage: float):
@@ -332,9 +374,9 @@ class DomainManager:
         dom = self.active.get(owner_id)
         if dom is None:
             return
-        dom.barrier_hp -= float(damage) * 1.15
+        dom.barrier_hp -= float(damage) * (0.55 if dom.clashing else 1.15)
         if self.clash is not None:
-            shift = min(0.22, float(damage) / 420.0)
+            shift = min(0.10, float(damage) / 720.0)
             if owner_id == self.clash.domain_a_owner:
                 self.clash.balance -= shift
             elif owner_id == self.clash.domain_b_owner:
@@ -383,11 +425,11 @@ class DomainManager:
                 )
                 # Open Barrier vs Closed Barrier (e.g., Malevolent Shrine slashing Unlimited Void from outside!)
                 if dom_a.spec.domain_type == "open_barrier" and dom_b.spec.domain_type == "closed_barrier":
-                    dom_b.barrier_hp -= 68.0 * dt
-                    rate += 0.12
+                    dom_b.barrier_hp -= 24.0 * dt
+                    rate += 0.045
                 elif dom_b.spec.domain_type == "open_barrier" and dom_a.spec.domain_type == "closed_barrier":
-                    dom_a.barrier_hp -= 68.0 * dt
-                    rate -= 0.12
+                    dom_a.barrier_hp -= 24.0 * dt
+                    rate -= 0.045
                 self.clash.balance = max(-1.0, min(1.0, self.clash.balance + rate * dt))
 
                 if dom_b.barrier_hp <= 0.0 or self.clash.balance >= 1.0:
