@@ -472,9 +472,24 @@ class ArenaBridge:
                     "skill": projectile.skill_name,
                     "color": projectile.color,
                     "radius": round(float(projectile.radius), 3),
+                    **({"world_slash_lock": projectile.slash_lock} if projectile.slash_lock else {}),
                 }
             )
         return projectiles
+
+    def _world_slash_windup(self):
+        actor = self._duelist(shinjuku_duel.SUKUNA_PRESET)
+        if actor is None:
+            return None
+        manual = float(getattr(actor, "_duel_manual_slash_until", 0.0)) - self.game.elapsed
+        ai = actor.ai_telegraph if actor.ai_pending_skill == "world_cutting_slash" else 0.0
+        aim_delta = getattr(actor, "_duel_slash_vector", None)
+        remaining = max(manual, ai)
+        if aim_delta is None or remaining <= 0:
+            return None
+        origin = boss_ai._actor_pos(actor)
+        return {"owner": actor.identifier, "target": actor._duel_slash_target_id,
+                "origin": origin, "aim": tuple(a + d for a, d in zip(origin, aim_delta))}
 
     def _serialize_domains(self):
         manager = self.game.domain_manager
@@ -575,6 +590,8 @@ class ArenaBridge:
             "buildings": self._serialize_buildings(),
             "rigid_blocks": self._serialize_rigid_blocks(),
             "projectiles": self._serialize_projectiles(),
+            "world_slash_windup": self._world_slash_windup(),
+            "world_slash_events": list(self.game.combat_feel.world_slash_events),
             "black_holes": [
                 {
                     "center": [round(float(v), 3) for v in field.center],

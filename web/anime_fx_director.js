@@ -246,10 +246,13 @@ export class AnimeFxDirector {
     const directorState = payload.director;
     this.impacts.sync(payload);
     if (!directorState) return;
-    this.activeChant = directorState.chant || null;
+    this.authoritativeSlash = Array.isArray(payload.world_slash_events);
+    const chant = directorState.chant;
+    this.activeChant = this.authoritativeSlash && chant?.skill === "world_cutting_slash"
+      ? null : chant ?? null;
     this._syncChantVisuals(this.activeChant);
     this._syncDashTrails(directorState.dash_trails || []);
-    this._syncSignatureBeams((directorState.signature_beams || []).filter((beam) => BEAM_KINDS.has(beam.kind)));
+    this._syncSignatureBeams((directorState.signature_beams || []).filter((beam) => BEAM_KINDS.has(beam.kind) && !(this.authoritativeSlash && beam.kind === "world_slash")));
     this._syncLimitlessOrbs(directorState.limitless_orbs || []);
   }
 

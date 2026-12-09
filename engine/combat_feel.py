@@ -8,6 +8,7 @@ Merlin, custom BossBlueprints, external .obj/.glb Bosses, and player skills on a
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -75,6 +76,8 @@ class CombatProjectile:
     pierce_budget: int = 3       # How many buildings it can bore through before detonating
     trail: list[tuple[float, float, float]] = field(default_factory=list)
     _last_pierce_pos: tuple[float, float] | None = None
+    slash_lock: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+    slash_passed: bool = False
 
 
 PROJECTILE_VISUALS = {
@@ -106,6 +109,18 @@ class CombatFeelEngine:
         self.shock_rings: list[ShockRing] = []
         self._seq: int = 0
         self.clash_events: list[str] = []
+        self.world_slash_events = deque(maxlen=16)
+        self._world_slash_seq = 0
+
+    def observe_world_slash(self, game, kind, *, owner, **data):
+        self._world_slash_seq += 1
+        self.world_slash_events.append({
+            "seq": self._world_slash_seq,
+            "kind": kind,
+            "at": round(float(getattr(game, "elapsed", 0.0)), 4),
+            "owner": owner,
+            **data,
+        })
 
     def reset(self):
         self.hitstop_remaining = 0.0
@@ -115,6 +130,7 @@ class CombatFeelEngine:
         self.projectiles.clear()
         self.afterimages.clear()
         self.clash_events.clear()
+        self.world_slash_events.clear()
 
     # ------------------------------------------------------------------
     # 1. Hitstop, Screen Shake & 3D Floating Text
@@ -253,6 +269,8 @@ class CombatFeelEngine:
             pierce_buildings=pierce,
             pierce_budget=budget,
         )
+        if skill_name == "world_cutting_slash":
+            proj.slash_lock = (tuple(origin), tuple(target_pos))
         if len(self.projectiles) >= 24:
             self.projectiles.pop(0)
         self.projectiles.append(proj)
@@ -307,6 +325,9 @@ class CombatFeelEngine:
         for proj in self.projectiles:
             proj.remaining -= dt
             if proj.remaining <= 0.0:
+                if proj.slash_passed:
+                    self.observe_world_slash(game, "miss", owner=proj.owner_id, shot=proj.identifier,
+                                             point=proj.slash_lock[1])
                 dead_ids.add(proj.identifier)
                 continue
             proj.trail.append((proj.position[0], proj.position[1], proj.position[2]))
@@ -424,12 +445,33 @@ class CombatFeelEngine:
                 if math.hypot(proj.position[0] - tx, proj.position[2] - tz) <= hit_r:
                     if attacker is not None:
                         prof = boss_ai.resolve_profile(attacker)
+                        hp_before = target.hp if proj.slash_lock else None
                         boss_ai._resolve_skill_hit(game, attacker, target, proj.skill_name, prof)
+                        if proj.slash_lock:
+                            self.observe_world_slash(
+                                game, "hit", owner=proj.owner_id, shot=proj.identifier,
+                                target=target.identifier, point=(tx, ty, tz),
+                                damage=round(max(0.0, hp_before - target.hp), 2),
+                            )
                     dead_ids.add(proj.identifier)
                     events.append(f"proj_hit:{proj.skill_name}:{target.identifier}")
                     break
 
         self.projectiles = [p for p in self.projectiles if p.identifier not in dead_ids]
+        for proj in self.projectiles:
+            if proj.slash_lock is None or proj.slash_passed or not proj.trail:
+                continue
+            origin, aim = proj.slash_lock
+            previous = proj.trail[-1]
+            before = sum((pos - end) * (end - start) for pos, end, start in zip(previous, aim, origin))
+            after = sum((pos - end) * (end - start) for pos, end, start in zip(proj.position, aim, origin))
+            if before < 0.0 <= after:
+                ratio = -before / (after - before)
+                point = tuple(a + ratio * (b - a) for a, b in zip(previous, proj.position))
+                if math.dist(point, aim) <= proj.radius:
+                    proj.slash_passed = True
+                    self.observe_world_slash(game, "passed", owner=proj.owner_id, shot=proj.identifier,
+                                             point=point)
         return events
 
     @staticmethod

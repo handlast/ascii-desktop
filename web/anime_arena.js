@@ -10,6 +10,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "/vendor/three-vrm/three-vrm.module.min.js";
 import { VectorArenaRenderer } from "/vector_renderer.js";
 import { AnimeFxDirector } from "/anime_fx_director.js";
+import { WorldSlashFx } from "/world_slash_fx.js";
 import { AnimeAudioSynth } from "/anime_audio.js";
 import { AnimeCombatRig } from "/anime_combat_rig.js";
 import { DomainClashVfx } from "/domain_clash_vfx.js";
@@ -96,6 +97,7 @@ scene.background = new THREE.Color(0x03050c);
 scene.fog = new THREE.FogExp2(0x080b18, 0.0045);
 const vectorRenderer = new VectorArenaRenderer(scene);
 const fxDirector = new AnimeFxDirector(scene);
+const worldSlashFx = new WorldSlashFx(scene);
 const domainClashVfx = new DomainClashVfx(scene);
 const animeAudio = new AnimeAudioSynth();
 const combatRigs = new Map();
@@ -1907,7 +1909,7 @@ function updateCamera(dt) {
       return;
     }
     const activeChant = state?.director?.chant;
-    if (cameraMode === "cinematic" && activeChant && !activeChant.released) {
+    if (cameraMode === "cinematic" && activeChant && !activeChant.released && !state?.world_slash_windup) {
       const casterPos = new THREE.Vector3(...activeChant.origin);
       const targetPos = new THREE.Vector3(...activeChant.target);
       const lookDir = targetPos.clone().sub(casterPos);
@@ -1967,7 +1969,7 @@ function updateHud(nextState) {
   document.body.classList.toggle("slowmo", nextState.time_scale < 0.99);
   if (nextState.message !== lastMessage) {
     lastMessage = nextState.message;
-    if (/WORLD CUTTING|空间斩|世界斩/i.test(lastMessage)) {
+    if (!Array.isArray(nextState.world_slash_events) && /WORLD CUTTING|空间斩|世界斩/i.test(lastMessage)) {
       triggerImpact("world");
     } else if (/DOMAIN CLASH|BREAK|击碎|破防/i.test(lastMessage)) {
       triggerImpact("domain");
@@ -2194,6 +2196,7 @@ function applyState(payload) {
     for (const object of blackHoles.values()) scene.remove(object.group);
     blackHoles.clear();
     fxDirector.clear();
+    worldSlashFx.reset();
     domainClashVfx.clear();
     for (const effect of slashEffects.values()) scene.remove(effect.group);
     slashEffects.clear();
@@ -2208,14 +2211,18 @@ function applyState(payload) {
   syncActors(payload);
   if (payload.vector_rules) vectorRuleHud.update(payload.vector_rules);
   syncRigidBlocks(payload.rigid_blocks);
-  syncProjectiles(payload.projectiles);
+  syncProjectiles(payload.projectiles.filter((shot) => !shot.world_slash_lock));
+  worldSlashFx.sync(payload);
   syncBlackHoles(payload.black_holes);
   syncSlashArcs(payload.slash_arcs);
   fxDirector.sync(payload);
   animeAudio.consumeCues(payload.director?.audio_cues ?? []);
   syncDomains(payload.domains, payload.domain_events, payload.actors);
   syncRenderModeVisibility();
-  updateFloatingTexts(payload.floating_texts);
+  const floatingTexts = Array.isArray(payload.world_slash_events)
+    ? payload.floating_texts.filter(({ text }) => !/WORLD_CUTTING_SLASH/.test(text))
+    : payload.floating_texts;
+  updateFloatingTexts(floatingTexts);
   updateHud(payload);
   if (!firstStateReceived) {
     firstStateReceived = true;
@@ -2266,6 +2273,7 @@ function animate() {
   updateGhosts(dt);
   updateLightning(dt);
   fxDirector.update(dt);
+  worldSlashFx.update(dt);
 
   for (const [key, effect] of slashEffects) {
     effect.group.children.forEach((child) => {

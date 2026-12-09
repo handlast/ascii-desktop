@@ -1115,6 +1115,9 @@ def step_all(game, dt: float) -> list[str]:
                         actor.ai_cooldown = max(actor.ai_cooldown, 0.28)
                         if feel is not None:
                             feel.spawn_afterimage(before, color="#48c6ff", duration=0.32)
+                            feel.observe_world_slash(game, "blue_step", owner=target.identifier,
+                                                     target=actor.identifier, start=before,
+                                                     end=_actor_pos(actor))
                         events.append(f"{actor.identifier}:blue_evade:{target.identifier}")
                         continue
 
