@@ -110,7 +110,10 @@ let fpsDashCooldownUntil = 0;
 const fpsUi = (() => {
   const cross = document.createElement("div");
   cross.id = "fps-crosshair";
-  cross.innerHTML = "<span></span>";
+  cross.innerHTML =
+    '<i class="ret-tick ret-t"></i><i class="ret-tick ret-b"></i>' +
+    '<i class="ret-tick ret-l"></i><i class="ret-tick ret-r"></i>' +
+    '<span class="ret-dot"></span>';
   document.body.appendChild(cross);
 
   const bar = document.createElement("div");
@@ -129,8 +132,17 @@ const fpsUi = (() => {
   return { cross, bar, btn };
 })();
 
+let crosshairPulseTimer = null;
+function pulseCrosshair() {
+  if (!fpsUi.cross) return;
+  fpsUi.cross.classList.add("pulse");
+  clearTimeout(crosshairPulseTimer);
+  crosshairPulseTimer = setTimeout(() => fpsUi.cross.classList.remove("pulse"), 110);
+}
+
 function renderFpsSkillbar(preset) {
   const isSukuna = preset === "ryomen_sukuna";
+  document.body.classList.toggle("fps-sukuna", isSukuna);
   const slots = isSukuna
     ? [["1","解"],["2","捌"],["3","灶·开"],["4","黑闪"],["5","伏魔御厨子"],["6","世界斩"],["R","反转"],["G","换五条"]]
     : [["1","苍"],["2","赫"],["3","虚式茈"],["4","黑闪"],["5","无量空处"],["6","无限制茈"],["R","反转"],["G","换宿傩"]];
@@ -1077,7 +1089,86 @@ function buildCity(description) {
   }
 }
 
+let shibuyaTowerGlbTemplate = null;
+const glbSkylineGroup = new THREE.Group();
+glbSkylineGroup.name = "glb-shibuya-skyline";
+scene.add(glbSkylineGroup);
+const glbArenaShells = new Map();
+
+function initShibuyaTowerGlb() {
+  try {
+    const glbLoader = new GLTFLoader();
+    glbLoader.load(
+      "/assets/models/shibuya_tower.glb",
+      (gltf) => {
+        shibuyaTowerGlbTemplate = gltf.scene;
+        shibuyaTowerGlbTemplate.traverse((child) => {
+          if (child.isMesh) {
+            child.castShadow = false;
+            child.receiveShadow = true;
+          }
+        });
+        // Populate outer Shibuya skyline ring with real sculpted 3D GLB towers
+        glbSkylineGroup.clear();
+        const skylineSpecs = [
+          [-92, -88, 26, 98, 24, 0.0],
+          [-44, -102, 22, 84, 22, 0.25],
+          [16, -108, 28, 114, 26, 0.0],
+          [78, -94, 24, 92, 24, -0.3],
+          [104, -36, 26, 86, 24, 1.57],
+          [98, 44, 24, 78, 22, 1.57],
+          [-102, -18, 24, 88, 24, 1.57],
+          [-94, 58, 26, 82, 24, -1.57],
+        ];
+        for (const [x, z, w, h, d, ry] of skylineSpecs) {
+          const clone = shibuyaTowerGlbTemplate.clone(true);
+          clone.position.set(x, 0, z);
+          clone.scale.set(w, h, d);
+          clone.rotation.y = ry;
+          glbSkylineGroup.add(clone);
+        }
+        // Attach sculpted GLB shells to intact arena buildings if already loaded
+        if (Array.isArray(state?.buildings)) {
+          syncGlbArenaShells(state.buildings);
+        }
+      },
+      undefined,
+      () => {},
+    );
+  } catch {
+    // Silent fallback if GLB unavailable
+  }
+}
+
+function syncGlbArenaShells(description) {
+  if (!shibuyaTowerGlbTemplate || !Array.isArray(description)) return;
+  const activeIds = new Set();
+  for (const item of description) {
+    if (item.kind !== "skyscraper" && item.kind !== "midrise") continue;
+    activeIds.add(item.id);
+    let shell = glbArenaShells.get(item.id);
+    if (!shell) {
+      shell = shibuyaTowerGlbTemplate.clone(true);
+      shell.position.set(item.pos[0], 0.0, item.pos[2]);
+      shell.scale.set(item.size[0] * 1.02, item.size[1] * 1.01, item.size[2] * 1.02);
+      scene.add(shell);
+      glbArenaShells.set(item.id, shell);
+    }
+    const integrity = Number(item.integrity ?? 1.0);
+    // Show sculpted 3D GLB architectural facade while intact; seamlessly hand off to VEC1 vector collapse once damaged!
+    shell.visible = integrity >= 0.86;
+  }
+  for (const [id, shell] of glbArenaShells) {
+    if (!activeIds.has(id)) {
+      scene.remove(shell);
+      glbArenaShells.delete(id);
+    }
+  }
+}
+initShibuyaTowerGlb();
+
 function updateBuildings(description) {
+  syncGlbArenaShells(description);
   if (vectorRenderer && vectorRenderer.envEnabled) {
     // 100% real cel-shaded vector/voxel destructible skyscrapers!
     vectorRenderer.buildVectorCity(description);
@@ -1150,6 +1241,16 @@ function buildGround() {
 }
 
 function syncRigidBlocks(blocks) {
+  const hideDuplicates = Boolean(vectorMode && vectorRenderer?.hasReceivedFrame);
+  if (hideDuplicates) {
+    if (projectiles.rigidBlocks) {
+      for (const object of projectiles.rigidBlocks.values()) {
+        scene.remove(object);
+      }
+      projectiles.rigidBlocks.clear();
+    }
+    return;
+  }
   const wanted = new Set(blocks.map((block) => block.id));
   for (const [id, object] of projectiles.rigidBlocks ?? []) {
     if (!wanted.has(id)) {
@@ -1170,9 +1271,11 @@ function syncRigidBlocks(blocks) {
       projectiles.rigidBlocks.set(block.id, mesh);
     }
     mesh.position.set(...block.pos);
-    mesh.rotation.x += block.spin[0] * 0.016;
-    mesh.rotation.y += block.spin[1] * 0.016;
-    mesh.rotation.z += block.spin[2] * 0.016;
+    if (!block.settled) {
+      mesh.rotation.x += block.spin[0] * 0.016;
+      mesh.rotation.y += block.spin[1] * 0.016;
+      mesh.rotation.z += block.spin[2] * 0.016;
+    }
     mesh.scale.set(1, 1, 1);
   }
 }
@@ -1703,7 +1806,7 @@ function setCameraMode(mode) {
       fpsPitch = -0.04;
     }
     send({ type: "player_control", actor_id: playerActorId, active: true });
-    showToast("🎮 已进入第三人称人偶操控！WASD移动 · 鼠标左键/J连击 · Space冲刺 · 1-5术式 · R反转术式 · G换人 · P退出");
+    showToast("👁️ 已进入真实第一人称视角 (FPS)！点击画面锁定鼠标瞄准 · WASD移动 · Space瞬步 · 左键平A · 1-6结印 · G换人 · P退出");
   } else {
     if (document.pointerLockElement === renderer.domElement) {
       document.exitPointerLock?.();
@@ -1802,24 +1905,23 @@ function updateCamera(dt) {
       ?? state.actors.find((item) => item.preset === "gojo_satoru")
       ?? state.actors[0];
     playerActorId = actor.id;
-    if (fpsHands?.group) fpsHands.group.visible = false;
+    fpsHands.setVisible(true);
+    const isMoving = ["w", "a", "s", "d"].some((k) => pressedKeys.has(k));
+    fpsHands.update(dt, isMoving);
     const lookDir = new THREE.Vector3(
       -Math.sin(fpsYaw) * Math.cos(fpsPitch),
       Math.sin(fpsPitch),
       -Math.cos(fpsYaw) * Math.cos(fpsPitch),
     ).normalize();
-    const rightVec = new THREE.Vector3().crossVectors(lookDir, new THREE.Vector3(0, 1, 0)).normalize();
-    const baseY = Math.max(0, actor.pos[1] - 3.4);
-    // 3rd-Person Over-the-Shoulder Action Puppet Camera (see your fighter punch & launch!)
-    const targetCamPos = new THREE.Vector3(actor.pos[0], baseY + 5.2, actor.pos[2])
-      .addScaledVector(lookDir, -11.5)
-      .addScaledVector(rightVec, 1.85);
-    targetCamPos.y = Math.max(2.2, targetCamPos.y);
-    camera.position.lerp(targetCamPos, 1 - Math.exp(-14 * dt));
-    const aimPoint = new THREE.Vector3(actor.pos[0], baseY + 3.0, actor.pos[2])
-      .addScaledVector(lookDir, 18.0);
+    // True Eye-Level First-Person Camera (0m behind, attached to character head with subtle stride bob)
+    const eyeY = Math.max(2.6, actor.pos[1] + 0.85);
+    const bobY = isMoving ? Math.sin(performance.now() * 0.013) * 0.08 : 0.0;
+    const eyePos = new THREE.Vector3(actor.pos[0], eyeY + bobY, actor.pos[2]);
+    camera.position.lerp(eyePos, 1 - Math.exp(-26 * dt));
+    const aimPoint = camera.position.clone().addScaledVector(lookDir, 24.0);
     camera.lookAt(aimPoint);
   } else {
+    fpsHands.setVisible(false);
     const now = performance.now();
     const domainWide = cameraMode === "cinematic" && now < cinematicDomainUntil;
     const impactClose = cameraMode === "cinematic" && now < cinematicImpactUntil;
@@ -1957,7 +2059,7 @@ function syncRenderModeVisibility() {
   }
   if (projectiles.rigidBlocks) {
     for (const mesh of projectiles.rigidBlocks.values()) {
-      mesh.visible = true;
+      mesh.visible = !vectorCityActive;
     }
   }
   for (const [preset, rig] of combatRigs) {
@@ -2193,8 +2295,13 @@ function animate() {
         rig.root.visible = !Boolean(externalModel);
         combatRigs.set(actorState.preset, rig);
       }
-      rig.root.visible = !Boolean(externalModel);
+      const hideOwnFpsBody = cameraMode === "player" && actorState.id === playerActorId;
+      rig.root.visible = !Boolean(externalModel) && !hideOwnFpsBody;
       rig.update(actorState, actionsMap[actorState.id], dt);
+      const extActor = actors.get(actorState.preset);
+      if (extActor?.root) {
+        extActor.root.visible = Boolean(externalModel) && !hideOwnFpsBody;
+      }
     }
   }
   updateCamera(dt);
@@ -2335,6 +2442,7 @@ function bindUi() {
     } else if (key === "j" && cameraMode === "player") {
       event.preventDefault();
       fpsHands.triggerGesture("punch");
+    pulseCrosshair();
       if (playerActorId) send({ type: "player_attack", actor_id: playerActorId });
     } else if (["1", "2", "3", "4", "5", "6"].includes(key)) {
       event.preventDefault();
@@ -2347,6 +2455,7 @@ function bindUi() {
         : { "1": ["sign_blue", 1.8], "2": ["sign_red", 1.8], "3": ["sign_purple", 2.6], "4": ["sign_black_flash", 0.65], "5": ["sign_void_seal", 2.2], "6": ["sign_unlimited_purple", 2.6] };
       const [gName, gDur] = gestureMap[key] || ["punch", 0.4];
       fpsHands.triggerGesture(gName, gDur);
+    pulseCrosshair();
       send({
         type: "player_control",
         actor_id: playerActorId,
@@ -2375,6 +2484,7 @@ function bindUi() {
   renderer.domElement.addEventListener("mousedown", (e) => {
     if (cameraMode === "player" && e.button === 0 && document.pointerLockElement === renderer.domElement) {
       fpsHands.triggerGesture("punch");
+    pulseCrosshair();
       if (playerActorId) send({ type: "player_attack", actor_id: playerActorId });
     }
   });
@@ -2400,6 +2510,7 @@ function bindUi() {
       }
       if (dist < 10 && playerActorId) {
         fpsHands.triggerGesture("punch");
+    pulseCrosshair();
         send({ type: "player_attack", actor_id: playerActorId });
       }
     } else if (dist < 6 && playerActorId) {

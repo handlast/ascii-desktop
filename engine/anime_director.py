@@ -620,8 +620,14 @@ class AnimeBattleDirector:
             combo.hit_applied = False
             if combo.step_index >= len(COMBO_SCRIPT):
                 # Cleanly finish combo & snap grounded (Mahoraga strictly 0.0)
-                attacker.base_y = 0.0 if getattr(attacker, "preset", "") == "mahoraga" else 3.4
-                defender.base_y = 0.0 if getattr(defender, "preset", "") == "mahoraga" else 3.4
+                coll = getattr(bridge.game, "collision", None)
+                for _fa in (attacker, defender):
+                    if getattr(_fa, "preset", "") == "mahoraga":
+                        _fa.base_y = 0.0
+                    elif coll is not None and hasattr(coll, "support_height"):
+                        _fa.base_y = max(0.0, float(coll.support_height(float(_fa.anchor[0]), float(_fa.base_y), float(_fa.anchor[1]))))
+                    else:
+                        _fa.base_y = 0.0
                 self._set_action(attacker.identifier, "idle", 0.4)
                 self._set_action(defender.identifier, "idle", 0.4)
                 self.active_combo = None

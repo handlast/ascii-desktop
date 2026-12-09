@@ -230,29 +230,34 @@ def _move_actor(game, actor, dx: float, dz: float, *, allow_wall_pass: bool = Fa
 
     hit_wall = False
     coll = getattr(game, "collision", None)
-    if not allow_wall_pass and coll is not None and coll.blocked(nx, nz):
+    cur_y = float(getattr(actor, "base_y", 0.0))
+    _blk = (lambda x_, z_: coll.blocked_3d(x_, cur_y, z_)) if (coll is not None and hasattr(coll, "blocked_3d")) else (lambda x_, z_: coll.blocked(x_, z_))
+    if not allow_wall_pass and coll is not None and _blk(nx, nz):
         hit_wall = True
-        if not coll.blocked(nx, az):
+        if not _blk(nx, az):
             nz = az
-        elif not coll.blocked(ax, nz):
+        elif not _blk(ax, nz):
             nx = ax
-        elif coll.blocked(ax, az):
-            # Emergency un-stuck push-out from nearest enclosing intact BoxCollider
+        elif _blk(ax, az):
+            # Emergency un-stuck push-out from nearest enclosing intact BoxCollider (below roof height)
             breached = getattr(coll, "breached_colliders", set())
             pushed = False
             for box in getattr(coll, "colliders", ()):
                 if id(box) in breached or not hasattr(box, "half_width"):
                     continue
+                bh = float(getattr(box, "height", 0.0))
+                if bh >= 4.0 and cur_y >= bh - 1.6:
+                    continue
                 bx, bz = float(box.x), float(box.z)
-                ox = (float(box.half_width) + 0.9) - abs(ax - bx)
-                oz = (float(box.half_depth) + 0.9) - abs(az - bz)
+                ox = (float(box.half_width) + 1.1) - abs(ax - bx)
+                oz = (float(box.half_depth) + 1.1) - abs(az - bz)
                 if ox > 0.0 and oz > 0.0:
                     if ox < oz:
-                        nx = bx + (float(box.half_width) + 1.1) * (1.0 if ax >= bx else -1.0)
+                        nx = bx + (float(box.half_width) + 1.35) * (1.0 if ax >= bx else -1.0)
                         nz = az
                     else:
                         nx = ax
-                        nz = bz + (float(box.half_depth) + 1.1) * (1.0 if az >= bz else -1.0)
+                        nz = bz + (float(box.half_depth) + 1.35) * (1.0 if az >= bz else -1.0)
                     pushed = True
                     break
             if not pushed:
@@ -647,7 +652,9 @@ def _step_knockback_and_wall_slam(game, actor, dt: float):
 
     # Check if knocked-back actor slammed into a skyscraper -> PLOW STRAIGHT THROUGH & COLLAPSE IT!
     collision = getattr(game, "collision", None)
-    if collision is not None and speed >= 10.0 and collision.blocked(nx, nz):
+    cur_y = float(getattr(actor, "base_y", 0.0))
+    _kb_blocked = collision.blocked_3d(nx, cur_y, nz) if (collision is not None and hasattr(collision, "blocked_3d")) else (collision.blocked(nx, nz) if collision is not None else False)
+    if collision is not None and speed >= 10.0 and _kb_blocked:
         impact_pos = (nx, float(getattr(actor, "base_y", 0.0)) + 3.2, nz)
         destroyed = scene_destruction.destroy(game, "blast", impact_pos, 9.8, strength=2.35)
         pens = int(getattr(actor, "_slam_penetrations", 0))
@@ -743,6 +750,166 @@ def _try_evade_incoming_projectiles(game, actor, dt: float, events: list[str]) -
             sound_fx.play("slash")
             events.append(f"{actor.identifier}:flash_dodge:{proj.skill_name}")
         return True
+    return False
+
+
+
+def _step_vertical_physics(game, actor, dt: float):
+    """Smooth 3D gravity & rooftop/rubble support surface tracking (never snaps rooftop fighters to 0)."""
+    coll = getattr(game, "collision", None)
+    ax, az = float(actor.anchor[0]), float(actor.anchor[1])
+    cur_y = float(getattr(actor, "base_y", 0.0))
+    if getattr(actor, "preset", "") == "mahoraga":
+        support_y = float(coll.ground_height(ax, az)) if coll is not None else 0.0
+        actor.base_y = max(0.0, support_y)
+        actor._jump_vy = 0.0
+        return
+    if coll is not None and hasattr(coll, "support_height"):
+        support_y = float(coll.support_height(ax, cur_y, az))
+    elif coll is not None:
+        support_y = float(coll.ground_height(ax, az))
+    else:
+        support_y = 0.0
+    support_y = max(0.0, support_y)
+    vy = float(getattr(actor, "_jump_vy", 0.0))
+    if cur_y > support_y + 0.06 or vy > 0.05:
+        vy -= 34.0 * float(getattr(game, "gravity_scale", 1.0)) * dt
+        new_y = cur_y + vy * dt
+        if new_y <= support_y:
+            new_y = support_y
+            vy = 0.0
+        actor.base_y = new_y
+        actor._jump_vy = vy
+    else:
+        actor.base_y = support_y
+        actor._jump_vy = 0.0
+
+
+def _find_rooftop_vantage(game, actor, target, *, min_dist: float = 10.0, max_dist: float = 54.0):
+    """Find best intact skyscraper/midrise rooftop for high-ground kiting or pursuit."""
+    coll = getattr(game, "collision", None)
+    if coll is None:
+        return None
+    breached = getattr(coll, "breached_colliders", set())
+    boxes = getattr(coll, "colliders", ())
+    ax, az = float(actor.anchor[0]), float(actor.anchor[1])
+    tx, tz = float(target.anchor[0]), float(target.anchor[1])
+    cur_box_id = getattr(actor, "_rooftop_box_id", None)
+    best = None
+    best_score = -1e9
+    for box in boxes:
+        if id(box) in breached or not hasattr(box, "half_width"):
+            continue
+        if getattr(box, "label", "") not in ("skyscraper", "midrise"):
+            continue
+        bh = float(getattr(box, "height", 0.0))
+        if bh < 10.0 or bh > 48.0:
+            continue
+        if id(box) == cur_box_id and float(getattr(actor, "base_y", 0.0)) >= bh - 2.0:
+            continue
+        bx, bz = float(box.x), float(box.z)
+        d_self = math.hypot(bx - ax, bz - az)
+        if d_self < 4.0 or d_self > max_dist:
+            continue
+        d_target = math.hypot(bx - tx, bz - tz)
+        if d_target < min_dist:
+            continue
+        # Prefer mid-long kiting distance (18-34m from target) and clear height advantage
+        kite_score = 30.0 - abs(d_target - 25.0) - d_self * 0.25 + min(bh, 32.0) * 0.35
+        if kite_score > best_score:
+            best_score = kite_score
+            # Land slightly toward the target side of the roof with 2.0m parapet margin
+            dx, dz = tx - bx, tz - bz
+            dl = max(0.1, math.hypot(dx, dz))
+            mx = max(0.0, float(box.half_width) - 2.0)
+            mz = max(0.0, float(box.half_depth) - 2.0)
+            rx = bx + (dx / dl) * min(mx, 2.2)
+            rz = bz + (dz / dl) * min(mz, 2.2)
+            best = (box, rx, bh, rz)
+    return best
+
+
+def _teleport_to_rooftop(game, actor, box, rx: float, ry: float, rz: float, events: list[str], tag: str):
+    """Shunpo / high-leap an actor cleanly onto an intact building rooftop with afterimage trail."""
+    ax, az = float(actor.anchor[0]), float(actor.anchor[1])
+    ay = float(getattr(actor, "base_y", 0.0))
+    feel = getattr(game, "combat_feel", None)
+    if feel is not None:
+        ai_col = "#56e6ff" if getattr(actor, "preset", "") == "gojo_satoru" else "#ff4c6e"
+        for frac in (0.15, 0.45, 0.75):
+            feel.spawn_afterimage(
+                (ax + (rx - ax) * frac, ay + (ry - ay) * frac + math.sin(frac * math.pi) * 4.0, az + (rz - az) * frac),
+                height=11.0,
+                color=ai_col,
+            )
+        feel.spawn_text((rx, ry + 5.0, rz), tag, ai_col, duration=1.15)
+    dx, dz = rx - ax, rz - az
+    actor.anchor = (float(rx), float(rz))
+    actor.base_y = float(ry)
+    actor._jump_vy = 0.0
+    actor._rooftop_box_id = id(box)
+    if game.rasterizer is not None and actor.glyph_indexes:
+        idx = np.asarray(actor.glyph_indexes, dtype=np.intp)
+        idx = idx[idx < len(game.rasterizer.offsets)]
+        if len(idx):
+            game.rasterizer.offsets[idx, 0] += float(dx)
+            game.rasterizer.offsets[idx, 2] += float(dz)
+    vre = getattr(game, "vector_rule_engine", None)
+    if vre is not None and hasattr(vre, "record_rule"):
+        vre.record_rule(
+            "R49",
+            f"{actor.preset} 瞬步登顶 ({ry:.0f}m 高地放风筝)",
+            outcome="tactical",
+            dom=1.6,
+            elapsed=float(getattr(game, "elapsed", 0.0)),
+            cooldown=2.0,
+        )
+    events.append(f"{actor.identifier}:rooftop_shunpo:{ry:.1f}")
+
+
+def _try_rooftop_kiting_tactic(game, actor, target, dist: float, dt: float, events: list[str]) -> bool:
+    """Smart 3D Rooftop High-Ground Kiting AI:
+    - Ranged fighters (Gojo/Sukuna) Shunpo onto intact building roofs to kite & snipe from elevation.
+    - If chased on a roof, leap roof-to-roof to another intact building.
+    - If opponent is camping on a roof, leap up to pursue or reposition to adjacent high ground.
+    """
+    if getattr(actor, "preset", "") == "mahoraga":
+        return False
+    actor._rooftop_cd = max(0.0, float(getattr(actor, "_rooftop_cd", 0.0)) - dt)
+    if actor._rooftop_cd > 0.0:
+        return False
+    cur_y = float(getattr(actor, "base_y", 0.0))
+    tgt_y = float(getattr(target, "base_y", 0.0))
+    profile = resolve_profile(actor)
+    has_ranged = bool(profile.ranged_skills)
+
+    # Case 1: Grounded ranged caster wants high-ground kiting vantage!
+    if has_ranged and cur_y < 8.0 and (dist < profile.preferred_range * 1.15 or actor.ai_cooldown <= 0.4):
+        vantage = _find_rooftop_vantage(game, actor, target, min_dist=12.0, max_dist=52.0)
+        if vantage is not None:
+            box, rx, ry, rz = vantage
+            _teleport_to_rooftop(game, actor, box, rx, ry, rz, events, "高地瞬步 · ROOFTOP KITE")
+            actor._rooftop_cd = 6.2
+            return True
+
+    # Case 2: Already on rooftop and enemy closed in -> roof-to-roof Shunpo escape!
+    if has_ranged and cur_y >= 10.0 and dist < 13.5 and abs(cur_y - tgt_y) < 7.0:
+        vantage = _find_rooftop_vantage(game, actor, target, min_dist=15.0, max_dist=58.0)
+        if vantage is not None:
+            box, rx, ry, rz = vantage
+            _teleport_to_rooftop(game, actor, box, rx, ry, rz, events, "屋顶换位 · ROOF HOP")
+            actor._rooftop_cd = 5.5
+            return True
+
+    # Case 3: Opponent is sniping from high ground -> leap up to adjacent/same roof to contest!
+    if tgt_y >= 10.0 and cur_y < 6.0 and dist < 44.0:
+        vantage = _find_rooftop_vantage(game, actor, target, min_dist=4.0, max_dist=54.0)
+        if vantage is not None:
+            box, rx, ry, rz = vantage
+            _teleport_to_rooftop(game, actor, box, rx, ry, rz, events, "高空追击 · ROOF PURSUIT")
+            actor._rooftop_cd = 5.0
+            return True
+
     return False
 
 
@@ -856,15 +1023,15 @@ def step_all(game, dt: float) -> list[str]:
         if getattr(actor, "frozen", False):
             continue
         if getattr(actor, "_player_controlled", False):
+            _step_knockback_and_wall_slam(game, actor, dt)
+            _step_vertical_physics(game, actor, dt)
             continue
 
         if getattr(actor, "preset", "") == "mahoraga":
             actor.base_y = 0.0
             actor._jump_vy = 0.0
         _step_knockback_and_wall_slam(game, actor, dt)
-        if getattr(actor, "preset", "") == "mahoraga":
-            actor.base_y = 0.0
-            actor._jump_vy = 0.0
+        _step_vertical_physics(game, actor, dt)
 
         target = _select_target(game, actor, all_actors)
         if target is None:
@@ -968,6 +1135,8 @@ def step_all(game, dt: float) -> list[str]:
         actor._dash_cd = max(0.0, float(getattr(actor, "_dash_cd", 0.0)) - dt)
         has_ranged = bool(profile.ranged_skills)
 
+        if _try_rooftop_kiting_tactic(game, actor, target, dist, dt, events):
+            continue
         _try_building_combat_tactic(game, actor, target, dist, dt, events)
         blocked_wall = False
         sign = 1.0 if (hash(actor.identifier) % 2 == 0) else -1.0

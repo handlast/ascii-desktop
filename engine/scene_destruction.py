@@ -535,7 +535,7 @@ def _trigger_structural_collapse(game, damage_center: np.ndarray, damage_radius:
             tip_dir = np.array([1.0, 0.0, 0.0], dtype=np.float32)
         # Rotation axis perpendicular to tip direction & world UP -> tilts top toward damage!
         tip_axis = np.cross(np.array([0.0, 1.0, 0.0], np.float32), tip_dir)
-        omega = tip_axis * (1.55 + 0.45 * min(2.0, strength))
+        omega = tip_axis * (0.68 + 0.28 * min(2.0, strength))
         vel = tip_dir * (1.8 * min(2.0, strength)) + np.array([0.0, -0.8, 0.0], np.float32)
 
         collapsed_blocks.append(
@@ -832,7 +832,8 @@ def update(game, dt: float):
             blk.local_pts = _rotate_local_pts(blk.local_pts, blk.omega, dt)
             blk.omega *= ang_drag
 
-            floor_y = float(ground_fn(float(blk.centroid[0]), float(blk.centroid[2]))) + blk.radius_y
+            eff_ry = min(float(blk.radius_y), 1.35)
+            floor_y = float(ground_fn(float(blk.centroid[0]), float(blk.centroid[2]))) + eff_ry
             if blk.centroid[1] <= floor_y:
                 impact_speed = -float(blk.velocity[1])
                 blk.centroid[1] = floor_y
@@ -882,7 +883,9 @@ def update(game, dt: float):
                         min_x, max_x = float(world_pts[:, 0].min()), float(world_pts[:, 0].max())
                         min_z, max_z = float(world_pts[:, 2].min()), float(world_pts[:, 2].max())
                         top_y = float(world_pts[:, 1].max())
-                        # Cap single rubble step-up surface slightly above ground for clean walkable ruins
+                        # Cap single rubble step-up surface cleanly above ground for solid walkable ruins
+                        base_g = float(ground_fn(float(blk.centroid[0]), float(blk.centroid[2])))
+                        top_y = min(top_y, base_g + 2.8)
                         collision.add_rubble_surface(min_x, max_x, min_z, max_z, top_y)
 
             new_world = blk.centroid[None, :] + blk.local_pts
@@ -890,8 +893,21 @@ def update(game, dt: float):
             if not blk.settled:
                 any_moving = True
 
-        if chunk.remaining > 0.0 and any_moving:
-            kept_chunks.append(chunk)
+        # Never abandon falling vector blocks in mid-air: keep simulating until settled or hard-settle at -3.5s
+        if any_moving:
+            if chunk.remaining < -3.5:
+                for blk in chunk.blocks:
+                    if blk.settled:
+                        continue
+                    eff_ry = min(float(blk.radius_y), 1.35)
+                    blk.centroid[1] = float(ground_fn(float(blk.centroid[0]), float(blk.centroid[2]))) + eff_ry
+                    blk.velocity[:] = 0.0
+                    blk.omega[:] = 0.0
+                    blk.settled = True
+                    new_world = blk.centroid[None, :] + blk.local_pts
+                    game.rasterizer.offsets[blk.indices] = new_world - blk.base_positions
+            else:
+                kept_chunks.append(chunk)
 
     game.debris_chunks = kept_chunks
     for sc in secondary_chunks:

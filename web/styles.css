@@ -556,36 +556,50 @@ body.cinema-clean .message-pill {
   background: rgba(24, 38, 64, 0.92);
 }
 
-/* === V21 FIRST-PERSON HAND-SIGN HUD === */
+/* === V22 TRUE FIRST-PERSON ANIME PRECISION RETICLE & HUD === */
 #fps-crosshair {
+  --reticle: #72f2ff;
+  --reticle-glow: rgba(114, 242, 255, 0.55);
   display: none;
   position: fixed;
   left: 50%;
   top: 50%;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   transform: translate(-50%, -50%);
   pointer-events: none;
   z-index: 30;
+  transition: transform 90ms ease-out;
 }
-#fps-crosshair span {
+body.fps-sukuna #fps-crosshair {
+  --reticle: #ff4769;
+  --reticle-glow: rgba(255, 71, 105, 0.62);
+}
+#fps-crosshair.pulse {
+  transform: translate(-50%, -50%) scale(1.32);
+}
+#fps-crosshair .ret-dot {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 4px;
-  height: 4px;
+  width: 2px;
+  height: 2px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.92);
-  box-shadow: 0 0 6px #5ce8ff;
+  background: #ffffff;
+  box-shadow: 0 0 5px var(--reticle-glow);
   transform: translate(-50%, -50%);
 }
-#fps-crosshair::before, #fps-crosshair::after {
-  content: "";
+#fps-crosshair .ret-tick {
   position: absolute;
-  background: rgba(92, 232, 255, 0.72);
+  background: var(--reticle);
+  box-shadow: 0 0 4px var(--reticle-glow);
+  opacity: 0.88;
+  border-radius: 1px;
 }
-#fps-crosshair::before { left: 8px; top: 0; width: 2px; height: 18px; opacity: 0.45; }
-#fps-crosshair::after  { top: 8px; left: 0; height: 2px; width: 18px; opacity: 0.45; }
+#fps-crosshair .ret-t { left: 50%; top: 1px; width: 1.5px; height: 6px; transform: translateX(-50%); }
+#fps-crosshair .ret-b { left: 50%; bottom: 1px; width: 1.5px; height: 6px; transform: translateX(-50%); }
+#fps-crosshair .ret-l { top: 50%; left: 1px; width: 6px; height: 1.5px; transform: translateY(-50%); }
+#fps-crosshair .ret-r { top: 50%; right: 1px; width: 6px; height: 1.5px; transform: translateY(-50%); }
 
 #fps-skillbar {
   display: none;

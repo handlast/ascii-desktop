@@ -644,6 +644,7 @@ class BoxCollider:
     half_width: float
     half_depth: float
     label: str
+    height: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -781,6 +782,79 @@ class WorldCollision:
             and math.hypot(x - hole.x, z - hole.z) <= hole.radius * 0.72
             for hole in self.holes.values()
         )
+
+    def rooftop_height(self, x, z, current_y=0.0):
+        """Return rooftop elevation if (x, z) lies on an intact building roof reachable from current_y."""
+        best_h = 0.0
+        cy = float(current_y)
+        for collider in self.colliders:
+            if id(collider) in self.breached_colliders:
+                continue
+            if not isinstance(collider, BoxCollider):
+                continue
+            h = float(getattr(collider, "height", 0.0))
+            if h < 4.0:
+                continue
+            if (
+                abs(x - collider.x) <= collider.half_width + 0.35
+                and abs(z - collider.z) <= collider.half_depth + 0.35
+                and cy >= h - 2.4
+            ):
+                if h > best_h:
+                    best_h = h
+        return best_h
+
+    def support_height(self, x, current_y, z):
+        """Return highest walkable support surface (ground/rubble or intact rooftop) beneath current_y."""
+        gh = self.ground_height(x, z)
+        rh = self.rooftop_height(x, z, current_y)
+        return max(gh, rh)
+
+    def blocked_3d(self, x, y, z):
+        """3D collision check: intact buildings block below roof height, but allow free rooftop movement above."""
+        if math.hypot(x, z) > WORLD_LIMIT:
+            return True
+        terrain_hole = self._pass_hole(x, z, "terrain")
+        bridge_hole = self._pass_hole(x, z, "bridge")
+        if (
+            not self.flat_ground
+            and not on_bridge(x, z)
+            and land_height(x, z) < WATER_Y - 0.55
+            and not terrain_hole
+            and not bridge_hole
+        ):
+            return True
+        cy = float(y)
+        for collider in self.colliders:
+            if id(collider) in self.breached_colliders:
+                continue
+            if isinstance(collider, BoxCollider):
+                h = float(getattr(collider, "height", 0.0))
+                if h >= 4.0 and cy >= h - 1.6:
+                    # Actor is standing on or flying above this building's rooftop
+                    continue
+                if (
+                    abs(x - collider.x) <= collider.half_width + PLAYER_RADIUS
+                    and abs(z - collider.z) <= collider.half_depth + PLAYER_RADIUS
+                ):
+                    if (
+                        collider.label in ("house", "tower")
+                        and self._pass_hole(x, z, "structure")
+                    ):
+                        continue
+                    return True
+            elif isinstance(collider, world_boss.ArenaRingCollider):
+                if collider.contains_boundary(x, z):
+                    return True
+            elif (
+                isinstance(collider, CircleCollider)
+                and math.hypot(x - collider.x, z - collider.z)
+                <= collider.radius + PLAYER_RADIUS
+            ):
+                if collider.label == "tree" and self._pass_hole(x, z, "tree"):
+                    continue
+                return True
+        return False
 
     def blocked(self, x, z):
         if math.hypot(x, z) > WORLD_LIMIT:

@@ -242,7 +242,7 @@ def _add_skyscraper(builder, colliders, prop: dict, box_collider_cls, auto_light
             )
         )
 
-    colliders.append(box_collider_cls(cx, cz, hw, hd, "skyscraper"))
+    colliders.append(box_collider_cls(cx, cz, hw, hd, "skyscraper", height=h))
 
 
 def _add_streetlamp(builder, colliders, prop: dict, circle_collider_cls, auto_lights: list):
@@ -291,7 +291,7 @@ def _add_midrise_block(builder, colliders, prop: dict, box_collider_cls, auto_li
             part = "concrete-wall" if is_slab else "glass-window"
             builder.add((cx + hw, y, z), (1.0, 0.0, 0.0), ch, col, part)
             builder.add((cx - hw, y, z), (-1.0, 0.0, 0.0), ch, col, part)
-    colliders.append(box_collider_cls(cx, cz, hw, hd, "midrise"))
+    colliders.append(box_collider_cls(cx, cz, hw, hd, "midrise", height=h))
 
 
 def _add_overpass_pillar(builder, colliders, prop: dict, box_collider_cls):
@@ -314,7 +314,7 @@ def _add_overpass_pillar(builder, colliders, prop: dict, box_collider_cls):
     for ix in range(-2, 3):
         for iz in range(-2, 3):
             builder.add((cx + ix * (span_x * 0.25), h, cz + iz * (span_z * 0.25)), (0.0, 1.0, 0.0), "=", "#2e394e", "concrete-deck")
-    colliders.append(box_collider_cls(cx, cz, hw, hd, "pillar"))
+    colliders.append(box_collider_cls(cx, cz, hw, hd, "pillar", height=h))
 
 
 def _add_vehicle(builder, colliders, prop: dict, box_collider_cls):
