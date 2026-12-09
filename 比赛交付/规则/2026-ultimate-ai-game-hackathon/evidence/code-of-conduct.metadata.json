@@ -1,0 +1,47 @@
+{
+  "requested_url": "https://starfieldlabs.ai/code-of-conduct",
+  "final_url": "https://starfieldlabs.ai/code-of-conduct",
+  "status": 200,
+  "fetched_at": "2026-12-07T03:12:21.764635+00:00",
+  "content_type": "text/html; charset=utf-8",
+  "content_encoding": "",
+  "wire_bytes": 119733,
+  "wire_sha256": "e2ee79504024b7ba0bea2ae017d9f5585bc9a1e5144465dc9f09a796da91be60",
+  "content_bytes": 119733,
+  "content_sha256": "e2ee79504024b7ba0bea2ae017d9f5585bc9a1e5144465dc9f09a796da91be60",
+  "declared_content_bytes": 119733,
+  "content_length_verified": true,
+  "file_signature": "html",
+  "transport": {
+    "proxy_mode": "env",
+    "max_redirects": 6,
+    "expected_hosts": []
+  },
+  "redirects": [],
+  "safe_headers": {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": "119733",
+    "Cache-Control": "public, max-age=0, s-maxage=86400, stale-if-error=86400"
+  },
+  "document_metadata": {
+    "title": "Code of conduct | Starfield Labs",
+    "description": "How everyone taking part in Starfield Labs is expected to behave, and how to raise a concern.",
+    "site_name": "Starfield Labs",
+    "canonical_url": "https://starfieldlabs.ai/code-of-conduct"
+  },
+  "extraction": {
+    "method": "beautifulsoup",
+    "text_chars": 2254,
+    "review_required": false,
+    "review_reasons": [],
+    "notes": [
+      "trafilatura_unavailable"
+    ]
+  },
+  "files": {
+    "raw": "D:\\CLAUDE工作区\\ascll桌面\\tmp\\http-retrieval\\hackathons\\starfield-conduct\\20261207T031221Z-e2ee79504024\\source.html",
+    "wire": null,
+    "text": "D:\\CLAUDE工作区\\ascll桌面\\tmp\\http-retrieval\\hackathons\\starfield-conduct\\20261207T031221Z-e2ee79504024\\main.txt",
+    "metadata": "D:\\CLAUDE工作区\\ascll桌面\\tmp\\http-retrieval\\hackathons\\starfield-conduct\\20261207T031221Z-e2ee79504024\\metadata.json"
+  }
+}

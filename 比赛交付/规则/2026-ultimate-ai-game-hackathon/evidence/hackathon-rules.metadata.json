@@ -1,0 +1,47 @@
+{
+  "requested_url": "https://starfieldlabs.ai/hackathon-rules",
+  "final_url": "https://starfieldlabs.ai/hackathon-rules",
+  "status": 200,
+  "fetched_at": "2026-12-07T03:08:35.398869+00:00",
+  "content_type": "text/html; charset=utf-8",
+  "content_encoding": "",
+  "wire_bytes": 133915,
+  "wire_sha256": "6548ff1e157a2baa808d6e3400d2c39b30e91df8c634763a6692c0be518765f8",
+  "content_bytes": 133915,
+  "content_sha256": "6548ff1e157a2baa808d6e3400d2c39b30e91df8c634763a6692c0be518765f8",
+  "declared_content_bytes": 133915,
+  "content_length_verified": true,
+  "file_signature": "html",
+  "transport": {
+    "proxy_mode": "env",
+    "max_redirects": 6,
+    "expected_hosts": []
+  },
+  "redirects": [],
+  "safe_headers": {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": "133915",
+    "Cache-Control": "no-cache"
+  },
+  "document_metadata": {
+    "title": "AI Hackathon Rules, Judging & Submission | Starfield Labs",
+    "description": "How Starfield Labs AI hackathons work: what to submit, how projects are judged, deadlines, team rules and fair play. Read this before you build.",
+    "site_name": "Starfield Labs",
+    "canonical_url": "https://starfieldlabs.ai/hackathon-rules"
+  },
+  "extraction": {
+    "method": "beautifulsoup",
+    "text_chars": 3221,
+    "review_required": false,
+    "review_reasons": [],
+    "notes": [
+      "trafilatura_unavailable"
+    ]
+  },
+  "files": {
+    "raw": "D:\\CLAUDE工作区\\ascll桌面\\tmp\\http-retrieval\\hackathons\\starfield-rules\\20261207T030835Z-6548ff1e157a\\source.html",
+    "wire": null,
+    "text": "D:\\CLAUDE工作区\\ascll桌面\\tmp\\http-retrieval\\hackathons\\starfield-rules\\20261207T030835Z-6548ff1e157a\\main.txt",
+    "metadata": "D:\\CLAUDE工作区\\ascll桌面\\tmp\\http-retrieval\\hackathons\\starfield-rules\\20261207T030835Z-6548ff1e157a\\metadata.json"
+  }
+}

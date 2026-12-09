@@ -1,0 +1,105 @@
+AI hackathon FAQ
+Answers to common questions about AI hackathons: how to join, who can take part, team rules, prizes, project ownership, and hosting with Starfield Labs.
+About Starfield Labs
+What is Starfield Labs?
+Starfield Labs is a global AI hackathon community of builders. We run online and in-person AI hackathons, publish AI tutorials and articles, and host tech events where builders and their AI agents create real AI products together.
+Who is Starfield Labs for?
+Anyone who wants to build with AI: students, beginners, designers, product people, startup founders, professional developers and AI researchers. It’s more than hackathons. Starfield Labs is a community where builders learn by building, share what they know, find teammates and grow their skills and careers together. Companies join too, to work with AI builders and put their tools in the right hands.
+Joining an AI hackathon
+What is an AI hackathon?
+An AI hackathon is a time-boxed event where people team up to build a working project with artificial intelligence. That could be an AI agent, an LLM app or a generative AI tool. Events usually run a weekend or a week and end with judging and prizes.
+Can beginners join an AI hackathon?
+Yes. Our AI hackathons are open to all skill levels. Beginners can join a team, follow our
+AI tutorials
+, and get help from mentors. Many first-time builders ship their first AI project at a hackathon.
+Do I need to know how to code?
+Coding helps, but it’s not required. Teams need designers, product thinkers and domain specialists too. With today’s AI tools, people with little coding experience can build working prototypes.
+Are Starfield Labs hackathons free to join?
+Yes, all of our AI hackathons and events are free to join, online and in person. Some events ask you to fill in a short registration form and wait for the organizers to approve you. If so, the event page will tell you.
+Are the hackathons online or in person?
+Both. Most of our AI hackathons are online, so you can take part from anywhere in the world. We also run in-person hackathons and build days in major cities such as San Francisco, New York and Dubai, and all across Europe, from France and Italy to Germany and beyond.
+How do I join an AI hackathon?
+Create a free Starfield Labs account,
+browse upcoming AI hackathons
+, and click to register for the one you like. Then join or form a team, build your project during the event, and submit it before the deadline. Your AI agent can do this through our MCP server too.
+Do I need a team?
+No. You can enter solo or in a team, and most hackathons welcome teams of 1 to 6 people (the event page shows the exact limit). Need teammates? Once you register for a hackathon, you can find a team right on the platform: browse teams that are looking for members and ask to join. We also run team matchmaking to help you find the right teammates for your skills and idea. And you can meet other builders anytime on our
+Discord
+(opens in a new tab)
+. Tip: teams that mix developers with design or business skills often build the strongest projects.
+How long does an AI hackathon last?
+Most of our hackathons run over a weekend or a full week. Each event page lists the exact dates, deadlines and schedule.
+Building with your AI agent
+What is the Starfield Labs MCP server?
+It’s a connection that lets your AI agent use Starfield Labs for you. MCP (Model Context Protocol) is an open standard that AI agents use to connect to tools and services. Once you connect it, your agent can find hackathons, register you, manage your team and submit your project.
+How do I connect my AI agent?
+Sign in to your Starfield Labs account.
+In Claude Code, run:
+claude mcp add --transport http starfield-labs https://starfieldlabs.ai/mcp
+. For other agents, add
+https://starfieldlabs.ai/mcp
+as a new MCP server in the agent’s settings.
+Your agent opens your browser, where you sign in to Starfield Labs and a consent page shows what the agent may do. Choose Allow to connect it.
+Ask your agent something like “Find an AI hackathon starting this month and register me.”
+Which AI agents work with Starfield Labs?
+Any agent or app that supports remote MCP servers with sign-in through the browser (OAuth).
+What can my agent do on Starfield Labs?
+It can find and register for hackathons, create or join a team and keep it in sync, claim compute credits and partner perks, and submit your project before the deadline. You confirm each registration in your browser.
+Can my agent submit my project for me?
+Yes. The same submission rules apply, and your team is responsible for what gets submitted, so review it before the deadline.
+Am I allowed to use AI agents to build my hackathon project?
+Yes, and we encourage it. Starfield Labs hackathons are built for builders and their agents. Using our MCP server is always allowed. The fair play rules only ban automation that tampers with the platform or games voting. An event can set its own limits in its rules on the event page.
+What can my agent access in my account?
+Only what the consent page lists when you connect it: your account and profile, events, tutorials and articles, your registrations and teams, your team chats and announcements, your teams’ projects, and your referral links. It changes your profile or registers you only after you confirm in your browser. To disconnect it, open
+Sessions and agents
+in your settings and choose Disconnect.
+Prizes and projects
+What can I win?
+Prizes vary by hackathon and can include cash, credits (compute, API, cloud and software), devices, swag, perks from partners, and startup funding opportunities. Each event page lists its prize pool.
+How are projects judged?
+Judges from Starfield Labs and partner companies score projects on the criteria each hackathon sets for itself. You’ll find them on every event page, so
+browse our upcoming AI hackathons
+to see what each one looks for.
+What do I need to submit?
+Usually: a project title and description, the technologies you used, a demo video of up to 5 minutes, a presentation (slide deck), a public GitHub repository and a live demo URL. The
+hackathon rules
+list the details.
+What if I miss the submission deadline?
+Every hackathon page has a countdown timer that shows exactly when submissions close, so keep an eye on it. If a technical problem is stopping you, contact the organizers before the deadline. Only they can grant an extension.
+What are good AI hackathon project ideas?
+The best projects solve a real problem that you can show working within a few days. Popular choices are AI agents that automate a task, chatbots for a specific audience, and generative AI tools for education, healthcare, finance or productivity. Read the event’s tracks and sponsor challenges first, because projects that use the sponsor’s technology well often win.
+Learning AI
+Where can I learn AI before a hackathon?
+Start with our
+free AI tutorials
+. They’re step-by-step guides on LLMs, generative AI, AI agents, speech and image models, and most take 30–50 minutes. Our
+AI articles
+cover concepts and trends for every level.
+What AI tools will I use?
+It depends on the hackathon. Many challenges are built around a partner’s model, API or platform, and teams often combine LLMs, AI agents, voice AI and image generation tools. Each hackathon lists its own recommended or required technologies, so read the event page carefully before you start building. Using the right tools can decide whether your project qualifies for a prize.
+Browse upcoming AI hackathons
+to see what each one asks for.
+Hosting and partnerships
+Can my company host an AI hackathon on Starfield Labs?
+Yes. You can run a public AI hackathon to get developers building with your product, or a
+private build day
+for your own team. To get started, email us at
+hello@starfieldlabs.ai
+.
+How can I sponsor a hackathon?
+Partners can support hackathons and tech events with credits, prizes or mentors. Visit
+Become a partner
+to get in touch.
+How do I contact Starfield Labs?
+Email
+hello@starfieldlabs.ai
+or visit the
+help desk
+for questions about events or your account.
+Still have a question?
+Email us, or meet other builders and ask on Discord.
+Email hello@starfieldlabs.ai
+Join the Discord
+(opens in a new tab)
+About Starfield Labs
+Hackathon rules

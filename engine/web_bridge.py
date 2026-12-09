@@ -29,7 +29,6 @@ import prompt_rule_compiler
 import shinjuku_duel
 import tactical_combat
 import vector_rules_100
-import pve_mode
 import llm_vector_compiler
 import world_game
 import world_runtime
@@ -86,7 +85,6 @@ class ArenaBridge:
         self.event_feed: deque[dict] = deque(maxlen=12)
         self._last_message = ""
         self.director = anime_director.AnimeBattleDirector()
-        self.pve = pve_mode.PvEModeController()
         self.vector_compiler = llm_vector_compiler.LiveVectorRuleCompiler()
         self._buildings = []
         self._building_indices = []
@@ -140,12 +138,8 @@ class ArenaBridge:
             self._runtime = None
 
     def reset(self, scene_id: str | None = None):
-        was_pve = self.pve.active
-        hero = self.pve.player_hero
         self._start_game(scene_id or self.scene_id)
-        if was_pve:
-            self.pve.start(self, hero)
-        return {"ok": True, "scene_id": self.scene_id, "mode": "pve" if was_pve else "bvb"}
+        return {"ok": True, "scene_id": self.scene_id}
 
     def _prepare_buildings(self):
         self._buildings = []
@@ -610,7 +604,6 @@ class ArenaBridge:
                 for text in self.game.combat_feel.floating_texts
             ],
             "events": list(self.event_feed),
-            "pve": self.pve.public_state(self),
             "tactical_log": list(getattr(self.game, "_tactical_log", []))[-8:],
             "vector_rules": (
                 self.game.vector_rule_engine.summary()
@@ -640,7 +633,6 @@ class ArenaBridge:
         }
         effective_dt = max(0.0, min(0.08, float(dt) * float(self.game.time_scale)))
         self.game.update(effective_dt)
-        self.pve.step(self, effective_dt)
         self.director.step(self, effective_dt)
         self.vector_compiler.step(self, effective_dt)
         for identifier, until in tuple(self.invincible_until.items()):
@@ -772,16 +764,6 @@ class ArenaBridge:
             return {"ok": True, "time_scale": value}
         if kind == "reset":
             return self.reset()
-        if kind == "set_game_mode":
-            mode = str(command.get("mode", "bvb")).lower().strip()
-            hero = str(command.get("hero", self.pve.player_hero or "gojo_satoru")).strip()
-            if mode == "pve":
-                self._start_game(self.scene_id)
-                pve_st = self.pve.start(self, hero)
-                return {"ok": True, "mode": "pve", "pve": pve_st}
-            self.pve.stop()
-            self._start_game(self.scene_id)
-            return {"ok": True, "mode": "bvb"}
         if kind == "switch_scene":
             scene_id = str(command.get("scene_id", ""))
             if scene_id not in ALLOWED_SCENES:
@@ -880,7 +862,7 @@ class ArenaBridge:
                         "6": "unlimited_purple",
                     }
                 )
-                skill = (self.pve.resolve_skill_key(skill_key) if self.pve.active else None) or preset_skills.get(skill_key) or PLAYER_CAST_SKILLS.get(skill_key)
+                skill = preset_skills.get(skill_key) or PLAYER_CAST_SKILLS.get(skill_key)
                 if skill is not None:
                     burnout_left = float(getattr(actor, "domain_burnout", 0.0))
                     if burnout_left > 0.0 and skill in shinjuku_duel.INNATE_CT_SKILLS:

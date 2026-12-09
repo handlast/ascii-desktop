@@ -14,7 +14,6 @@ import { AnimeAudioSynth } from "/anime_audio.js";
 import { AnimeCombatRig } from "/anime_combat_rig.js";
 import { DomainClashVfx } from "/domain_clash_vfx.js";
 import { CinematicCameraRig } from "/cinematic_camera_rig.js";
-import { HackathonShowcase } from "/hackathon_showcase.js";
 import { FpsHandRig } from "/fps_hand_rig.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -2106,129 +2105,6 @@ const vectorRuleHud = (() => {
   };
 })();
 
-
-// --- PvE Mode Switcher + Wave Banner + Interactive 1-5 Skill Bar ---
-const pveUi = (() => {
-  const nav = document.querySelector(".utility-panel");
-  const modeBtn = document.createElement("button");
-  modeBtn.id = "pve-mode-btn";
-  modeBtn.className = "utility-button";
-  modeBtn.type = "button";
-  modeBtn.title = "一键切换 BvB 巅峰观战 / PvE 玩家闯关";
-  modeBtn.innerHTML = `<kbd>P</kbd><span id="pve-mode-label">PvE 闯关</span><b>MODE</b>`;
-
-  const heroSelect = document.createElement("select");
-  heroSelect.id = "pve-hero-select";
-  heroSelect.setAttribute("aria-label", "PvE 角色选择");
-  heroSelect.innerHTML = `<option value="gojo_satoru">操控：五条悟</option><option value="ryomen_sukuna">操控：两面宿傩</option>`;
-  if (nav) {
-    nav.prepend(heroSelect);
-    nav.prepend(modeBtn);
-  }
-
-  // Compact bottom-center PvE Skill Bar (shown ONLY in PvE mode)
-  const bar = document.createElement("div");
-  bar.id = "pve-skill-bar";
-  bar.style.cssText = [
-    "position:fixed", "left:50%", "bottom:12px", "transform:translateX(-50%)",
-    "display:none", "align-items:center", "gap:6px", "z-index:30",
-    "background:rgba(10,14,24,0.74)", "backdrop-filter:blur(6px)",
-    "border:1px solid rgba(92,232,255,0.32)", "border-radius:10px",
-    "padding:6px 10px", "font:600 12px/1.2 system-ui,sans-serif", "color:#e8f6ff",
-  ].join(";");
-  document.body.appendChild(bar);
-
-  // Compact PvE Wave Pill (top-center below VS, shown ONLY in PvE mode)
-  const wavePill = document.createElement("div");
-  wavePill.id = "pve-wave-pill";
-  wavePill.style.cssText = [
-    "position:fixed", "left:50%", "top:62px", "transform:translateX(-50%)",
-    "display:none", "z-index:26", "pointer-events:none",
-    "background:rgba(14,18,32,0.76)", "border:1px solid rgba(255,210,102,0.42)",
-    "border-radius:999px", "padding:4px 14px", "color:#ffe28a",
-    "font:700 12px/1.3 system-ui,sans-serif", "letter-spacing:0.4px",
-  ].join(";");
-  document.body.appendChild(wavePill);
-
-  let isPveActive = false;
-  let lastHero = "";
-
-  const startOrTogglePve = (forcePve = null) => {
-    const targetPve = forcePve !== null ? forcePve : !isPveActive;
-    const hero = heroSelect.value || "gojo_satoru";
-    send({ type: "set_game_mode", mode: targetPve ? "pve" : "bvb", hero });
-    if (targetPve) {
-      setCameraMode("player");
-      showToast(`进入 PvE 闯关模式（${hero === "gojo_satoru" ? "五条悟" : "两面宿傩"}）· WASD移动 J/左键连招 1-5技能`);
-    } else {
-      setCameraMode("cinematic");
-      showToast("已切回 BvB 巅峰观战模式（WASD 可自由飞行镜头）");
-    }
-  };
-
-  modeBtn.addEventListener("click", () => startOrTogglePve());
-  heroSelect.addEventListener("change", () => {
-    if (isPveActive) startOrTogglePve(true);
-  });
-  window.addEventListener("keydown", (ev) => {
-    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
-    if (ev.key === "p" || ev.key === "P") {
-      ev.preventDefault();
-      startOrTogglePve();
-    }
-  });
-
-  return {
-    update(pve) {
-      const active = Boolean(pve?.active);
-      if (active !== isPveActive) {
-        isPveActive = active;
-        modeBtn.classList.toggle("active", active);
-        const lbl = modeBtn.querySelector("#pve-mode-label");
-        if (lbl) lbl.textContent = active ? "切回 BvB" : "PvE 闯关";
-        bar.style.display = active ? "flex" : "none";
-        wavePill.style.display = active ? "block" : "none";
-        if (active && pve.player_actor_id) {
-          playerActorId = pve.player_actor_id;
-          if (cameraMode !== "player") setCameraMode("player");
-        }
-      }
-      if (!active) return;
-      if (pve.player_actor_id) playerActorId = pve.player_actor_id;
-      wavePill.textContent = `${pve.wave_title || `WAVE ${pve.wave}/${pve.total_waves}`} · 剩余 ${pve.enemies_left} · 击杀 ${pve.kills} · 积分 ${pve.score}`;
-      if (pve.hero !== lastHero && Array.isArray(pve.skills)) {
-        lastHero = pve.hero;
-        heroSelect.value = pve.hero;
-        bar.innerHTML = `<span style="color:#7eeeff;font-size:11px;margin-right:4px;">WASD移动 · J连招 · Space瞬步</span>` +
-          pve.skills.map((sk) =>
-            `<button type="button" data-pve-key="${sk.key}" style="background:rgba(32,48,80,0.85);color:#fff;border:1px solid rgba(92,232,255,0.4);border-radius:6px;padding:4px 9px;cursor:pointer;font:600 11px/1.2 system-ui;">[${sk.key}] ${sk.label}</button>`
-          ).join("");
-        bar.querySelectorAll("[data-pve-key]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            send({ type: "player_control", actor_id: playerActorId, skill_key: btn.dataset.pveKey, active: true });
-          });
-        });
-      }
-    },
-  };
-})();
-
-const hackathonShowcase = new HackathonShowcase({
-  sendPrompt: (prompt) => send({ type: "prompt_rule", prompt }),
-  onToggleXRay: (xray) => {
-    if (scene.background?.setHex) scene.background.setHex(xray ? 0x02050c : 0x0b1224);
-    if (scene.fog) scene.fog.density = xray ? 0.0012 : 0.0042;
-    for (const [, rig] of combatRigs) {
-      rig.root.traverse((child) => {
-        if (child.isMesh && child.material && "wireframe" in child.material) {
-          child.material.wireframe = xray;
-        }
-      });
-    }
-  },
-  showToast,
-});
-
 function applyState(payload) {
   if (payload.scene_id !== currentScene) {
     currentScene = payload.scene_id;
@@ -2255,8 +2131,6 @@ function applyState(payload) {
   updateBuildings(payload.buildings);
   syncActors(payload);
   if (payload.vector_rules) vectorRuleHud.update(payload.vector_rules);
-  hackathonShowcase.update(payload);
-  if (payload.pve) pveUi.update(payload.pve);
   syncRigidBlocks(payload.rigid_blocks);
   syncProjectiles(payload.projectiles);
   syncBlackHoles(payload.black_holes);

@@ -1,0 +1,64 @@
+AI hackathon rules and submission guidelines
+These rules apply to every Starfield Labs hackathon. They keep judging fair and give every team the same chance to win. Each event can set its own dates, team size, tracks, prizes and submission form. If the event page says something different from this page, the event page wins.
+Who can take part
+Anyone with a Starfield Labs account can join a public AI hackathon, unless the event page lists specific eligibility rules (for example, age or country restrictions set by a sponsor).
+You can build solo or in a team, usually up to 6 people (the event page shows the exact limit).
+Organizers and mentors may build too, but they can’t win prizes and can’t judge.
+What to submit
+Submit from your team page before the deadline. Any member of your team can submit. A complete submission usually includes:
+Item
+Requirements
+Project title
+Clear and descriptive, up to 80 characters
+Short description
+One-paragraph summary, up to 280 characters
+Long description
+The problem, your solution and how it works, at least 100 words
+Tracks and technologies
+The event tracks you’re entering and every tool, model and API you used
+Video
+A demo or pitch of up to 5 minutes, uploaded as MP4 or WebM, up to 300 MB. A link can’t replace the upload.
+Slides
+A PDF deck, up to 50 MB, when the event’s submission form asks for one
+Code
+A public GitHub repository. If you have several repos, link them from the main README.
+Live demo
+A working URL and the platform it runs on (for example Vercel, Replit or Streamlit)
+Cover image
+Optional, 16:9
+Incomplete submissions may be scored lower or excluded from judging.
+How projects are judged
+Unless the event page says otherwise, judges score each project from 1 to 5 on four criteria:
+Application of technology: how well you used AI and the event’s tools.
+Originality: how new and creative your idea is.
+Business value: whether it solves a real problem for real users.
+Presentation: how clearly your video, slides and demo explain the project.
+Events and sponsor tracks can use their own criteria, weights or scales. These are always listed on the event page.
+Deadlines
+Submissions close at the time on the event page. A countdown on each event page shows exactly how much time you have left. If a technical problem stops you from submitting, contact the organizers before the deadline. Only they can extend it for your team.
+Fair play
+We disqualify teams or participants who:
+submit work they didn’t create, or copy another team’s project
+manipulate votes or scores
+tamper with the platform or use unauthorized automation
+act fraudulently or undermine the event in any other way
+Starfield Labs and event partners make the final decision. Everyone must also follow our
+Code of conduct
+.
+Judges’ code of conduct
+Our judges agree to:
+keep all submissions confidential
+declare any affiliation with a team, and step aside if there’s a conflict of interest
+never copy, keep or share submission materials
+Questions? Read the
+AI hackathon FAQ
+or contact
+hello@starfieldlabs.ai
+.
+Ready to build?
+Browse open AI hackathons, or ask a question on Discord before you start.
+Browse AI hackathons
+Join the Discord
+(opens in a new tab)
+About Starfield Labs
+Read the FAQ
